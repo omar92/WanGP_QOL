@@ -1,0 +1,1002 @@
+# Copyright (c) 2026 WanGP_QOL - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+"""Studio backend service: task-first model discovery, 3-tier settings resolution, generation queue, and output gallery."""
+from __future__ import annotations
+
+import base64
+import copy
+import hashlib
+import io
+import json
+import logging
+import math
+import os
+import re
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Callable
+from zipfile import BadZipFile
+
+from shared.api import _declared_choice_values, apply_media_flag_defaults
+from shared.utils.media_settings import has_wangp_settings, read_media_settings
+from shared.utils.loras_mutipliers import preparse_loras_multipliers
+
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif"}
+VIDEO_EXTS = {".mp4", ".webm", ".mov", ".mkv", ".avi", ".gif"}
+AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac"}
+MESH_EXTS = {".glb", ".gltf", ".obj", ".ply"}
+EXCLUDED_DIRS = {"studio_uploads", "mcp_uploads", "mcp_workspaces"}
+
+# Preserve image controls that do not have a dedicated Studio widget. Never
+# replay routing, output paths, URLs or client identifiers from media metadata.
+IMAGE_CONTROLS = {
+    "alt_prompt", "config", "model_mode", "image_quality",
+    "multi_prompts_gen_type", "multi_images_gen_type", "remove_background_images_ref",
+    "image_refs_relative_size", "fit_canvas", "masking_strength", "mask_dilate",
+    "self_refiner_setting", "spatial_upsampling", "spatial_postprocessing_parameters",
+    "film_grain_intensity", "film_grain_saturation", "guidance3_scale", "model_switch_phase",
+    "skip_steps_cache_type", "skip_steps_start_step_perc", "prompt_enhancer",
+    "temperature", "top_p", "top_k", "input_video_strength", "overrides",
+}
+
+ASPECT_RATIOS = {
+    "16:9": (16, 9),
+    "9:16": (9, 16),
+    "1:1": (1, 1),
+    "4:3": (4, 3),
+    "2.39:1": (239, 100),
+}
+
+STANDARD_RESOLUTIONS = {
+    "16:9": {"480p": "832x480", "720p": "1280x720", "1080p": "1920x1088"},
+    "9:16": {"480p": "480x832", "720p": "720x1280", "1080p": "1088x1920"},
+    "1:1": {"480p": "720x720", "720p": "1024x1024", "1080p": "1440x1440"},
+    "4:3": {"480p": "832x624", "720p": "1104x832", "1080p": "1440x1088"},
+    "2.39:1": {"480p": "1152x480", "720p": "1280x544", "1080p": "1920x832"},
+}
+
+TIER_SHORT_SIDE = {"480p": 480, "720p": 720, "1080p": 1088}
+
+CURATED_FIELD_SPECS: tuple[dict[str, Any], ...] = (
+    {"key": "num_inference_steps", "label": "Inference Steps", "type": "integer", "min": 1, "max": 100, "step": 1, "description": "Number of denoising steps."},
+    {"key": "guidance_scale", "label": "Guidance Scale (CFG)", "type": "number", "min": 0.0, "max": 20.0, "step": 0.1, "description": "Prompt adherence strength."},
+    {"key": "guidance2_scale", "label": "Second-Stage Guidance", "type": "number", "min": 0.0, "max": 20.0, "step": 0.1, "description": "Guidance scale for two-stage models."},
+    {"key": "guidance_phases", "label": "Guidance Phases", "type": "integer", "min": 1, "max": 4, "step": 1},
+    {"key": "switch_threshold", "label": "Phase Switch Threshold", "type": "integer", "min": 0, "max": 1000, "step": 10},
+    {"key": "switch_threshold2", "label": "Second Switch Threshold", "type": "integer", "min": 0, "max": 1000, "step": 10},
+    {"key": "flow_shift", "label": "Flow Shift", "type": "number", "min": 0.0, "max": 25.0, "step": 0.5, "description": "Scheduler flow-matching time shift."},
+    {"key": "sample_solver", "label": "Sample Solver", "type": "string", "choices": ["", "default", "unipc", "dpm++", "euler", "er_sde", "lcm"], "description": "Sampling solver algorithm."},
+    {"key": "embedded_guidance_scale", "label": "Embedded Guidance", "type": "number", "min": 0.0, "max": 20.0, "step": 0.5},
+    {"key": "nag_scale", "label": "NAG Scale", "type": "number", "min": 0.0, "max": 15.0, "step": 0.1, "description": "Normalized Attention Guidance scale."},
+    {"key": "audio_guidance_scale", "label": "Audio Guidance Scale", "type": "number", "min": 0.0, "max": 20.0, "step": 0.1},
+    {"key": "denoising_strength", "label": "Denoising Strength", "type": "number", "min": 0.0, "max": 1.0, "step": 0.05},
+    {"key": "sliding_window_size", "label": "Sliding Window Frames", "type": "integer", "min": 17, "max": 512, "step": 4},
+    {"key": "sliding_window_overlap", "label": "Window Overlap Frames", "type": "integer", "min": 1, "max": 128, "step": 1},
+    {"key": "tea_cache_setting", "label": "TeaCache Speedup", "type": "number", "min": 0.0, "max": 1.0, "step": 0.05},
+    {"key": "cfg_star_switch", "label": "CFG-Zero* Switch", "type": "integer", "min": 0, "max": 1, "step": 1},
+)
+
+
+class _JobCallbacks:
+    def __init__(self, on_progress_cb: Callable[[Any], None], on_preview_cb: Callable[[Any], None]):
+        self._on_progress = on_progress_cb
+        self.on_preview = on_preview_cb
+
+    def on_progress(self, update: Any) -> None:
+        self._on_progress(update)
+
+
+def _snap16(value: float) -> int:
+    return max(64, int(round(value / 16.0)) * 16)
+
+
+def _classify_media_type(model_def: dict[str, Any], metadata: dict[str, Any]) -> str:
+    main_output = [str(x).lower() for x in (metadata.get("main_output") or ())]
+    if any(kind in ("3d", "mesh") for kind in main_output):
+        return "3d"
+    if "audio" in main_output and "video" not in main_output:
+        text = " ".join(
+            str(v or "").lower()
+            for v in (
+                metadata.get("model_type"),
+                metadata.get("name"),
+                metadata.get("family"),
+                metadata.get("specialities"),
+                model_def.get("description"),
+            )
+        )
+        if any(tok in text for tok in ("tts", "speech", "voice", "chatterbox", "kokoro", "dia", "cosyvoice", "f5", "orpheus")):
+            return "speech"
+        return "audio"
+    if "image" in main_output and "video" not in main_output:
+        return "image"
+    return "video"
+
+
+def _capabilities_for(model_def: dict[str, Any], metadata: dict[str, Any]) -> dict[str, bool]:
+    inputs = metadata.get("media_inputs") or {}
+    image = inputs.get("image", {})
+    video = inputs.get("video", {})
+    caps = metadata.get("capabilities", {})
+    flags = str(model_def.get("image_prompt_types_allowed") or "")
+    audio = _declared_choice_values(model_def.get("audio_prompt_type_sources"))
+    remake = str(model_def.get("model_type", "")).startswith("viggle_remake")
+    text_key = f"text_to_{_classify_media_type(model_def, metadata)}"
+    return {
+        "required_file": bool((inputs.get("custom_file") or {}).get("required")),
+        "fixed_steps": bool(model_def.get("lock_inference_steps")),
+        "inpaint": bool(model_def.get("inpaint_support")),
+        "remake": remake,
+        "negative": not model_def.get("no_negative_prompt", False),
+        "text": bool(not remake and caps.get(text_key, True) and not model_def.get("one_image_ref_needed")
+                     and not model_def.get("at_least_one_image_ref_needed")
+                     and (not flags or "T" in flags)),
+        "start_frame": image.get("start", "S" in flags),
+        "end_frame": image.get("end", "E" in flags),
+        "source_video": video.get("continue", "V" in flags),
+        "ref_images": image.get("reference", False),
+        "single_reference": image.get("single_reference", False),
+        "audio_drive": any("A" in choice for choice in audio),
+        "loras": not model_def.get("no_lora"),
+    }
+
+
+def _infer_field(key: str, default: Any, *, custom: bool = False) -> dict[str, Any]:
+    label = key.replace("_", " ").strip().title()
+    if isinstance(default, bool):
+        return {"key": key, "label": label, "type": "boolean", "default": default, "custom": custom}
+    if isinstance(default, int):
+        return {"key": key, "label": label, "type": "integer", "default": default, "step": 1, "custom": custom}
+    if isinstance(default, float):
+        return {"key": key, "label": label, "type": "number", "default": default, "step": 0.1, "custom": custom}
+    return {"key": key, "label": label, "type": "string", "default": "" if default is None else str(default), "custom": custom}
+
+
+def _kind_from_suffix(path: Path) -> str | None:
+    suffix = path.suffix.lower()
+    if suffix in VIDEO_EXTS:
+        return "video"
+    if suffix in IMAGE_EXTS:
+        return "image"
+    if suffix in AUDIO_EXTS:
+        return "audio"
+    if suffix in MESH_EXTS:
+        return "3d"
+    return None
+
+
+class SessionUnavailable(RuntimeError):
+    """WanGP has not attached the web queue yet."""
+
+
+class StudioService:
+    def __init__(self, plugin=None, *, session_override=None, outputs_dir_override: str | os.PathLike | None = None):
+        self.plugin = plugin
+        self._session_override = session_override
+        self._outputs_dir_override = Path(outputs_dir_override).resolve() if outputs_dir_override else None
+        self._standalone_session = None
+        self._lock = threading.RLock()
+        self._enhance_lock = threading.Lock()
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._job_handles: dict[str, Any] = {}
+        self._previews: dict[str, str] = {}
+        self._listeners: list[Callable[[dict[str, Any]], None]] = []
+
+    def _session(self):
+        if self._session_override is not None:
+            return self._session_override
+        if self.plugin is not None:
+            try:
+                return self.plugin.deepy.web_session()
+            except RuntimeError as error:
+                raise SessionUnavailable("WanGP is not ready yet. Try again in a moment.") from error
+        with self._lock:
+            if self._standalone_session is None:
+                from shared.api import init
+                root = Path(__file__).resolve().parents[2]
+                self._standalone_session = init(root=root, console_output=False, console_isatty=False)
+            return self._standalone_session
+
+    def outputs_dir(self) -> Path:
+        if self._outputs_dir_override is not None:
+            self._outputs_dir_override.mkdir(parents=True, exist_ok=True)
+            return self._outputs_dir_override
+        config = getattr(self.plugin, "server_config", None) or {}
+        raw = str(config.get("save_path") or "outputs")
+        root = Path(__file__).resolve().parents[2]
+        path = Path(raw) if Path(raw).is_absolute() else (root / raw)
+        path = path.resolve()
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def uploads_dir(self) -> Path:
+        folder = self.outputs_dir() / "studio_uploads"
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+
+    # Events -----------------------------------------------------------------------------------------------------------------
+    def subscribe(self, listener: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
+        with self._lock:
+            self._listeners.append(listener)
+
+        def unsubscribe() -> None:
+            with self._lock:
+                if listener in self._listeners:
+                    self._listeners.remove(listener)
+
+        return unsubscribe
+
+    def publish(self, event: dict[str, Any]) -> None:
+        with self._lock:
+            listeners = list(self._listeners)
+        for listener in listeners:
+            try:
+                listener(event)
+            except Exception as error:
+                print(f"[Studio] Event listener failed: {error}")
+
+    # Catalog & Schema -------------------------------------------------------------------------------------------------------
+    def list_catalog(self) -> dict[str, Any]:
+        session = self._session()
+        records = session.list_model_metadata(include_availability=True, include_selection=True)
+        models: list[dict[str, Any]] = []
+        for meta in records:
+            model_type = str(meta.get("model_type") or "")
+            if not model_type:
+                continue
+            model_def = session.get_model_def(model_type) or {}
+            media_type = _classify_media_type(model_def, meta)
+            models.append(
+                {
+                    "model_type": model_type,
+                    "name": meta.get("name") or model_type,
+                    "media_type": media_type,
+                    "family": meta.get("family") or "",
+                    "family_label": meta.get("family_label") or meta.get("family") or "",
+                    "base_model_type": meta.get("base_model_type") or "",
+                    "description": str(model_def.get("description") or "").strip(),
+                    "accelerated": meta.get("accelerated") or "none",
+                    "specialities": meta.get("specialities") or [],
+                    "availability": meta.get("availability") or {},
+                    "capabilities": _capabilities_for(model_def, meta),
+                    "fps": model_def.get("fps", 16),
+                    "frames_minimum": model_def.get("frames_minimum", 17),
+                    "frames_steps": model_def.get("frames_steps", 4),
+                    "resolutions": model_def.get("resolutions") or [],
+                }
+            )
+        return {"models": models}
+
+    def model_schema(self, model_type: str) -> dict[str, Any]:
+        session = self._session()
+        model_def = session.get_model_def(model_type)
+        if model_def is None:
+            raise KeyError(f"Unknown model_type: {model_type}")
+        defaults = session.get_default_settings(model_type)
+        presets = []
+        for preset in session.get_model_settings(model_type, include_selection=True).get("settings") or []:
+            # Several variants share a LoRA directory, including Fibo Dev and Edit Turbo.
+            if preset["id"].startswith("user_settings:"):
+                try:
+                    content = session.get_model_settings(model_type, preset["id"]).get("content")
+                except (OSError, ValueError, KeyError, BadZipFile):
+                    continue
+                if not isinstance(content, dict) or content.get("model_type") not in (None, "", model_type):
+                    continue
+                preset = {**preset, "model_type": model_type}
+            presets.append(preset)
+        loras = [] if model_def.get("no_lora") else list(session.list_loras(model_type).get("loras") or [])
+
+        return {
+            "model_type": model_type,
+            "name": model_def.get("name") or model_type,
+            "defaults": defaults,
+            "presets": presets,
+            "loras": loras,
+            "fields": self._model_fields(model_def, defaults),
+            "fps": model_def.get("fps", 16),
+            "frames_minimum": model_def.get("frames_minimum", 17),
+            "frames_steps": model_def.get("frames_steps", 4),
+            "capabilities": _capabilities_for(model_def, model_def.get("metadata") or {}),
+        }
+
+    @staticmethod
+    def _model_fields(model_def, defaults):
+        fields: list[dict[str, Any]] = []
+        seen_custom: set[str] = set()
+
+        raw_custom_defs = model_def.get("custom_settings")
+        custom_defaults = defaults.get("custom_settings") if isinstance(defaults.get("custom_settings"), dict) else {}
+
+        if isinstance(raw_custom_defs, list):
+            for entry in raw_custom_defs:
+                if not isinstance(entry, dict):
+                    continue
+                key = str(entry.get("id") or entry.get("key") or "").strip()
+                if not key or key in seen_custom:
+                    continue
+                seen_custom.add(key)
+                default_val = custom_defaults.get(key, entry.get("default"))
+                field = _infer_field(key, default_val, custom=True)
+                if entry.get("label"):
+                    field["label"] = str(entry["label"])
+                if entry.get("type"):
+                    t = str(entry["type"]).lower()
+                    field["type"] = "integer" if t in ("int", "integer") else "number" if t in ("float", "number") else "boolean" if t in ("bool", "boolean") else "string"
+                for attr in ("min", "max", "step"):
+                    if entry.get(attr) is not None:
+                        field[attr] = entry[attr]
+                if "inc" in entry:
+                    field["step"] = entry["inc"]
+                choices = entry.get("choices") or entry.get("selection")
+                if isinstance(choices, (list, tuple)) and choices:
+                    field["choices"] = list(choices)
+                if entry.get("description"):
+                    field["description"] = str(entry["description"])
+                fields.append(field)
+
+        for key, default_val in custom_defaults.items():
+            if key in seen_custom:
+                continue
+            seen_custom.add(key)
+            fields.append(_infer_field(key, default_val, custom=True))
+
+        phases = model_def.get("guidance_max_phases", 0)
+        supported = {
+            "num_inference_steps": not model_def.get("lock_inference_steps"),
+            "guidance_phases": phases >= 2 and not model_def.get("lock_guidance_phases"),
+            "guidance2_scale": phases >= 2,
+            "switch_threshold": phases >= 2,
+            "switch_threshold2": phases >= 3,
+            "audio_guidance_scale": model_def.get("audio_guidance"),
+            "embedded_guidance_scale": model_def.get("embedded_guidance"),
+            "sliding_window_size": model_def.get("sliding_window"),
+            "sliding_window_overlap": model_def.get("sliding_window"),
+        }
+        for spec in CURATED_FIELD_SPECS:
+            key = spec["key"]
+            if key not in defaults or not supported.get(key, True):
+                continue
+            field = dict(spec)
+            if key == "guidance_phases":
+                field["max"] = phases
+            if key == "sample_solver":
+                if not model_def.get("sample_solvers"):
+                    continue
+                field["choices"] = model_def["sample_solvers"]
+            field["default"] = defaults[key]
+            field["custom"] = False
+            fields.append(field)
+
+        return fields
+
+    # Universal Adaptation ---------------------------------------------------------------------------------------------------
+    def resolve_resolution(self, aspect: str, tier: str, model_def: dict[str, Any]) -> str:
+        aspect_key = aspect if aspect in ASPECT_RATIOS else "16:9"
+        tier_key = tier if tier in TIER_SHORT_SIDE else "720p"
+        target = STANDARD_RESOLUTIONS.get(aspect_key, {}).get(tier_key)
+        if not target:
+            w_r, h_r = ASPECT_RATIOS[aspect_key]
+            short = TIER_SHORT_SIDE[tier_key]
+            if w_r >= h_r:
+                h = _snap16(short)
+                w = _snap16(short * (w_r / h_r))
+            else:
+                w = _snap16(short)
+                h = _snap16(short * (h_r / w_r))
+            target = f"{w}x{h}"
+
+        allowed = model_def.get("resolutions") or []
+        parsed_allowed: list[tuple[str, int, int]] = []
+        for entry in allowed:
+            text = entry[1] if isinstance(entry, (list, tuple)) and len(entry) >= 2 else str(entry)
+            match = re.fullmatch(r"\s*(\d+)\s*x\s*(\d+)\s*", text)
+            if match:
+                parsed_allowed.append((f"{match.group(1)}x{match.group(2)}", int(match.group(1)), int(match.group(2))))
+        if not parsed_allowed:
+            return target
+        tw, th = (int(v) for v in target.split("x"))
+        target_ratio = tw / max(1, th)
+        target_area = tw * th
+        best = min(
+            parsed_allowed,
+            key=lambda item: (abs((item[1] / max(1, item[2])) - target_ratio) * 2.0) + abs(math.log(max(1, item[1] * item[2]) / max(1, target_area))),
+        )
+        return best[0]
+
+    def resolve_video_length(self, duration_s: float, model_def: dict[str, Any]) -> int:
+        fps = float(model_def.get("fps") or 16)
+        minimum = int(model_def.get("frames_minimum") or 17)
+        step = max(1, int(model_def.get("frames_steps") or 4))
+        raw = max(minimum, round(float(duration_s) * fps))
+        k = max(0, round((raw - minimum) / step))
+        return minimum + k * step
+
+    # Uploads & Safe File Access ---------------------------------------------------------------------------------------------
+    def upload_attachment(self, filename: str, data: bytes) -> dict[str, Any]:
+        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(filename or "upload.bin").name).strip("._") or "upload.bin"
+        if not _kind_from_suffix(Path(safe_name)):
+            raise ValueError("Choose an image, video, audio or mesh file.")
+        dest = self.uploads_dir() / f"{uuid.uuid4().hex[:8]}-{safe_name}"
+        dest.write_bytes(data)
+        rel = dest.relative_to(self.outputs_dir()).as_posix()
+        return {"path": rel, "abs_path": str(dest), "name": safe_name, "kind": _kind_from_suffix(dest) or "file"}
+
+    def resolve_safe_file(self, raw_path: str) -> Path:
+        if not raw_path or not str(raw_path).strip():
+            raise FileNotFoundError("Empty file path.")
+        out_root = self.outputs_dir().resolve()
+        candidate = Path(raw_path)
+        resolved = candidate.resolve() if candidate.is_absolute() else (out_root / candidate).resolve()
+        if not resolved.is_relative_to(out_root):
+            raise PermissionError("File path is outside the WanGP outputs directory.")
+        if not resolved.is_file() or not _kind_from_suffix(resolved):
+            raise FileNotFoundError("File not found.")
+        return resolved
+
+    # Generation & Queue -----------------------------------------------------------------------------------------------------
+    def _prepare_settings(self, session, payload):
+        model_type = str(payload.get("model_type") or "").strip()
+        if not model_type:
+            raise ValueError("model_type is required.")
+        model_def = session.get_model_def(model_type)
+        if model_def is None:
+            raise ValueError(f"Unknown model_type: {model_type}")
+        defaults = session.get_default_settings(model_type)
+        meta = model_def.get("metadata") or {}
+        media_type = _classify_media_type(model_def, meta)
+        caps = _capabilities_for(model_def, meta)
+
+        settings: dict[str, Any] = {"model_type": model_type}
+        if media_type == "image":
+            for key, value in (payload.get("image_controls") or {}).items():
+                if key in IMAGE_CONTROLS and key in defaults:
+                    settings[key] = value
+        preset_id = str(payload.get("preset_id") or "").strip()
+        if preset_id:
+            preset_content = session.get_model_settings(model_type, preset_id, include_selection=True).get("content") or {}
+            if preset_id.startswith("user_settings:") and preset_content.get("model_type") not in (None, "", model_type):
+                raise ValueError("This preset belongs to another model. Choose Default or a preset for this model.")
+            settings.update(copy.deepcopy(preset_content))
+            settings["model_type"] = model_type
+
+        prompt = str(payload.get("prompt") or "").strip()
+        if prompt:
+            settings["prompt"] = prompt
+        neg = payload.get("negative_prompt")
+        if caps["negative"] and neg is not None and str(neg).strip():
+            settings["negative_prompt"] = str(neg).strip()
+
+        if media_type in ("video", "image"):
+            aspect = str(payload.get("aspect") or "16:9")
+            tier = str(payload.get("resolution_tier") or "720p")
+            settings["resolution"] = self.resolve_resolution(aspect, tier, model_def)
+            if media_type == "image" and re.fullmatch(r"\d{2,5}x\d{2,5}", tier):
+                width, height = map(int, tier.split("x"))
+                if min(width, height) < 16 or max(width, height) > 16384:
+                    raise ValueError("Invalid saved image dimensions.")
+                settings["resolution"] = tier
+
+        if media_type == "video":
+            duration_s = float(payload.get("duration_s") or 5.0)
+            settings["video_length"] = self.resolve_video_length(duration_s, model_def)
+
+        advanced = dict(payload.get("advanced_overrides") or {})
+        quality = str(payload.get("quality") or "balanced").lower()
+        if not caps["fixed_steps"] and "num_inference_steps" in defaults and "num_inference_steps" not in advanced and not preset_id:
+            base_steps = int(defaults.get("num_inference_steps") or 20)
+            if quality == "fast":
+                settings["num_inference_steps"] = max(4, round(base_steps * 0.6))
+            elif quality == "high":
+                settings["num_inference_steps"] = min(80, round(base_steps * 1.4))
+
+        # Apply attachments non-destructively according to model capabilities
+        attachments = dict(payload.get("attachments") or {})
+        if media_type == "image" and not any(attachments.values()):
+            if not caps["text"]:
+                raise ValueError("Choose an image editing task and add the required input, or select a text-to-image model.")
+            # The task owns input selection even when a saved preset was made during editing.
+            settings.update(image_mode=1, image_prompt_type="", video_prompt_type="", audio_prompt_type="")
+            for key in ("image_start", "image_end", "image_refs", "image_guide", "image_mask",
+                        "video_guide", "video_source", "audio_guide"):
+                settings.pop(key, None)
+        def attachment_path(slot, value):
+            path = self.resolve_safe_file(value)
+            if _kind_from_suffix(path) != slot.split("_", 1)[0]:
+                raise ValueError(f"Wrong file type for {slot}.")
+            return str(path)
+
+        unsupported_attachments: list[str] = []
+        if attachments.get("image_guide") or attachments.get("image_mask"):
+            if not caps["inpaint"] or not all(attachments.get(k) for k in ("image_guide", "image_mask")):
+                raise ValueError("Inpainting requires a supported model, source image and mask.")
+            settings["image_mode"] = 2
+            settings["video_prompt_type"] = model_def.get("inpaint_video_prompt_type", "VAG")
+            for key in ("image_guide", "image_mask"):
+                settings[key] = attachment_path(key, attachments[key])
+        if caps["remake"] or attachments.get("video_guide"):
+            if not caps["remake"] or not attachments.get("video_guide") or not attachments.get("image_refs"):
+                raise ValueError("Video remake requires a source video and a painted reference frame.")
+            settings["video_guide"] = attachment_path("video_guide", attachments["video_guide"])
+            settings["video_prompt_type"] = "IVU"
+            settings["audio_prompt_type"] = "A" if attachments.get("audio_guide") else "K"
+        if attachments.get("image_start"):
+            if caps["start_frame"]:
+                settings["image_start"] = attachment_path("image_start", attachments["image_start"])
+            else:
+                unsupported_attachments.append("image_start")
+        if attachments.get("image_end"):
+            if caps["end_frame"]:
+                settings["image_end"] = attachment_path("image_end", attachments["image_end"])
+            else:
+                unsupported_attachments.append("image_end")
+        if attachments.get("video_source"):
+            if caps["source_video"]:
+                settings["video_source"] = attachment_path("video_source", attachments["video_source"])
+            else:
+                unsupported_attachments.append("video_source")
+        if attachments.get("image_refs"):
+            if caps["ref_images"]:
+                settings["image_refs"] = [attachment_path("image_refs", p) for p in attachments["image_refs"] if p]
+                ref_mode = payload.get("reference_mode")
+                if media_type == "image" and ref_mode in _declared_choice_values(model_def.get("image_ref_choices")):
+                    settings["video_prompt_type"] = ref_mode
+            else:
+                unsupported_attachments.append("image_refs")
+        if attachments.get("audio_guide"):
+            if caps["audio_drive"]:
+                settings["audio_guide"] = attachment_path("audio_guide", attachments["audio_guide"])
+            else:
+                unsupported_attachments.append("audio_guide")
+
+        if unsupported_attachments:
+            raise ValueError("Unsupported inputs: " + ", ".join(unsupported_attachments))
+        if caps["single_reference"] and len(settings.get("image_refs") or []) > 1:
+            raise ValueError("This model accepts one reference image.")
+        if model_def.get("one_image_ref_needed") and not settings.get("image_refs") and not settings.get("image_mask"):
+            raise ValueError("This model requires a reference image.")
+
+        # LoRAs
+        loras = payload.get("loras") or []
+        if caps["loras"] and loras:
+            installed = set(session.list_loras(model_type).get("loras") or [])
+            files = [item.get("file") if isinstance(item, dict) else item for item in loras]
+            if any(file not in installed for file in files):
+                raise ValueError("Choose LoRAs installed for this model.")
+            settings["activated_loras"] = files
+            settings["loras_multipliers"] = " ".join(str(item.get("multiplier", 1.0) if isinstance(item, dict) else 1.0) for item in loras if item)
+
+        # Tier 3 overrides (split custom_settings keys vs top-level scalar keys)
+        custom_defaults = defaults.get("custom_settings") if isinstance(defaults.get("custom_settings"), dict) else {}
+        fields = {field["key"]: field for field in self._model_fields(model_def, defaults)}
+        custom_overrides = dict(settings.get("custom_settings") or {})
+        for key, value in advanced.items():
+            field = fields.get(key)
+            if field is None:
+                raise ValueError(f"Unsupported setting: {key}")
+            if field["custom"]:
+                custom_overrides[key] = value
+            else:
+                settings[key] = value
+        if custom_overrides:
+            settings["custom_settings"] = {**custom_defaults, **custom_overrides}
+
+        apply_media_flag_defaults(settings, model_def)
+        settings["seed"] = int(payload.get("seed") if payload.get("seed") is not None else -1)
+        return settings, model_def, media_type
+
+    def enhance(self, payload: dict[str, Any]) -> dict[str, str]:
+        from shared.gradio.progress import WangpProgress
+        from shared.prompt_enhancer import chaining
+        from shared.utils import prompt_parser
+
+        prompt = payload["prompt"].strip()
+        if not prompt:
+            raise ValueError("Enter a prompt to enhance.")
+        session = self._session()
+        host = self.plugin or session._ensure_runtime().module
+        if not host.server_config.get("enhancer_enabled"):
+            raise ValueError("Enable Prompt Enhancer in Wan2GP Configuration first.")
+        settings, _, _ = self._prepare_settings(session, payload)
+        model_type = settings["model_type"]
+        model_def = host.get_model_def(model_type)
+        inputs = session.merge_settings_with_defaults(settings)
+        # The manual enhancer expects Gradio gallery pairs and the current form's media.
+        for key in ("image_start", "image_end", "image_refs"):
+            paths = settings.get(key)
+            if isinstance(paths, str):
+                paths = [paths]
+            inputs[key] = [(path, None) for path in paths] if paths else None
+        for key in ("image_guide", "video_source", "video_guide", "audio_guide"):
+            inputs[key] = settings.get(key)
+        if inputs["image_guide"]:
+            from PIL import Image
+            with Image.open(inputs["image_guide"]) as image:
+                inputs["image_guide"] = image.convert("RGB")
+        choices, default, _ = host.get_prompt_enhancer_choices(
+            model_def, model_def.get("audio_only", False), inputs["image_mode"],
+            include_disabled=False, video_prompt_type=inputs["video_prompt_type"], inputs=inputs,
+        )
+        modes = [mode for _, mode in choices if mode and "A" not in mode
+                 and any(step.output_field == "prompt" for step in chaining.parse_mode(mode))]
+        if not modes:
+            raise ValueError("This model has no enhancer for the main prompt.")
+        visual = any(inputs[key] for key in ("image_start", "image_end", "image_refs", "image_guide", "video_guide", "video_source"))
+        preferred = [mode for mode in modes if ("I" in mode) == visual] or modes
+        mode = chaining.normalize_choice(inputs.get("prompt_enhancer") or "", preferred, default, require_choice=True)
+        # Share WanGP's GPU coordination while keeping Studio's form isolated.
+        state = dict(session._state, active_form="add", model_type=model_type, all_settings={model_type: inputs})
+        if not self._enhance_lock.acquire(blocking=False):
+            raise ValueError("Studio is already enhancing a prompt.")
+        try:
+            result, _, _ = host.enhance_prompt(
+                state, prompt, inputs.get("alt_prompt", ""), mode,
+                inputs["multi_images_gen_type"], inputs["multi_prompts_gen_type"], inputs.get("overrides", ""),
+                inputs["video_prompt_type"], inputs["image_prompt_type"], inputs["audio_prompt_type"],
+                progress=WangpProgress(),
+            )
+        finally:
+            self._enhance_lock.release()
+        if not isinstance(result, str) or not result.strip() or result == prompt:
+            raise ValueError("Wan2GP returned no new prompt. Check the enhancer settings and input media.")
+        lines = [line for line in result.splitlines() if not line.startswith(prompt_parser.PROMPT_UNIT_PREFIX)]
+        return {"prompt": "\n".join(lines).strip()}
+
+    def generate(self, payload: dict[str, Any]) -> dict[str, Any]:
+        session = self._session()
+        settings, model_def, media_type = self._prepare_settings(session, payload)
+        model_type = settings["model_type"]
+        prompt = settings.get("prompt", "")
+
+        base_seed = settings["seed"]
+        batch_size = max(1, min(int(payload.get("batch_size") or 1), 4))
+        created_jobs: list[dict[str, Any]] = []
+
+        for idx in range(batch_size):
+            item_settings = copy.deepcopy(settings)
+            item_settings["seed"] = base_seed if base_seed < 0 else base_seed + idx
+            merged = session.merge_settings_with_defaults(item_settings)
+            # Studio already creates one queue entry per batch item, even for restored presets.
+            merged.update(batch_size=1, repeat_generation=1)
+            job_id = uuid.uuid4().hex[:10]
+            record = {
+                "id": job_id,
+                "model_type": model_type,
+                "model_name": model_def.get("name") or model_type,
+                "media_type": media_type,
+                "prompt": prompt[:160],
+                "status": "queued",
+                "phase": "queued",
+                "status_text": "Queued",
+                "progress": 0,
+                "outputs": [],
+                "error": None,
+                "created_at": time.time(),
+            }
+            with self._lock:
+                self._jobs[job_id] = record
+
+            def on_progress(update, jid=job_id):
+                with self._lock:
+                    cur = self._jobs.get(jid)
+                    if cur is None:
+                        return
+                    cur["status"] = "running"
+                    cur["phase"] = getattr(update, "phase", None) or "running"
+                    cur["status_text"] = getattr(update, "status", None) or cur["phase"]
+                    if getattr(update, "progress", None) is not None:
+                        cur["progress"] = int(update.progress)
+                    snap = copy.deepcopy(cur)
+                self.publish({"type": "job", "job": snap})
+
+            def on_preview(update, jid=job_id):
+                if media_type != "image":
+                    return
+                try:
+                    image = getattr(update, "image", None)
+                    if not callable(getattr(image, "convert", None)):
+                        return
+                    frame = image.convert("RGB")
+                    frame.thumbnail((1024, 1024))
+                    buffer = io.BytesIO()
+                    frame.save(buffer, format="JPEG", quality=85)
+                    uri = "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+                    with self._lock:
+                        job = self._jobs.get(jid)
+                        if not job or job["status"] not in ("queued", "running"):
+                            return
+                        self._previews[jid] = uri
+                    self.publish({"type": "preview", "id": jid, "image": uri})
+                except Exception:
+                    logging.getLogger(__name__).warning("Skipped preview for job %s", jid, exc_info=True)
+
+            try:
+                handle = session.submit_task(merged, callbacks=_JobCallbacks(on_progress, on_preview))
+            except Exception as error:
+                with self._lock:
+                    self._previews.pop(job_id, None)
+                    record.update(status="error", status_text=str(error), error=str(error))
+                self.publish({"type": "job", "job": copy.deepcopy(record)})
+                raise ValueError(f"{len(created_jobs)} submitted before queue error: {error}") from error
+            with self._lock:
+                self._job_handles[job_id] = handle
+            created_jobs.append(copy.deepcopy(record))
+            self.publish({"type": "job", "job": copy.deepcopy(record)})
+
+            sources = {key: value for key, value in payload.get("attachments", {}).items()
+                       if key in ("image_refs", "image_guide", "image_mask") and value}
+            threading.Thread(target=self._watch_job, args=(job_id, handle, sources), name=f"StudioJob-{job_id}", daemon=True).start()
+
+        return {"jobs": created_jobs}
+
+    def _watch_job(self, job_id: str, handle: Any, sources: dict) -> None:
+        try:
+            result = handle.result()
+            success = bool(getattr(result, "success", False))
+            files = [str(p) for p in (getattr(result, "generated_files", None) or [])]
+            if success and sources:
+                for filename in files:
+                    try:
+                        path = self.resolve_safe_file(filename)
+                        if path.parent == self.outputs_dir() and _kind_from_suffix(path) == "image":
+                            # WanGP strips input paths from image metadata. Keep a local
+                            # link to those inputs without embedding them in shared images.
+                            self._save_sources(path, sources)
+                    except OSError as error:
+                        print(f"[Studio] Could not save image input links: {error}")
+            errors = [str(e) for e in (getattr(result, "errors", None) or [])]
+            cancelled = bool(getattr(handle, "cancel_requested", False))
+            with self._lock:
+                cur = self._jobs.get(job_id)
+                if cur is not None:
+                    cur["status"] = "cancelled" if cancelled and not success else "done" if success else "error"
+                    cur["progress"] = 100 if success else cur.get("progress", 0)
+                    cur["status_text"] = "Completed" if success else ("Cancelled" if cancelled else (errors[0] if errors else "Failed"))
+                    cur["outputs"] = files
+                    cur["error"] = None if success else ("; ".join(errors) or cur["status_text"])
+                    snap = copy.deepcopy(cur)
+        except Exception as error:
+            with self._lock:
+                cur = self._jobs.get(job_id)
+                if cur is not None:
+                    cur["status"] = "error"
+                    cur["status_text"] = str(error)
+                    cur["error"] = str(error)
+                    snap = copy.deepcopy(cur)
+                else:
+                    snap = None
+        with self._lock:
+            self._job_handles.pop(job_id, None)
+            self._previews.pop(job_id, None)
+        if snap is not None:
+            self.publish({"type": "job", "job": snap})
+            if snap["status"] == "done":
+                output = next((Path(path).name for path in snap["outputs"]
+                               if _kind_from_suffix(Path(path)) == "image"), None)
+                self.publish({"type": "gallery", "image": output})
+
+    def list_jobs(self) -> list[dict[str, Any]]:
+        with self._lock:
+            recent = sorted(self._jobs.values(), key=lambda job: job["created_at"], reverse=True)
+            return [
+                {**copy.deepcopy(job), "preview": self._previews.get(job["id"])}
+                for index, job in enumerate(recent)
+                if index < 30 or job["status"] in ("queued", "running", "cancelling")
+            ]
+
+    def cancel_job(self, job_id: str) -> dict[str, Any]:
+        with self._lock:
+            handle = self._job_handles.get(job_id)
+            cur = self._jobs.get(job_id)
+        if cur is None:
+            raise KeyError(f"Unknown job: {job_id}")
+        if handle is not None:
+            handle.cancel()
+        with self._lock:
+            if cur["status"] not in ("running", "queued"):
+                return copy.deepcopy(cur)
+            cur["status"] = "cancelling"
+            cur["status_text"] = "Cancelling…"
+            snap = copy.deepcopy(cur)
+        self.publish({"type": "job", "job": snap})
+        return snap
+
+    # Gallery ----------------------------------------------------------------------------------------------------------------
+    @staticmethod
+    def _source_links(path: Path) -> Path:
+        folder = path.parent / ".studio-sources"
+        if folder.resolve() != folder:
+            raise PermissionError("Invalid Studio source folder.")
+        stat = path.stat()
+        identity = f"{path.name}:{stat.st_mtime_ns}:{stat.st_size}"
+        return folder / (hashlib.sha256(identity.encode()).hexdigest() + ".json")
+
+    def _save_sources(self, path: Path, sources: dict) -> None:
+        with self._lock:
+            links = self._source_links(path)
+            links.parent.mkdir(exist_ok=True)
+            temp = links.with_suffix(f".{uuid.uuid4().hex}.tmp")
+            try:
+                temp.write_text(json.dumps(sources), encoding="utf-8")
+                temp.replace(links)
+            finally:
+                temp.unlink(missing_ok=True)
+
+    def reference_uploads(self) -> list[dict]:
+        folder = self.uploads_dir()
+        paths = [p for p in folder.iterdir() if p.is_file() and not p.is_symlink()
+                 and _kind_from_suffix(p) == "image"]
+        return [{"path": p.relative_to(folder.parent).as_posix(), "name": p.name}
+                for p in sorted(paths, key=lambda p: p.stat().st_mtime, reverse=True)]
+
+    def link_references(self, name: str, revision: str, references: list[str]) -> dict:
+        with self._lock:
+            path = self._gallery_image(name, revision)
+            raw = read_media_settings(str(path), "image")
+            if not has_wangp_settings(raw) or "I" not in (raw.get("video_prompt_type") or ""):
+                raise ValueError("This result was not saved as a reference edit.")
+            links = []
+            for ref in references:
+                source = self.resolve_safe_file(ref)
+                if source == path or source.parent not in (path.parent, self.uploads_dir()) or _kind_from_suffix(source) != "image":
+                    raise ValueError("Choose a different gallery image or Studio upload as the reference.")
+                links.append(source.relative_to(path.parent).as_posix())
+            if not links:
+                raise ValueError("Add the original reference first.")
+            self._save_sources(path, {"image_refs": links})
+            return {"linked": len(links)}
+
+    def _gallery_image(self, name: str, revision: str) -> Path:
+        path = self.resolve_safe_file(name)
+        if path.parent != self.outputs_dir() or path.name != name or _kind_from_suffix(path) != "image":
+            raise PermissionError("Select an image in the output gallery.")
+        if str(path.stat().st_mtime_ns) != revision:
+            raise ValueError("The image changed. Refresh the gallery and select it again.")
+        return path
+
+    def _restore_source(self, result: Path, source) -> dict:
+        if isinstance(source, dict):
+            source = source.get("path") or source.get("name")
+        if not isinstance(source, str) or not source.strip():
+            return {"missing": True, "name": ""}
+        original = Path(source.replace("\\", "/"))
+        # Older records may include the old installation path or the outputs prefix.
+        candidates = [original]
+        if original.is_absolute() or original.parent.name == result.parent.name:
+            candidates.append(Path(original.name))
+        if original.parent.name == "studio_uploads":
+            candidates.append(Path("studio_uploads") / original.name)
+        for candidate in candidates:
+            try:
+                image = self.resolve_safe_file(str(candidate))
+            except (OSError, ValueError):
+                continue
+            relative = image.relative_to(result.parent)
+            if image != result and not relative.parts[0].startswith(".") and _kind_from_suffix(image) == "image":
+                return {"path": relative.as_posix(), "name": image.name}
+        return {"missing": True, "name": original.name}
+
+    def delete_image(self, name: str, revision: str) -> dict:
+        with self._lock:
+            path = self._gallery_image(name, revision)
+            trash = path.parent / ".studio-trash"
+            if trash.resolve().parent != path.parent or trash.resolve() != trash:
+                raise PermissionError("Invalid Studio trash location.")
+            target = trash / uuid.uuid4().hex
+            target.mkdir(parents=True)
+            files = [path]
+            sidecar = path.with_suffix(".json")
+            if sidecar.is_file() and not sidecar.is_symlink():
+                try:
+                    if has_wangp_settings(json.loads(sidecar.read_text(encoding="utf-8-sig"))):
+                        files.append(sidecar)
+                except (ValueError, OSError):
+                    pass
+            links = self._source_links(path)
+            if links.is_file() and not links.is_symlink():
+                files.append(links)
+            moved = []
+            try:
+                for file in files:
+                    file.rename(target / file.name)
+                    moved.append(file)
+            except OSError:
+                for file in reversed(moved):
+                    (target / file.name).rename(file)
+                raise
+        self.publish({"type": "deleted", "path": name})
+        return {"deleted": name}
+
+    def image_settings(self, name: str, revision: str) -> dict:
+        path = self._gallery_image(name, revision)
+        raw = read_media_settings(str(path), "image")
+        if not has_wangp_settings(raw) or not raw.get("model_type"):
+            raise ValueError("This image has no saved Wan2GP generation settings.")
+        model = raw["model_type"]
+        session = self._session()
+        if not session.get_model_def(model):
+            raise ValueError(f"The saved model {model} is unavailable.")
+        saved = session.merge_settings_with_defaults(raw)
+        flags = str(saved.get("video_prompt_type") or "")
+        task = "Text to image"
+        if saved.get("image_mode") == 2 or ("V" in flags and "A" in flags):
+            task = "Inpaint"
+        elif "I" in flags:
+            task = "Edit with references"
+        weights = preparse_loras_multipliers(saved.get("loras_multipliers") or "")
+        loras = [{"file": file, "multiplier": weights[i] if i < len(weights) else 1}
+                 for i, file in enumerate(saved.get("activated_loras") or [])]
+        values = {key: saved.get(key) for key in ("prompt", "negative_prompt", "seed", "resolution")}
+        fields = {spec["key"]: saved[spec["key"]] for spec in CURATED_FIELD_SPECS if spec["key"] in raw}
+        fields.update(raw.get("custom_settings") or {})
+        controls = {key: saved[key] for key in IMAGE_CONTROLS if key in raw and key in saved}
+        attachments = {}
+        links = self._source_links(path)
+        sources = {}
+        if links.is_file() and not links.is_symlink():
+            try:
+                sources = json.loads(links.read_text(encoding="utf-8"))
+            except (ValueError, OSError):
+                pass
+        if not isinstance(sources, dict):
+            sources = {}
+        refs = sources.get("image_refs") or raw.get("image_refs") or []
+        if not isinstance(refs, list):
+            refs = [refs]
+        if refs and task == "Text to image":
+            task = "Edit with references"
+        if task == "Edit with references":
+            # An older image can retain the reference mode without the original paths.
+            attachments["image_refs"] = [self._restore_source(path, ref) for ref in refs or [None]]
+        if task == "Inpaint":
+            for slot in ("image_guide", "image_mask"):
+                attachments[slot] = self._restore_source(path, sources.get(slot) or raw.get(slot))
+        return dict(values, model_type=model, task=task, fields=fields, loras=loras,
+                    controls=controls, attachments=attachments, reference_mode=flags)
+
+    def list_gallery(self, limit: int = 60) -> list[dict[str, Any]]:
+        out_root = self.outputs_dir()
+        entries: list[tuple[float, Path, str]] = []
+        for entry in out_root.iterdir():
+            if entry.name in EXCLUDED_DIRS or entry.name.startswith("."):
+                continue
+            if entry.is_file():
+                kind = _kind_from_suffix(entry)
+                if kind:
+                    try:
+                        entries.append((entry.stat().st_mtime, entry, kind))
+                    except OSError:
+                        continue
+        entries.sort(key=lambda item: item[0], reverse=True)
+        items: list[dict[str, Any]] = []
+        for mtime, path, kind in entries[: max(1, min(int(limit), 200))]:
+            rel = path.relative_to(out_root).as_posix()
+            meta: dict[str, Any] = {}
+            try:
+                raw = read_media_settings(str(path), kind)
+                if isinstance(raw, dict):
+                    meta = {
+                        k: raw.get(k)
+                        for k in ("prompt", "negative_prompt", "model_type", "resolution", "video_length", "seed", "num_inference_steps", "guidance_scale")
+                        if raw.get(k) is not None
+                    }
+            except Exception:
+                meta = {}
+            try:
+                stat = path.stat()
+            except FileNotFoundError:
+                continue
+            items.append(
+                {
+                    "id": rel,
+                    "name": path.name,
+                    "path": rel,
+                    "kind": kind,
+                    "size": stat.st_size,
+                    "revision": str(stat.st_mtime_ns),
+                    "mtime": mtime,
+                    "settings": meta,
+                }
+            )
+        return items

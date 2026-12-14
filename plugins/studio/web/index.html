@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>WanGP Studio</title>
+  <link rel="stylesheet" href="assets/css/studio.css">
+</head>
+<body>
+  <div class="studio-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span class="brand-name">WanGP Studio</span>
+        </div>
+        <nav class="mode-tabs" id="mode-tabs" aria-label="Media type">
+          <button type="button" class="mode-tab active" data-mode="video">Video</button>
+          <button type="button" class="mode-tab" data-mode="image">Image</button>
+          <button type="button" class="mode-tab" data-mode="audio">Audio</button>
+          <button type="button" class="mode-tab" data-mode="speech">Speech</button>
+          <button type="button" class="mode-tab" data-mode="3d">3D</button>
+        </nav>
+      </div>
+      <div class="topbar-right">
+        <label class="search-wrap" aria-label="Search gallery">
+          <input type="search" id="gallery-search" placeholder="Filter gallery…">
+        </label>
+        <select id="gallery-filter" aria-label="Gallery media filter">
+          <option value="all">All media</option>
+          <option value="video">Videos</option>
+          <option value="image">Images</option>
+          <option value="audio">Audio</option>
+          <option value="3d">3D</option>
+        </select>
+        <button type="button" id="queue-pill" class="pill-btn" title="Toggle inspector &amp; queue">
+          <span class="pulse-dot" aria-hidden="true"></span>
+          <span id="queue-pill-label">Queue (0)</span>
+        </button>
+        <button type="button" id="inspector-toggle" class="icon-btn" aria-expanded="true" title="Toggle Inspector">Advanced</button>
+        <button type="button" id="theme-toggle" class="icon-btn" title="Toggle light/dark theme">Theme</button>
+      </div>
+    </header>
+
+    <div class="workspace">
+    <section class="composer-dock" id="composer-dock">
+      <label class="field-stack task-field">Task
+        <select id="task" aria-label="Creation task"></select>
+      </label>
+      <div class="attachments-bar" id="attachments-bar">
+        <div class="attachment-triggers">
+          <button type="button" class="attach-btn" data-attach-slot="image_start">+ Start Frame</button>
+          <button type="button" class="attach-btn" data-attach-slot="image_end">+ End Frame</button>
+          <button type="button" class="attach-btn" data-attach-slot="image_refs">+ Reference</button>
+          <button type="button" class="attach-btn" data-attach-slot="video_source">+ Source Video</button>
+          <button type="button" class="attach-btn" data-attach-slot="audio_guide">+ Audio</button>
+          <button type="button" class="attach-btn" data-attach-slot="image_guide">+ Source image</button>
+          <button type="button" class="attach-btn" data-attach-slot="image_mask">+ Mask</button>
+          <button type="button" class="attach-btn" data-attach-slot="video_guide">+ Original video</button>
+          <input type="file" id="attach-file-input" class="sr-only">
+        </div>
+        <div class="attachment-chips" id="attachment-chips"></div>
+        <div class="hidden" id="recover-references">
+          <button type="button" class="small-btn" id="browse-uploads">Previous uploads</button>
+          <button type="button" class="small-btn" id="save-references">Remember references</button>
+          <div id="previous-uploads"></div>
+        </div>
+      </div>
+
+      <div class="prompt-row">
+        <div class="prompt-inputs">
+          <label for="prompt-input">Prompt</label>
+          <textarea id="prompt-input" rows="2" placeholder="Describe what you want to create… (Ctrl+Enter to generate)"></textarea>
+          <input type="text" id="neg-prompt-input" class="neg-input hidden" placeholder="Negative prompt (things to avoid)…">
+        </div>
+        <div class="prompt-actions">
+          <button type="button" id="neg-toggle-btn" class="small-btn" title="Toggle negative prompt">Negative prompt</button>
+          <button type="button" id="enhance-btn" class="small-btn" disabled>✦ Enhance prompt</button>
+          <button type="button" id="undo-enhance" class="small-btn hidden">Undo</button>
+
+        </div>
+      </div>
+
+      <div class="controls-bar">
+        <button type="button" id="model-picker-btn" class="model-btn">
+          <span class="model-btn-tag">Model</span>
+          <span class="model-btn-name" id="active-model-name">Loading models…</span>
+          <span class="model-btn-meta" id="active-model-meta"></span>
+        </button>
+
+        <div class="universal-controls" id="universal-controls">
+          <label class="chip-control" data-for-modes="video,image">
+            <span>Aspect</span>
+            <select id="aspect-select">
+              <option value="16:9">16:9</option>
+              <option value="9:16">9:16</option>
+              <option value="1:1">1:1</option>
+              <option value="4:3">4:3</option>
+              <option value="2.39:1">2.39:1</option>
+            </select>
+          </label>
+          <label class="chip-control" data-for-modes="video,image">
+            <span>Size</span>
+            <select id="res-tier-select">
+              <option value="480p">480p</option>
+              <option value="720p" selected>720p</option>
+              <option value="1080p">1080p</option>
+            </select>
+          </label>
+          <label class="chip-control" data-for-modes="video">
+            <span>Length</span>
+            <select id="duration-select">
+              <option value="3">3s</option>
+              <option value="5" selected>5s</option>
+              <option value="8">8s</option>
+              <option value="10">10s</option>
+              <option value="12">12s</option>
+              <option value="15">15s</option>
+            </select>
+          </label>
+          <label class="chip-control">
+            <span>Quality</span>
+            <select id="quality-select">
+              <option value="fast">Fast</option>
+              <option value="balanced" selected>Balanced</option>
+              <option value="high">High</option>
+            </select>
+          </label>
+          <label class="chip-control">
+            <span>Batch</span>
+            <select id="batch-select">
+              <option value="1" selected>1×</option>
+              <option value="2">2×</option>
+              <option value="3">3×</option>
+              <option value="4">4×</option>
+            </select>
+          </label>
+          <label class="chip-control seed-control">
+            <span>Seed</span>
+            <input type="number" id="seed-input" value="-1" min="-1" step="1">
+          </label>
+          <span class="readout muted" id="computed-readout"></span>
+        </div>
+      </div>
+      <div class="submit-area">
+        <div id="attention" role="status"></div>
+        <button type="button" id="generate-btn" class="primary-btn" disabled>Generate</button>
+      </div>
+    </section>
+      <main class="stage" id="stage">
+        <div class="section-head"><h3 id="preview-title">Preview</h3>
+          <div class="image-actions">
+          <button type="button" class="small-btn restore-image hidden">Restore settings</button>
+          <button type="button" class="small-btn delete-image hidden">Delete</button>
+          <button type="button" class="small-btn" id="inspect" disabled>Open full size</button>
+          </div>
+        </div>
+        <div class="preview-stage">
+          <div id="preview"></div>
+          <img id="live-preview" class="hidden" alt="Image being generated">
+        </div>
+        <div class="section-head"><h3>Recent generations</h3>
+          <button type="button" class="small-btn" id="compare">Compare</button>
+        </div>
+        <div class="gallery-grid" id="gallery-grid"></div>
+        <div class="empty-state hidden" id="gallery-empty">
+          <h2>No media yet</h2>
+          <p>Pick a media type at the top, write a prompt below, and press <strong>Generate</strong> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd>).</p>
+        </div>
+      </main>
+
+      <aside class="inspector" id="inspector" aria-label="Model Settings and Queue">
+        <section class="inspector-section" id="queue-section">
+          <div class="section-head">
+            <h3>Queue</h3>
+            <span class="muted" id="queue-summary">Idle</span>
+          </div>
+          <div class="job-list" id="job-list"></div>
+        </section>
+
+        <section class="inspector-section">
+          <div class="section-head">
+            <h3>Preset &amp; LoRAs</h3>
+          </div>
+          <label class="field-stack">
+            <span class="field-label">Model Preset / Accelerator</span>
+            <select id="preset-select">
+              <option value="">Default</option>
+            </select>
+          </label>
+          <div id="lora-box" class="lora-box">
+            <div class="section-subhead">
+              <span class="field-label">LoRAs</span>
+              <span class="muted" id="lora-support-note"></span>
+            </div>
+            <div class="lora-add-row">
+              <select id="lora-select" aria-label="Choose LoRA"></select>
+              <button type="button" id="lora-add-btn" class="small-btn">Add</button>
+            </div>
+            <div id="active-loras" class="active-loras"></div>
+          </div>
+        </section>
+
+        <section class="inspector-section">
+          <div class="section-head">
+            <div>
+              <h3>Model settings</h3>
+              <span class="muted" id="tier3-model-label">No model selected</span>
+            </div>
+            <div class="section-actions">
+              <span class="badge hidden" id="modified-badge">0 modified</span>
+              <button type="button" id="reset-overrides-btn" class="small-btn">Reset</button>
+            </div>
+          </div>
+          <p class="helper-note">Changes here are remembered per model when you switch models.</p>
+          <div id="tier3-fields" class="tier3-fields"></div>
+        </section>
+      </aside>
+    </div>
+
+
+  </div>
+
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
+  <!-- Smart Model Picker Dialog -->
+  <dialog id="model-picker" class="studio-dialog model-dialog" closedby="any" aria-labelledby="model-picker-title">
+    <div class="dialog-head">
+      <div>
+        <h1 id="model-picker-title">Select Model</h1>
+        <p class="muted" id="model-picker-subtitle">Filtered for your selected media type and attachments.</p>
+      </div>
+      <button type="button" class="icon-btn" data-close-dialog="model-picker" aria-label="Close model picker">Close</button>
+    </div>
+    <div class="dialog-toolbar">
+      <input type="search" id="model-search-input" placeholder="Search model name, family, speciality…" autofocus>
+      <label class="checkbox-inline"><input type="checkbox" id="installed"> Installed</label>
+      <label class="checkbox-inline"><input type="checkbox" id="favorites"> Favorites</label>
+      <label class="checkbox-inline">
+        <input type="checkbox" id="show-incompatible-toggle">
+        <span>Show incompatible</span>
+      </label>
+    </div>
+    <div class="model-list" id="model-list"></div>
+  </dialog>
+
+  <!-- Media Lightbox Dialog -->
+  <dialog id="lightbox" class="studio-dialog lightbox-dialog" closedby="any" aria-labelledby="lightbox-title">
+    <div class="dialog-head">
+      <h1 id="lightbox-title">Media Preview</h1>
+      <button type="button" class="icon-btn" data-close-dialog="lightbox" aria-label="Close preview">Close</button>
+    </div>
+    <div class="lightbox-body">
+      <div class="lightbox-media" id="lightbox-media"></div>
+      <div class="lightbox-meta">
+        <div id="lightbox-details" class="lightbox-details"></div>
+        <div class="lightbox-actions">
+          <button type="button" id="lb-remix-btn" class="primary-btn">Reuse prompt and seed</button>
+          <button type="button" class="small-btn restore-image">Restore settings</button>
+          <button type="button" class="small-btn delete-image">Delete</button>
+          <button type="button" id="lb-start-btn" class="small-btn">Use as Start Frame</button>
+          <button type="button" id="lb-ref-btn" class="small-btn">Use as Reference</button>
+          <a id="lb-download-link" class="small-btn" download>Download</a>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <script type="module" src="assets/js/app.js"></script>
+</body>
+</html>

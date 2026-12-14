@@ -1,0 +1,1393 @@
+const STORAGE_OVERRIDES = 'studio.overridesByModel.v1';
+const STORAGE_MODELS = 'studio.lastModelByMode.v1';
+const STORAGE_THEME = 'studio.theme.v1';
+
+const STANDARD_RES = {
+  '16:9': { '480p': '832x480', '720p': '1280x720', '1080p': '1920x1088' },
+  '9:16': { '480p': '480x832', '720p': '720x1280', '1080p': '1088x1920' },
+  '1:1': { '480p': '720x720', '720p': '1024x1024', '1080p': '1440x1440' },
+  '4:3': { '480p': '832x624', '720p': '1104x832', '1080p': '1440x1088' },
+  '2.39:1': { '480p': '1152x480', '720p': '1280x544', '1080p': '1920x832' },
+};
+
+const CAP_REQUIREMENTS = [
+  ['image_guide', 'inpaint', 'Source image'],
+  ['image_mask', 'inpaint', 'Mask'],
+  ['video_guide', 'remake', 'Original video'],
+  ['image_start', 'start_frame', 'Start Frame'],
+  ['image_end', 'end_frame', 'End Frame'],
+  ['image_refs', 'ref_images', 'Reference Images'],
+  ['video_source', 'source_video', 'Source Video'],
+  ['audio_guide', 'audio_drive', 'Audio Drive'],
+];
+
+const state = {
+  mode: 'video',
+  models: [],
+  schemas: new Map(),
+  lastModelByMode: loadJson(STORAGE_MODELS, {}),
+  activeModel: null,
+  attachments: { image_start: null, image_end: null, image_refs: [], video_source: null, audio_guide: null },
+  loras: [],
+  presetId: '',
+  overridesByModel: loadJson(STORAGE_OVERRIDES, {}),
+  jobs: [],
+  gallery: [],
+  lightboxItem: null,
+  pendingAttachSlot: 'image_start',
+};
+
+const $ = (id) => document.getElementById(id);
+
+function loadJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveJson(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+async function api(path, opts = {}) {
+  let res = await fetch(path, opts);
+  if (res.status === 503 && !opts.method && (path === 'api/catalog' || path.startsWith('api/models/'))) {
+    toast('Waiting for WanGP to start…');
+    for (let attempt = 0; attempt < 3 && res.status === 503; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      res = await fetch(path, opts);
+    }
+  }
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  if (!res.ok) {
+    const msg = (data && data.detail) || (typeof data === 'string' && data) || `Request failed (${res.status})`;
+    throw new Error(msg);
+  }
+  return data;
+}
+
+function toast(message, kind = 'info') {
+  const el = document.createElement('div');
+  el.className = `toast ${kind === 'error' ? 'error' : ''}`;
+  el.textContent = message;
+  $('toast-stack').appendChild(el);
+  setTimeout(() => el.remove(), 4200);
+}
+
+// Theme preference
+function applyTheme() {
+  const theme = localStorage.getItem(STORAGE_THEME) || 'dark';
+  document.documentElement.dataset.theme = theme;
+  $('theme-toggle').textContent = theme === 'dark' ? 'Dark' : 'Light';
+}
+
+$('theme-toggle').addEventListener('click', () => {
+  const cur = document.documentElement.dataset.theme;
+  const next = cur === 'dark' ? 'light' : 'dark';
+  localStorage.setItem(STORAGE_THEME, next);
+  applyTheme();
+});
+
+// Native <dialog> wiring + light-dismiss fallback when closedBy is unsupported
+function setupDialogs() {
+  document.querySelectorAll('[data-close-dialog]').forEach((btn) => {
+    btn.addEventListener('click', () => $(btn.dataset.closeDialog)?.close());
+  });
+  for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
+    dialog.addEventListener('close', () => {
+      dialog.returnValue = '';
+    });
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+      const outside = (e) => {
+        const r = dialog.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      let pressedOutside = false;
+      dialog.addEventListener('pointerdown', (e) => {
+        pressedOutside = outside(e);
+      });
+      dialog.addEventListener('pointerup', (e) => {
+        if (pressedOutside && outside(e)) dialog.close();
+      });
+    }
+  }
+}
+
+const tasks = {
+  video: [
+    ['Text to video', [], ['audio_guide']],
+    ['Animate an image', ['image_start'], ['image_end', 'image_refs', 'audio_guide']],
+    ['First and last frame', ['image_start', 'image_end'], ['audio_guide']],
+    ['Reference to video', ['image_refs'], ['image_start', 'audio_guide']],
+    ['Remake a video', ['video_guide', 'image_refs'], ['audio_guide']],
+    ['Extend a video', ['video_source'], ['image_end', 'audio_guide']],
+    ['Audio-driven video', ['audio_guide'], ['image_start', 'image_refs']],
+  ],
+  image: [['Text to image', [], []], ['Edit with references', ['image_refs'], []], ['Inpaint', ['image_guide', 'image_mask'], []]],
+  audio: [['Text to audio', [], []], ['Audio variation', ['audio_guide'], []]],
+  speech: [['Text to speech', [], []], ['Voice reference', ['audio_guide'], []]],
+  '3d': [['Image to 3D', ['image_refs'], []], ['Text to 3D', [], []]],
+};
+const draftFields = ['prompt-input', 'neg-prompt-input', 'aspect-select', 'res-tier-select',
+  'duration-select', 'quality-select', 'seed-input', 'batch-select'];
+const initial = Object.fromEntries(draftFields.map(id => [id, $(id).value]));
+const drafts = loadJson('studio.drafts.v2', {});
+const favorites = new Set(loadJson('studio.favorites', []));
+let task;
+let submitting = false;
+let enhancing = false;
+let undoEnhancement;
+let uploading = 0;
+
+function saveDraft() {
+  if (!task) return;
+  drafts[task[0]] = {
+    attachments: state.attachments,
+    restored: state.restored,
+    values: Object.fromEntries(draftFields.map(id => [id, $(id).value])),
+  };
+  drafts.last = { mode: state.mode, name: task[0] };
+  saveJson('studio.drafts.v2', drafts);
+}
+
+function hasInput(slot) {
+  const input = state.attachments[slot];
+  return slot === 'image_refs' ? input.length > 0 && input.every(item => item.path) : !!input?.path;
+}
+
+function addReference(item, replace = null) {
+  const refs = state.attachments.image_refs;
+  const index = replace ? refs.indexOf(replace) : refs.findIndex(ref => ref.missing);
+  if (index >= 0) refs[index] = item;
+  else refs.push(item);
+}
+
+function modelCompatibility(model) {
+  const caps = model.capabilities;
+  const missing = [];
+  if (task[0] === 'Text to 3D' && caps.ref_images) missing.push('Image reconstruction model');
+  if (caps.required_file) missing.push('Requires a specialized input file');
+  if (caps.remake && !task[1].includes('video_guide')) missing.push('Requires original video');
+  if (!task[1].length && caps.text === false) missing.push('Requires media');
+  for (const [slot, key, label] of CAP_REQUIREMENTS) {
+    if ((task[1].includes(slot) || hasInput(slot)) && !caps[key]) missing.push('No ' + label);
+  }
+  if (caps.single_reference && state.attachments.image_refs.length > 1) missing.push('One reference only');
+  return { compatible: !missing.length, missing };
+}
+
+function isModelAvailable(model) {
+  return model.availability?.status === 'available';
+}
+
+function modelsForMode(mode = state.mode) {
+  return state.models.filter(m => m.media_type === mode);
+}
+
+function pickDefaultModel() {
+  const candidates = modelsForMode().filter(m => modelCompatibility(m).compatible);
+  const remembered = state.lastModelByMode[task[0]];
+  const score = m => 8 * (m.model_type === remembered) + 4 * isModelAvailable(m)
+    + 2 * favorites.has(m.model_type) + Number(m.availability?.status === 'partial');
+  return candidates.sort((a, b) => score(b) - score(a))[0]?.model_type || null;
+}
+
+function inputsChanged() {
+  saveDraft();
+  const current = getActiveModelRecord();
+  if (!current || !modelCompatibility(current).compatible) {
+    const next = pickDefaultModel();
+    if (next) {
+      selectModel(next, { save: false });
+      toast('Matched ' + getActiveModelRecord().name);
+      return;
+    }
+  }
+  renderAttachmentChips();
+  renderActiveModelBar();
+}
+
+function getActiveModelRecord() {
+  return state.models.find((m) => m.model_type === state.activeModel) || null;
+}
+
+async function selectModel(modelType, { save = true } = {}) {
+  state.activeModel = modelType;
+  if (save && modelType) {
+    state.lastModelByMode[task[0]] = modelType;
+    saveJson(STORAGE_MODELS, state.lastModelByMode);
+  }
+  const tuning = loadJson('studio.tuning.' + modelType, {});
+  state.presetId = tuning.presets?.[task[0]] || '';
+  state.loras = tuning.loras || [];
+  for (const section of document.querySelectorAll('.inspector-section:not(#queue-section)')) {
+    section.classList.add('hidden');
+  }
+  renderActiveModelBar();
+  renderAttachmentChips();
+  renderReadout();
+
+  if (!modelType) return;
+  try {
+    let schema = state.schemas.get(modelType);
+    if (!schema) {
+      schema = await api(`api/models/${encodeURIComponent(modelType)}`);
+      state.schemas.set(modelType, schema);
+    }
+    if (state.activeModel === modelType) {
+      state.loras = state.loras.filter(lora => schema.loras.includes(lora.file));
+      renderInspectorModel(schema);
+      document.querySelectorAll('.inspector-section').forEach(el => el.classList.remove('hidden'));
+      renderActiveModelBar();
+    }
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+function setMode(mode, name, restoredDraft) {
+  saveDraft();
+  task = tasks[mode].find(t => t[0] === name) || tasks[mode][0];
+  const options = tasks[mode].filter(([, required]) => required.every(slot => {
+    const capability = CAP_REQUIREMENTS.find(row => row[0] === slot)[1];
+    return modelsForMode(mode).some(model => model.capabilities[capability]);
+  }));
+  if (!options.includes(task)) task = options[0];
+  $('task').replaceChildren(...options.map(([label]) => new Option(label, label)));
+  $('task').value = task[0];
+  undoEnhancement = null;
+  $('undo-enhance').classList.add('hidden');
+  const draft = restoredDraft || drafts[task[0]];
+  state.restored = draft?.restored;
+  const size = $('res-tier-select');
+  size.querySelector('[data-exact]')?.remove();
+  const exact = draft?.values['res-tier-select'];
+  if (/^\d+x\d+$/.test(exact)) {
+    const option = new Option(exact, exact);
+    option.dataset.exact = 'true';
+    size.add(option);
+  }
+  state.attachments = structuredClone(draft?.attachments || { image_refs: [] });
+  for (const id of draftFields) $(id).value = draft?.values[id] ?? initial[id];
+  $('neg-prompt-input').classList.toggle('hidden', !$('neg-prompt-input').value);
+  $('prompt-input').placeholder = mode === 'speech' ? 'Enter the words to speak…'
+    : mode === 'video' ? 'Describe the scene, movement and camera…' : 'Describe what you want to create…';
+  for (const button of document.querySelectorAll('[data-attach-slot]')) {
+    const slot = button.dataset.attachSlot;
+    button.classList.toggle('hidden', !task[1].includes(slot) && !task[2].includes(slot));
+    button.classList.toggle('required', task[1].includes(slot));
+  }
+  state.mode = mode;
+  document.querySelectorAll('.mode-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.mode === mode);
+  });
+  document.querySelectorAll('[data-for-modes]').forEach((el) => {
+    const allowed = el.dataset.forModes.split(',');
+    el.classList.toggle('hidden', !allowed.includes(mode));
+  });
+  saveDraft();
+  const nextModel = restoredDraft?.restored.model || pickDefaultModel();
+  return selectModel(nextModel, { save: !!restoredDraft });
+}
+
+function renderActiveModelBar() {
+  const m = getActiveModelRecord();
+  const negative = m?.capabilities.negative !== false;
+  $('quality-select').disabled = Boolean(m?.capabilities.fixed_steps || state.presetId ||
+    state.overridesByModel[state.activeModel]?.num_inference_steps != null);
+  $('quality-select').title = $('quality-select').disabled ? 'Step count set by the model, preset or advanced controls' : '';
+  $('neg-toggle-btn').disabled = !negative;
+  $('neg-prompt-input').disabled = !negative;
+  const missing = CAP_REQUIREMENTS.filter(([slot]) => task[1].includes(slot) && !hasInput(slot));
+  const conflict = m && modelCompatibility(m).missing.join(' · ');
+  const lost = state.attachments.image_refs.some(item => item.missing);
+  const message = lost ? 'Missing reference · Select a replacement or remove the missing slot.' :
+    !m ? 'No matching model' : conflict || (missing.length
+    ? 'Add ' + missing.map(row => row[2].toLowerCase()).join(' and ') : '');
+  $('attention').textContent = uploading ? 'Uploading…' : message;
+  $('enhance-btn').disabled = enhancing || uploading > 0 || lost || !state.schemas.has(state.activeModel);
+  $('generate-btn').disabled = Boolean(enhancing || submitting || uploading || message || !state.schemas.has(state.activeModel));
+  $('model-picker-btn').title = m?.description || 'Choose a model';
+  $('active-model-name').textContent = m?.name || 'Choose model';
+  $('active-model-meta').textContent = m ? (isModelAvailable(m) ? 'Installed' : 'Download needed') : '';
+}
+
+function renderReadout() {
+  const parts = [];
+  if (state.mode === 'video' || state.mode === 'image') {
+    const aspect = $('aspect-select').value;
+    const tier = $('res-tier-select').value;
+    let res = STANDARD_RES[aspect]?.[tier] || tier;
+    const sizes = (getActiveModelRecord()?.resolutions || [])
+      .map(row => Array.isArray(row) ? row[1] : row).filter(size => /^\d+x\d+$/.test(size));
+    if (sizes.length && STANDARD_RES[aspect]?.[tier]) {
+      const [w, h] = res.split('x').map(Number);
+      const score = size => {
+        const [x, y] = size.split('x').map(Number);
+        return 2 * Math.abs(x / y - w / h) + Math.abs(Math.log(x * y / (w * h)));
+      };
+      res = sizes.sort((a, b) => score(a) - score(b))[0];
+    }
+    if (res) parts.push(res);
+  }
+  const m = getActiveModelRecord();
+  if (state.mode === 'video' && m) {
+    const fps = Number(m.fps || 16);
+    const minF = Number(m.frames_minimum || 17);
+    const step = Math.max(1, Number(m.frames_steps || 4));
+    const sec = Number($('duration-select').value || 5);
+    const k = Math.max(0, Math.round((Math.max(minF, Math.round(sec * fps)) - minF) / step));
+    const frames = minF + k * step;
+    parts.push(`${frames}f @ ${fps}fps`);
+  }
+  $('computed-readout').textContent = parts.join(' · ');
+}
+
+function renderAttachmentChips() {
+  const container = $('attachment-chips');
+  container.innerHTML = '';
+  const model = getActiveModelRecord();
+  const caps = model?.capabilities || {};
+  const recovery = state.restored?.source;
+  $('recover-references').classList.toggle('hidden', !recovery);
+  $('save-references').disabled = !hasInput('image_refs') || !caps.ref_images || uploading > 0;
+
+  const addChip = (label, slot, capKey, fileObj, onRemove) => {
+    const chip = document.createElement('span');
+    const ignored = model && !caps[capKey];
+    chip.className = `attach-chip ${ignored ? 'ignored' : ''}`;
+    chip.title = ignored ? `${label} is ignored by ${model.name}` : fileObj.name;
+    chip.innerHTML = `<strong>${label}:</strong> <span>${escapeHtml(fileObj.name)}</span>${ignored ? ' <span class="badge warn">Ignored</span>' : ''}`;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('aria-label', `Remove ${label}`);
+    btn.textContent = '×';
+    btn.addEventListener('click', onRemove);
+    if (fileObj.missing) {
+      chip.classList.add('missing');
+      chip.replaceChildren();
+      const replace = document.createElement('button');
+      replace.type = 'button';
+      replace.textContent = slot === 'image_refs' ? 'Missing reference ' + label.split(' ')[1] : 'Missing ' + label;
+      replace.title = 'Choose replacement';
+      replace.onclick = () => {
+        state.pendingReplacement = fileObj;
+        chooseAttachment(slot);
+      };
+      const name = document.createElement('span');
+      name.textContent = fileObj.name;
+      chip.append(replace, name);
+    } else if (slot.startsWith('image')) {
+      const img = document.createElement('img');
+      img.src = 'api/file?path=' + encodeURIComponent(fileObj.path);
+      img.alt = label;
+      img.onerror = () => {
+        if (!chip.isConnected) return;
+        fileObj.missing = true;
+        delete fileObj.path;
+        renderAttachmentChips();
+        renderActiveModelBar();
+        saveDraft();
+      };
+      chip.prepend(img);
+    }
+    chip.appendChild(btn);
+    container.appendChild(chip);
+  };
+
+  for (const [slot, capKey, label] of CAP_REQUIREMENTS) {
+    if (slot === 'image_refs') continue;
+    if (state.attachments[slot]) {
+      addChip(label, slot, capKey, state.attachments[slot], () => {
+        state.attachments[slot] = null;
+        inputsChanged();
+      });
+    }
+  }
+  state.attachments.image_refs.forEach((fileObj, idx) => {
+    addChip(`Ref ${idx + 1}`, 'image_refs', 'ref_images', fileObj, () => {
+      state.attachments.image_refs.splice(idx, 1);
+      inputsChanged();
+    });
+  });
+}
+
+function renderInspectorModel(schema) {
+  $('tier3-model-label').textContent = schema.name || schema.model_type;
+
+  // Presets
+  const presetSel = $('preset-select');
+  presetSel.innerHTML = '<option value="">Default</option>';
+  for (const p of schema.presets || []) {
+    // Older running servers list every preset in the shared folder without checking its model.
+    if (task[0] === 'Text to image' && p.id.startsWith('user_settings:') && p.model_type !== schema.model_type) continue;
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = `${p.id.split(':').pop()} (${p.type})`;
+    presetSel.appendChild(opt);
+  }
+  presetSel.value = state.presetId;
+  if (presetSel.selectedIndex < 0) {
+    state.presetId = '';
+    presetSel.value = '';
+  }
+
+  // LoRAs
+  const loraBox = $('lora-box');
+  const loraSel = $('lora-select');
+  loraSel.innerHTML = '';
+  const supportsLora = Boolean(schema.capabilities?.loras);
+  loraBox.classList.toggle('hidden', !supportsLora);
+  if (supportsLora) {
+    const available = schema.loras || [];
+    $('lora-support-note').textContent = available.length ? `${available.length} available` : 'None installed';
+    for (const name of available) {
+      const opt = document.createElement('option');
+      opt.value = name;
+      opt.textContent = name;
+      loraSel.appendChild(opt);
+    }
+    $('lora-add-btn').disabled = available.length === 0;
+  }
+  renderActiveLoras();
+
+  // Tier 3 model-specific fields with per-model memory
+  const overrides = state.overridesByModel[schema.model_type] || {};
+  const container = $('tier3-fields');
+  container.innerHTML = '';
+  const fields = schema.fields || [];
+  if (!fields.length) {
+    container.innerHTML = '<p class="muted">No additional engine settings exposed for this model.</p>';
+  }
+  for (const field of fields) {
+    const hasOverride = Object.prototype.hasOwnProperty.call(overrides, field.key);
+    const val = hasOverride ? overrides[field.key] : field.default;
+    const wrap = document.createElement('div');
+    wrap.className = `tier3-field ${hasOverride ? 'modified' : ''}`;
+    const head = document.createElement('div');
+    head.className = 'tier3-head';
+    head.innerHTML = `<label class="field-label" for="t3-${field.key}">${escapeHtml(field.label || field.key)}</label>` +
+      (field.custom ? '<span class="badge">Custom</span>' : '');
+    wrap.appendChild(head);
+
+    let input;
+    if (Array.isArray(field.choices) && field.choices.length) {
+      input = document.createElement('select');
+      for (const ch of field.choices) {
+        const opt = document.createElement('option');
+        const [label, value] = Array.isArray(ch) ? ch : [ch, ch];
+        opt.value = String(value);
+        opt.textContent = String(label || '(default)');
+        input.appendChild(opt);
+      }
+      input.value = val == null ? '' : String(val);
+    } else if (field.type === 'boolean') {
+      input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = Boolean(val);
+    } else if (field.type === 'integer' || field.type === 'number') {
+      input = document.createElement('input');
+      input.type = 'number';
+      if (field.min != null) input.min = String(field.min);
+      if (field.max != null) input.max = String(field.max);
+      if (field.step != null) input.step = String(field.step);
+      input.value = val == null ? '' : String(val);
+    } else {
+      input = document.createElement('input');
+      input.type = 'text';
+      input.value = val == null ? '' : String(val);
+    }
+    input.id = `t3-${field.key}`;
+    if (field.type !== 'boolean') input.className = 'tier3-control';
+
+    input.addEventListener('change', () => {
+      const choice = field.choices?.[input.selectedIndex];
+      const nextVal = choice !== undefined ? (Array.isArray(choice) ? choice[1] : choice)
+        : field.type === 'boolean'
+        ? input.checked
+        : field.type === 'integer'
+          ? parseInt(input.value, 10)
+          : field.type === 'number'
+            ? parseFloat(input.value)
+            : input.value;
+      const curMap = { ...(state.overridesByModel[schema.model_type] || {}) };
+      if (nextVal === field.default || (Number.isNaN(nextVal) && field.type !== 'string')) {
+        delete curMap[field.key];
+        wrap.classList.remove('modified');
+      } else {
+        curMap[field.key] = nextVal;
+        wrap.classList.add('modified');
+      }
+      if (Object.keys(curMap).length) state.overridesByModel[schema.model_type] = curMap;
+      else delete state.overridesByModel[schema.model_type];
+      saveJson(STORAGE_OVERRIDES, state.overridesByModel);
+      updateModifiedBadge(schema.model_type);
+      renderActiveModelBar();
+    });
+    wrap.appendChild(input);
+    if (field.description) {
+      const desc = document.createElement('div');
+      desc.className = 'muted';
+      desc.textContent = field.description;
+      wrap.appendChild(desc);
+    }
+    container.appendChild(wrap);
+  }
+  updateModifiedBadge(schema.model_type);
+}
+
+function updateModifiedBadge(modelType) {
+  const count = Object.keys(state.overridesByModel[modelType] || {}).length;
+  const badge = $('modified-badge');
+  badge.textContent = `${count} modified`;
+  badge.classList.toggle('hidden', count === 0);
+}
+
+function renderActiveLoras() {
+  const list = $('active-loras');
+  list.innerHTML = '';
+  state.loras.forEach((entry, idx) => {
+    const row = document.createElement('div');
+    row.className = 'lora-row';
+    row.innerHTML = `
+      <div class="section-head">
+        <span class="media-title">${escapeHtml(entry.file)}</span>
+        <button type="button" class="small-btn" aria-label="Remove LoRA">×</button>
+      </div>
+      <label class="field-stack">
+        <span class="muted">Strength: <strong>${escapeHtml(entry.multiplier)}</strong></span>
+        <input type="range" min="-2" max="2" step="0.05" value="${escapeHtml(entry.multiplier)}">
+      </label>
+    `;
+    row.querySelector('button').addEventListener('click', () => {
+      state.loras.splice(idx, 1);
+      renderActiveLoras();
+    });
+    const slider = row.querySelector('input[type="range"]');
+    const label = row.querySelector('strong');
+    slider.addEventListener('input', () => {
+      entry.multiplier = parseFloat(slider.value);
+      label.textContent = String(entry.multiplier);
+    });
+    list.appendChild(row);
+  });
+}
+
+// Model Picker Dialog
+function openModelPicker() {
+  renderModelPickerList();
+  $('model-picker').showModal();
+  $('model-search-input').focus();
+}
+
+function renderModelPickerList() {
+  const query = $('model-search-input').value.trim().toLowerCase();
+  const showIncompat = $('show-incompatible-toggle').checked;
+  const items = modelsForMode(state.mode)
+    .map((m) => ({ model: m, ...modelCompatibility(m), available: isModelAvailable(m) }))
+    .filter(({ model, compatible }) => {
+      if ($('installed').checked && !isModelAvailable(model)) return false;
+      if ($('favorites').checked && !favorites.has(model.model_type)) return false;
+      if (!showIncompat && !compatible) return false;
+      if (!query) return true;
+      const hay = `${model.name} ${model.model_type} ${model.family_label} ${model.description}`.toLowerCase();
+      return hay.includes(query);
+    })
+    .sort((a, b) => {
+      if (a.compatible !== b.compatible) return a.compatible ? -1 : 1;
+      if (a.available !== b.available) return a.available ? -1 : 1;
+      return String(a.model.name).localeCompare(String(b.model.name));
+    });
+
+  $('model-picker-subtitle').textContent = `${items.length} ${state.mode} model(s)`;
+  const list = $('model-list');
+  list.innerHTML = '';
+  for (const { model, compatible, missing, available } of items) {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = `model-card ${model.model_type === state.activeModel ? 'selected' : ''} ${compatible ? '' : 'incompatible'}`;
+    const caps = model.capabilities || {};
+    const badges = [];
+    if (caps.start_frame) badges.push('<span class="badge">Start</span>');
+    if (caps.end_frame) badges.push('<span class="badge">End</span>');
+    if (caps.ref_images) badges.push('<span class="badge">Refs</span>');
+    if (caps.audio_drive) badges.push('<span class="badge">Audio</span>');
+    if (caps.loras) badges.push('<span class="badge">LoRA</span>');
+    if (model.accelerated && model.accelerated !== 'none') badges.push('<span class="badge ok">Fast</span>');
+    if (!available) badges.push('<span class="badge warn">Download needed</span>');
+    if (!compatible) badges.push(`<span class="badge warn">${escapeHtml(missing.join(', '))}</span>`);
+    card.innerHTML = `
+      <div class="media-title">${escapeHtml(model.name || model.model_type)}</div>
+      <div class="muted">${escapeHtml(model.family_label || model.model_type)}</div>
+      <div class="model-badges">${badges.join('')}</div>
+    `;
+    card.addEventListener('click', () => {
+      selectModel(model.model_type);
+      $('model-picker').close();
+    });
+    const star = document.createElement('button');
+    star.type = 'button';
+    star.className = 'small-btn star';
+    star.textContent = favorites.has(model.model_type) ? '★' : '☆';
+    star.title = 'Toggle favorite';
+    star.onclick = () => {
+      if (favorites.has(model.model_type)) favorites.delete(model.model_type);
+      else favorites.add(model.model_type);
+      saveJson('studio.favorites', [...favorites]);
+      renderModelPickerList();
+    };
+    const row = document.createElement('div');
+    row.className = 'model-row';
+    row.append(card, star);
+    list.appendChild(row);
+  }
+  if (!items.length) list.textContent = 'No matching models. Try clearing a filter.';
+}
+
+// Gallery & Lightbox
+let previewItem;
+let compareItem;
+function renderLivePreview() {
+  const job = state.jobs.find(j => j.preview && ['running', 'queued', 'cancelling'].includes(j.status));
+  const image = $('live-preview');
+  image.classList.toggle('hidden', !job);
+  document.querySelectorAll('.image-actions .restore-image, .image-actions .delete-image').forEach(button => {
+    button.classList.toggle('hidden', !!job || previewItem?.kind !== 'image');
+  });
+  $('preview-title').textContent = job ? `Generating · ${job.progress}%` : 'Preview';
+  $('inspect').disabled = $('compare').disabled = !!job || !previewItem;
+  if (!job) {
+    image.removeAttribute('src');
+    return;
+  }
+  if (image.getAttribute('src') !== job.preview) image.src = job.preview;
+  $('preview').querySelectorAll('video, audio').forEach(el => el.pause());
+}
+
+function preview(item) {
+  previewItem = item;
+  const panel = $('preview');
+  panel.replaceChildren();
+  renderLivePreview();
+  $('compare').textContent = compareItem ? 'Exit comparison' : 'Compare';
+  if (!item) {
+    panel.textContent = 'No matching media';
+    return;
+  }
+  for (const source of new Set([compareItem, item])) {
+    if (!source) continue;
+    const url = 'api/file?path=' + encodeURIComponent(source.path);
+    const kind = { image: 'img', audio: 'audio', video: 'video' }[source.kind];
+    const element = document.createElement(kind || 'a');
+    if (kind) {
+      element.src = url;
+      element.controls = true;
+      element.alt = source.name;
+    } else {
+      element.href = url + '&download=1';
+      element.textContent = source.name;
+    }
+    panel.append(element);
+  }
+  for (const card of $('gallery-grid').children) {
+    card.classList.toggle('selected', card.dataset.id === item.id || card.dataset.id === compareItem?.id);
+  }
+}
+
+function renderGallery() {
+  const grid = $('gallery-grid');
+  const query = $('gallery-search').value.trim().toLowerCase();
+  const kindFilter = $('gallery-filter').value;
+  const items = state.gallery.filter((item) => {
+    if (kindFilter !== 'all' && item.kind !== kindFilter) return false;
+    if (!query) return true;
+    const hay = `${item.name} ${item.settings?.prompt || ''} ${item.settings?.model_type || ''}`.toLowerCase();
+    return hay.includes(query);
+  });
+  $('gallery-empty').classList.toggle('hidden', items.length > 0);
+  grid.innerHTML = '';
+
+  for (const item of items) {
+    const card = document.createElement('article');
+    card.className = 'media-card';
+    card.dataset.id = item.id;
+    card.tabIndex = 0;
+    const url = `api/file?path=${encodeURIComponent(item.path)}`;
+    const thumb = document.createElement('div');
+    thumb.className = 'media-thumb';
+    if (item.kind === 'video') {
+      const video = document.createElement('video');
+      video.src = url;
+      video.muted = true;
+      video.loop = true;
+      video.playsInline = true;
+      video.preload = 'metadata';
+      card.addEventListener('mouseenter', () => video.play().catch(() => {}));
+      card.addEventListener('mouseleave', () => {
+        video.pause();
+        video.currentTime = 0;
+      });
+      thumb.appendChild(video);
+    } else if (item.kind === 'image') {
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = item.name;
+      img.loading = 'lazy';
+      thumb.appendChild(img);
+    } else {
+      thumb.innerHTML = `<span class="badge">${item.kind.toUpperCase()}</span>`;
+    }
+    const foot = document.createElement('div');
+    foot.className = 'media-card-foot';
+    foot.innerHTML = `
+      <span class="media-title" title="${escapeHtml(item.settings?.prompt || item.name)}">${escapeHtml(item.settings?.prompt || item.name)}</span>
+      <span class="badge">${escapeHtml(item.settings?.model_type || item.kind)}</span>
+    `;
+    card.append(thumb, foot);
+    card.addEventListener('click', () => previewItem === item ? openLightbox(item) : preview(item));
+    card.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openLightbox(item);
+      }
+    });
+    grid.appendChild(card);
+  }
+  preview(items[0]);
+}
+
+function openLightbox(item) {
+  state.lightboxItem = item;
+  const url = `api/file?path=${encodeURIComponent(item.path)}`;
+  $('lightbox-title').textContent = item.name;
+  const media = $('lightbox-media');
+  media.innerHTML = '';
+  if (item.kind === 'video') {
+    const v = document.createElement('video');
+    v.src = url;
+    v.controls = true;
+    v.autoplay = true;
+    v.loop = true;
+    media.appendChild(v);
+  } else if (item.kind === 'image') {
+    const img = document.createElement('img');
+    img.src = url;
+    img.alt = item.name;
+    media.appendChild(img);
+  } else if (item.kind === 'audio') {
+    const a = document.createElement('audio');
+    a.src = url;
+    a.controls = true;
+    media.appendChild(a);
+  } else {
+    media.innerHTML = `<span class="badge">${escapeHtml(item.name)}</span>`;
+  }
+
+  const s = item.settings || {};
+  $('lightbox-details').innerHTML = `
+    <div><strong>Model:</strong> ${escapeHtml(s.model_type || 'Unknown')}</div>
+    ${s.resolution ? `<div><strong>Resolution:</strong> ${escapeHtml(s.resolution)}</div>` : ''}
+    ${s.seed != null ? `<div><strong>Seed:</strong> ${escapeHtml(String(s.seed))}</div>` : ''}
+    ${s.prompt ? `<div><strong>Prompt:</strong><p class="muted">${escapeHtml(s.prompt)}</p></div>` : ''}
+  `;
+  const isImage = item.kind === 'image';
+  document.querySelectorAll('#lightbox .delete-image, #lightbox .restore-image').forEach(button => {
+    button.classList.toggle('hidden', !isImage);
+  });
+  $('lb-start-btn').classList.toggle('hidden', !isImage);
+  $('lb-ref-btn').classList.toggle('hidden', !isImage);
+  $('lb-download-link').href = `${url}&download=1`;
+  $('lightbox').showModal();
+}
+
+// Jobs / Queue rendering
+function renderJobs() {
+  renderLivePreview();
+  const activeCount = state.jobs.filter((j) => ['queued', 'running', 'cancelling'].includes(j.status)).length;
+  $('queue-pill-label').textContent = `Queue (${activeCount})`;
+  $('queue-pill').classList.toggle('active', activeCount > 0);
+  $('queue-summary').textContent = activeCount > 0 ? `${activeCount} active` : 'Idle';
+
+  const list = $('job-list');
+  list.innerHTML = '';
+  if (!state.jobs.length) {
+    list.innerHTML = '<div class="muted">No jobs submitted yet.</div>';
+    return;
+  }
+  for (const job of state.jobs.slice(0, 8)) {
+    const card = document.createElement('div');
+    card.className = 'job-card';
+    const isActive = ['queued', 'running', 'cancelling'].includes(job.status);
+    card.innerHTML = `
+      <div class="job-head">
+        <strong class="media-title">${escapeHtml(job.model_name || job.model_type)}</strong>
+        <span class="badge ${job.status === 'error' ? 'warn' : job.status === 'done' ? 'ok' : ''}">${escapeHtml(job.status)}</span>
+      </div>
+      <div class="muted">${escapeHtml(job.status_text || job.phase || '')}</div>
+      ${isActive ? `<div class="progress-bar"><div class="progress-fill" style="width:${Number(job.progress || 0)}%"></div></div>` : ''}
+    `;
+    if (isActive && job.status !== 'cancelling') {
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'small-btn';
+      cancelBtn.textContent = 'Cancel';
+      cancelBtn.style.marginTop = '6px';
+      cancelBtn.addEventListener('click', () => api(`api/jobs/${job.id}/cancel`, { method: 'POST' }).catch((e) => toast(e.message, 'error')));
+      card.appendChild(cancelBtn);
+    }
+    list.appendChild(card);
+  }
+}
+
+// Upload & Generation
+// Keep file picker filters and drop routing aligned with Studio's upload suffixes.
+const uploadExtensions = {
+  image: ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.avif'],
+  video: ['.mp4', '.webm', '.mov', '.mkv', '.avi', '.gif'],
+  audio: ['.mp3', '.wav', '.ogg', '.flac', '.m4a', '.aac'],
+};
+
+function uploadKind(file) {
+  const name = file.name.toLowerCase();
+  const kind = Object.keys(uploadExtensions).find(key => uploadExtensions[key].some(ext => name.endsWith(ext)));
+  const mime = file.type?.split('/')[0];
+  // WanGP treats animated GIFs as video even when browsers identify them as images.
+  if (name.endsWith('.gif') && mime === 'image') return 'video';
+  return Object.hasOwn(uploadExtensions, mime) && mime !== kind ? null : kind;
+}
+
+async function uploadFileForSlot(file, slot, replace = null) {
+  if (!task || ![...task[1], ...task[2]].includes(slot)) {
+    toast('Choose a task that accepts this input.', 'error');
+    return;
+  }
+  const type = slot.split('_')[0];
+  if (uploadKind(file) !== type) return toast('Choose a ' + type + ' file.', 'error');
+  const target = state.attachments;
+  const form = new FormData();
+  form.append('file', file);
+  uploading++;
+  renderActiveModelBar();
+  try {
+    const uploaded = await api('api/upload', { method: 'POST', body: form });
+    if (target !== state.attachments) return toast('Task changed. Drop the file again.');
+    if (slot === 'image_refs') addReference(uploaded, replace);
+    else target[slot] = uploaded;
+  } finally {
+    uploading--;
+    inputsChanged();
+  }
+}
+
+function generationPayload() {
+  return {
+    model_type: state.activeModel,
+    image_controls: state.restored?.model === state.activeModel ? state.restored.controls : {},
+    reference_mode: state.restored?.model === state.activeModel ? state.restored.referenceMode : '',
+    prompt: $('prompt-input').value,
+    negative_prompt: $('neg-prompt-input').disabled ? '' : $('neg-prompt-input').value,
+    aspect: $('aspect-select').value,
+    resolution_tier: $('res-tier-select').value,
+    duration_s: parseFloat($('duration-select').value || '5'),
+    quality: $('quality-select').value,
+    seed: parseInt($('seed-input').value || '-1', 10),
+    batch_size: parseInt($('batch-select').value || '1', 10),
+    preset_id: state.presetId || null,
+    attachments: Object.fromEntries(CAP_REQUIREMENTS.map(([slot]) => [
+      slot, slot === 'image_refs' ? state.attachments.image_refs.map(x => x.path) : state.attachments[slot]?.path,
+    ])),
+    loras: state.loras,
+    advanced_overrides: Object.fromEntries(state.schemas.get(state.activeModel).fields
+      .filter(field => Object.hasOwn(state.overridesByModel[state.activeModel] || {}, field.key))
+      .map(field => [field.key, state.overridesByModel[state.activeModel][field.key]])),
+  };
+}
+
+async function enhancePrompt() {
+  const input = $('prompt-input');
+  const button = $('enhance-btn');
+  if (button.disabled) return;
+  if (!input.value.trim()) {
+    input.focus();
+    toast('Enter a prompt to enhance.');
+    return;
+  }
+  const original = input.value;
+  const attachments = state.attachments;
+  const body = JSON.stringify(generationPayload());
+  enhancing = true;
+  button.textContent = 'Enhancing…';
+  renderActiveModelBar();
+  try {
+    const result = await api('api/enhance', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    });
+    if (attachments !== state.attachments || !state.schemas.has(state.activeModel) ||
+        body !== JSON.stringify(generationPayload())) {
+      toast('The draft changed. Enhance again to use the current inputs.');
+      return;
+    }
+    undoEnhancement = { original, enhanced: result.prompt };
+    input.value = result.prompt;
+    $('undo-enhance').classList.remove('hidden');
+    saveDraft();
+  } catch (error) {
+    toast(error.message === 'Not Found' ? 'Restart Wan2GP to load the Studio prompt enhancer.' : error.message, 'error');
+  } finally {
+    enhancing = false;
+    button.textContent = '✦ Enhance prompt';
+    renderActiveModelBar();
+  }
+}
+
+async function submitGeneration() {
+  if (!state.activeModel) {
+    toast('Select a model first.', 'error');
+    return;
+  }
+  const btn = $('generate-btn');
+  if (btn.disabled || submitting) return;
+  if (!isModelAvailable(getActiveModelRecord()) &&
+      !confirm('This model needs additional downloads. Continue with generation?')) return;
+  submitting = true;
+  btn.disabled = true;
+  try {
+    const payload = generationPayload();
+    const res = await api('api/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    for (const job of res.jobs || []) {
+      upsertJob(job);
+    }
+    toast(`Queued ${res.jobs?.length || 1} job(s).`);
+  } catch (err) {
+    toast(err.message, 'error');
+  } finally {
+    submitting = false;
+    renderActiveModelBar();
+  }
+}
+
+function upsertJob(job) {
+  const idx = state.jobs.findIndex((j) => j.id === job.id);
+  if (idx >= 0 && ['done', 'error', 'cancelled'].includes(state.jobs[idx].status)) return;
+  if (idx >= 0 && job.status === 'queued') return;
+  if (idx >= 0 && ['running', 'cancelling'].includes(job.status)) job.preview = state.jobs[idx].preview;
+  if (job.status === 'done' && job.media_type === 'image') compareItem = null;
+  if (idx >= 0) state.jobs[idx] = job;
+  else state.jobs.unshift(job);
+  renderJobs();
+}
+
+async function refreshGallery(outputName) {
+  try {
+    const data = await api('api/gallery');
+    state.gallery = data.items || [];
+    renderGallery();
+    const output = state.gallery.find(item => item.name === outputName);
+    if (output) preview(output);
+  } catch {
+    toast('Could not refresh recent generations.', 'error');
+  }
+}
+
+function connectEvents() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const basePath = location.pathname.endsWith('/') ? location.pathname : `${location.pathname}/`;
+  const ws = new WebSocket(`${proto}//${location.host}${basePath}api/events`);
+  ws.addEventListener('open', async () => {
+    const data = await api('api/jobs');
+    state.jobs = data.jobs;
+    renderJobs();
+  });
+  ws.addEventListener('message', (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'preview') {
+        const job = state.jobs.find(j => j.id === msg.id);
+        if (job && ['queued', 'running'].includes(job.status)) {
+          job.preview = msg.image;
+          renderLivePreview();
+        }
+      }
+      if (msg.type === 'job' && msg.job) upsertJob(msg.job);
+      if (msg.type === 'deleted') removeGalleryImage(msg.path);
+      if (msg.type === 'gallery') refreshGallery(msg.image);
+    } catch {
+      // ignore malformed event
+    }
+  });
+  ws.addEventListener('close', () => setTimeout(connectEvents, 2500));
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function saveTuning() {
+  if (!state.activeModel) return;
+  const key = 'studio.tuning.' + state.activeModel;
+  const { presets = {} } = loadJson(key, {});
+  presets[task[0]] = state.presetId;
+  saveJson(key, { presets, loras: state.loras });
+}
+
+function removeGalleryImage(path) {
+  if (state.lightboxItem?.path === path) $('lightbox').close();
+  if (compareItem?.path === path) compareItem = null;
+  for (const ref of state.attachments.image_refs) {
+    if (ref.path === path) {
+      ref.missing = true;
+      delete ref.path;
+    }
+  }
+  if (task) {
+    renderAttachmentChips();
+    renderActiveModelBar();
+    saveDraft();
+  }
+  state.gallery = state.gallery.filter(item => item.path !== path);
+  renderGallery();
+}
+
+async function restoreSettings(saved, item) {
+  const model = state.models.find(m => m.model_type === saved.model_type);
+  if (model?.media_type !== 'image') throw new Error('The saved image model is unavailable.');
+  const schema = state.schemas.get(model.model_type) || await api('api/models/' + encodeURIComponent(model.model_type));
+  state.schemas.set(model.model_type, schema);
+  const resolution = [saved.resolution, schema.defaults?.resolution, STANDARD_RES['16:9']['720p']]
+    .find(value => typeof value === 'string' && /^\d{2,5}x\d{2,5}$/.test(value)
+      && value.split('x').every(n => Number(n) >= 16 && Number(n) <= 16384));
+  const [width, height] = resolution.split('x').map(Number);
+  const distance = aspect => {
+    const [w, h] = aspect.split(':').map(Number);
+    return Math.abs(width / height - w / h);
+  };
+  const aspect = Object.keys(STANDARD_RES).sort((a, b) => distance(a) - distance(b))[0];
+  const tier = Object.keys(STANDARD_RES[aspect]).find(key => STANDARD_RES[aspect][key] === resolution);
+  const values = {
+    ...initial,
+    'prompt-input': saved.prompt || '',
+    'neg-prompt-input': saved.negative_prompt || '',
+    'seed-input': String(saved.seed ?? -1),
+    'aspect-select': aspect,
+    'res-tier-select': tier || resolution,
+  };
+  const overrides = {};
+  for (const field of schema.fields) {
+    if (saved.fields[field.key] != null) overrides[field.key] = saved.fields[field.key];
+  }
+  state.overridesByModel[model.model_type] = overrides;
+  saveJson(STORAGE_OVERRIDES, state.overridesByModel);
+  const restored = { model: model.model_type, controls: saved.controls, referenceMode: saved.reference_mode };
+  if (saved.task === 'Edit with references') {
+    if (!saved.attachments.image_refs?.length) saved.attachments.image_refs = [{ missing: true, name: '' }];
+    if (saved.attachments.image_refs.some(ref => ref.missing)) {
+      restored.source = { path: item.path, revision: item.revision };
+    }
+  }
+  await setMode('image', saved.task, {
+    values, restored, attachments: { image_refs: [], ...saved.attachments },
+  });
+  state.presetId = '';
+  state.loras = saved.loras.filter(lora => schema.loras.includes(lora.file));
+  saveTuning();
+  renderInspectorModel(schema);
+  renderActiveModelBar();
+  const missing = saved.loras.filter(lora => !schema.loras.includes(lora.file));
+  const notices = ['Settings restored'];
+  if (resolution !== saved.resolution) notices.push('Using fallback size ' + resolution);
+  if (missing.length) notices.push('Missing LoRAs: ' + missing.map(l => l.file).join(', '));
+  if ($('attention').textContent) notices.push($('attention').textContent);
+  toast(notices.join(' · '));
+}
+
+async function imageAction(button) {
+  const item = button.closest('#lightbox') ? state.lightboxItem : previewItem;
+  if (item?.kind !== 'image') return;
+  const deleting = button.classList.contains('delete-image');
+  if (!item.revision) return alert('Restart Wan2GP to load the new Studio gallery actions.');
+  if (deleting && !confirm('Move “' + item.name + '” to outputs/.studio-trash?')) return;
+  button.disabled = true;
+  try {
+    const data = await api('api/gallery/' + (deleting ? 'delete' : 'settings'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: item.path, revision: item.revision }),
+    });
+    if (deleting) {
+      removeGalleryImage(item.path);
+      toast('Image moved to Studio trash.');
+    } else {
+      await restoreSettings(data, item);
+      $('lightbox').close();
+    }
+  } catch (error) {
+    if ($('lightbox').open) alert(error.message);
+    else toast(error.message, 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function chooseAttachment(slot) {
+  state.pendingAttachSlot = slot;
+  const input = $('attach-file-input');
+  input.value = '';
+  const kind = slot.split('_')[0];
+  input.accept = [kind + '/*', ...uploadExtensions[kind]].join(',');
+  input.click();
+}
+
+function bindEvents() {
+  document.querySelectorAll('.restore-image, .delete-image').forEach(button => {
+    button.onclick = () => imageAction(button);
+  });
+  $('inspect').onclick = () => openLightbox(previewItem);
+  $('compare').onclick = () => {
+    compareItem = compareItem ? null : previewItem;
+    if (compareItem) toast('Choose a second result below.');
+    preview(previewItem);
+  };
+  $('lightbox').onclose = () => $('lightbox-media').replaceChildren();
+  $('task').onchange = () => setMode(state.mode, $('task').value);
+  for (const id of draftFields) $(id).addEventListener('input', saveDraft);
+  for (const id of ['installed', 'favorites']) $(id).onchange = renderModelPickerList;
+  $('inspector').addEventListener('change', saveTuning);
+  $('lora-box').addEventListener('click', saveTuning);
+  document.querySelectorAll('.mode-tab').forEach((btn) => {
+    btn.addEventListener('click', () => setMode(btn.dataset.mode));
+  });
+  $('model-picker-btn').addEventListener('click', openModelPicker);
+  $('model-search-input').addEventListener('input', renderModelPickerList);
+  $('show-incompatible-toggle').addEventListener('change', renderModelPickerList);
+  $('aspect-select').addEventListener('change', () => {
+    const size = $('res-tier-select');
+    if (size.selectedOptions[0]?.hasAttribute('data-exact')) size.value = '720p';
+    size.querySelector('[data-exact]')?.remove();
+    saveDraft();
+    renderReadout();
+  });
+  $('res-tier-select').addEventListener('change', renderReadout);
+  $('duration-select').addEventListener('change', renderReadout);
+  $('gallery-search').addEventListener('input', renderGallery);
+  $('gallery-filter').addEventListener('change', renderGallery);
+  $('neg-toggle-btn').addEventListener('click', () => $('neg-prompt-input').classList.toggle('hidden'));
+  $('enhance-btn').onclick = enhancePrompt;
+  $('undo-enhance').onclick = () => {
+    if (undoEnhancement && $('prompt-input').value === undoEnhancement.enhanced) {
+      $('prompt-input').value = undoEnhancement.original;
+      saveDraft();
+    }
+    undoEnhancement = null;
+    $('undo-enhance').classList.add('hidden');
+  };
+  $('prompt-input').addEventListener('input', () => {
+    $('undo-enhance').classList.toggle('hidden', $('prompt-input').value !== undoEnhancement?.enhanced);
+  });
+  $('generate-btn').addEventListener('click', submitGeneration);
+  $('prompt-input').addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      submitGeneration();
+    }
+  });
+
+  const toggleInspector = () => {
+    const ws = document.querySelector('.workspace');
+    const collapsed = ws.classList.toggle('inspector-collapsed');
+    $('inspector-toggle').setAttribute('aria-expanded', String(!collapsed));
+  };
+  $('inspector-toggle').addEventListener('click', toggleInspector);
+  $('queue-pill').onclick = () => {
+    if (document.querySelector('.workspace').classList.contains('inspector-collapsed')) toggleInspector();
+    $('inspector').scrollTop = 0;
+  };
+
+  $('preset-select').addEventListener('change', (e) => {
+    state.presetId = e.target.value;
+    state.restored = null;
+    saveDraft();
+    renderActiveModelBar();
+  });
+  $('lora-add-btn').addEventListener('click', () => {
+    const file = $('lora-select').value;
+    if (!file || state.loras.some((l) => l.file === file)) return;
+    state.loras.push({ file, multiplier: 1.0 });
+    renderActiveLoras();
+  });
+  $('reset-overrides-btn').addEventListener('click', () => {
+    if (!state.activeModel) return;
+    delete state.overridesByModel[state.activeModel];
+    state.restored = null;
+    saveDraft();
+    saveJson(STORAGE_OVERRIDES, state.overridesByModel);
+    const schema = state.schemas.get(state.activeModel);
+    if (schema) renderInspectorModel(schema);
+    renderActiveModelBar();
+  });
+
+  // Attachment upload triggers + drag-and-drop
+  $('browse-uploads').onclick = async () => {
+    const list = $('previous-uploads');
+    if (list.childNodes.length) return list.replaceChildren();
+    try {
+      const { items } = await api('api/reference-uploads');
+      if (!items.length) list.textContent = 'No previous uploads found.';
+      for (const item of items) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'small-btn';
+        const img = document.createElement('img');
+        img.src = 'api/file?path=' + encodeURIComponent(item.path);
+        img.alt = item.name;
+        img.loading = 'lazy';
+        button.append(img);
+        button.onclick = () => {
+          addReference({ ...item });
+          inputsChanged();
+        };
+        list.append(button);
+      }
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  };
+  $('save-references').onclick = async () => {
+    const restored = state.restored;
+    if (!restored?.source || !hasInput('image_refs')) return;
+    try {
+      await api('api/gallery/link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...restored.source, references: state.attachments.image_refs.map(ref => ref.path) }),
+      });
+      delete restored.source;
+      saveDraft();
+      renderAttachmentChips();
+      toast('References saved for this image.');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  };
+  document.querySelectorAll('[data-attach-slot]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.pendingReplacement = null;
+      chooseAttachment(btn.dataset.attachSlot);
+    });
+  });
+  $('attach-file-input').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      await uploadFileForSlot(file, state.pendingAttachSlot, state.pendingReplacement);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+  const dock = $('composer-dock');
+  dock.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    dock.classList.add('drag-over');
+  });
+  dock.addEventListener('dragleave', () => dock.classList.remove('drag-over'));
+  dock.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    dock.classList.remove('drag-over');
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    const kind = uploadKind(file);
+    if (!kind) return toast('Choose a supported image, video or audio file.', 'error');
+    let slot = e.target.closest('[data-attach-slot]')?.dataset.attachSlot;
+    if (!slot) {
+      if (kind === 'video') slot = task[1].includes('video_guide') ? 'video_guide' : 'video_source';
+      else if (task[1].includes('image_guide')) slot = hasInput('image_guide') ? 'image_mask' : 'image_guide';
+      else if (kind === 'audio') slot = 'audio_guide';
+      else if (task[1].includes('image_refs') || state.mode === 'image') slot = 'image_refs';
+      else slot = hasInput('image_start') && task[1].includes('image_end') ? 'image_end' : 'image_start';
+    }
+    if (state.mode === 'video' && !task[1].length && slot === 'image_start') setMode('video', 'Animate an image');
+    if (state.mode === 'video' && !task[1].length && slot === 'video_source') setMode('video', 'Extend a video');
+    if (state.mode === 'image' && !task[1].length && slot === 'image_refs') setMode('image', 'Edit with references');
+    try {
+      await uploadFileForSlot(file, slot);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  // Lightbox actions
+  $('lb-remix-btn').addEventListener('click', () => {
+    const s = state.lightboxItem?.settings;
+    if (!s?.prompt && s?.seed == null) return toast('No saved prompt or seed.');
+    const found = state.models.find(m => m.model_type === s.model_type);
+    if (found && found.media_type !== state.mode) setMode(found.media_type);
+    if (found && modelCompatibility(found).compatible) selectModel(found.model_type);
+    $('prompt-input').value = s.prompt || '';
+    $('neg-prompt-input').value = s.negative_prompt || '';
+    $('neg-prompt-input').classList.toggle('hidden', !s.negative_prompt);
+    $('seed-input').value = String(s.seed ?? -1);
+    saveDraft();
+    $('lightbox').close();
+    toast('Loaded prompt & settings into Studio.');
+  });
+  $('lb-start-btn').addEventListener('click', () => {
+    if (!state.lightboxItem) return;
+    if (!task[1].includes('image_start')) setMode('video', 'Animate an image');
+    state.attachments.image_start = { path: state.lightboxItem.path, name: state.lightboxItem.name };
+    inputsChanged();
+    $('lightbox').close();
+  });
+  $('lb-ref-btn').addEventListener('click', () => {
+    if (!state.lightboxItem) return;
+    if (![...task[1], ...task[2]].includes('image_refs')) setMode('image', 'Edit with references');
+    addReference({ path: state.lightboxItem.path, name: state.lightboxItem.name });
+    inputsChanged();
+    $('lightbox').close();
+  });
+}
+
+async function init() {
+  applyTheme();
+  if (matchMedia('(max-width: 1060px)').matches) {
+    document.querySelector('.workspace').classList.add('inspector-collapsed');
+    $('inspector-toggle').setAttribute('aria-expanded', 'false');
+  }
+  setupDialogs();
+  bindEvents();
+  try {
+    refreshGallery();
+    const [catData, jobsData] = await Promise.all([api('api/catalog'), api('api/jobs')]);
+    state.models = catData.models || [];
+    state.jobs = jobsData.jobs || [];
+
+    renderJobs();
+    setMode(drafts.last?.mode || 'video', drafts.last?.name);
+    connectEvents();
+  } catch (err) {
+    toast(`Studio failed to load: ${err.message}`, 'error');
+  }
+}
+
+init();

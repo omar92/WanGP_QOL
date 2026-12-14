@@ -1,0 +1,184 @@
+# Copyright (c) 2026 WanGP_QOL - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+"""Studio FastAPI web app: serves the UI, model/schema catalog, file uploads, generation queue, gallery, and WebSocket events."""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from contextlib import suppress
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
+
+from .service import SessionUnavailable
+
+WEB = Path(__file__).with_name("web")
+ASSET = re.compile(r"(?:js|css)/[\w.-]+\.(?:js|css)|[\w.-]+\.(?:svg|png|webp|ico)")
+
+
+class GenerateRequest(BaseModel):
+    model_type: str
+    prompt: str = ""
+    negative_prompt: str = ""
+    aspect: str = "16:9"
+    resolution_tier: str = "720p"
+    duration_s: float = 5.0
+    quality: str = "balanced"
+    seed: int = -1
+    batch_size: int = Field(default=1, ge=1, le=4)
+    preset_id: str | None = None
+    attachments: dict[str, Any] = Field(default_factory=dict)
+    loras: list[Any] = Field(default_factory=list)
+    advanced_overrides: dict[str, Any] = Field(default_factory=dict)
+    image_controls: dict[str, Any] = Field(default_factory=dict)
+    reference_mode: str = ""
+
+
+class GalleryImage(BaseModel):
+    path: str
+    revision: str
+    references: list[str] = Field(default_factory=list)
+
+
+def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
+    app = FastAPI(title=title)
+
+    @app.exception_handler(SessionUnavailable)
+    async def unavailable(request, error):
+        return JSONResponse({"detail": str(error)}, status_code=503, headers={"Retry-After": "2"})
+
+    @app.get("/", response_class=HTMLResponse)
+    def index():
+        page = (WEB / "index.html").read_text(encoding="utf-8")
+        page = re.sub(
+            r'(href|src)="(assets/)([^"?]+)"',
+            lambda m: f'{m[1]}="{m[2]}{m[3]}?v={(WEB / m[3]).stat().st_mtime_ns}"' if (WEB / m[3]).is_file() else m[0],
+            page,
+        )
+        return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/assets/{name:path}")
+    def asset(name: str):
+        if not ASSET.fullmatch(name) or not (WEB / name).is_file():
+            raise HTTPException(404)
+        return FileResponse(WEB / name, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/catalog")
+    async def catalog():
+        return await run_in_threadpool(service.list_catalog)
+
+    @app.get("/api/models/{model_type}")
+    async def model_schema(model_type: str):
+        try:
+            return await run_in_threadpool(service.model_schema, model_type)
+        except KeyError as error:
+            raise HTTPException(404, error.args[0]) from None
+
+    @app.post("/api/upload")
+    async def upload(file: UploadFile = File(...)):
+        data = await file.read()
+        if not data:
+            raise HTTPException(400, "Uploaded file is empty.")
+        try:
+            return await run_in_threadpool(service.upload_attachment, file.filename or "upload.bin", data)
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from None
+
+    @app.post("/api/generate")
+    async def generate(request: GenerateRequest):
+        return await submit(service.generate, request)
+
+    @app.post("/api/enhance")
+    async def enhance(request: GenerateRequest):
+        return await submit(service.enhance, request)
+
+    async def submit(action, request):
+        try:
+            return await run_in_threadpool(action, request.model_dump())
+        except (KeyError, FileNotFoundError) as error:
+            raise HTTPException(404, str(error)) from None
+        except PermissionError as error:
+            raise HTTPException(403, str(error)) from None
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from None
+
+    @app.get("/api/jobs")
+    def jobs():
+        return {"jobs": service.list_jobs()}
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def cancel_job(job_id: str):
+        try:
+            return service.cancel_job(job_id)
+        except KeyError as error:
+            raise HTTPException(404, error.args[0]) from None
+
+    @app.get("/api/gallery")
+    async def gallery(limit: int = 60):
+        return {"items": await run_in_threadpool(service.list_gallery, limit)}
+
+    @app.get("/api/reference-uploads")
+    def reference_uploads():
+        return {"items": service.reference_uploads()}
+
+    @app.post("/api/gallery/{action}")
+    def image_action(action: str, image: GalleryImage):
+        try:
+            if action == "settings":
+                return service.image_settings(image.path, image.revision)
+            if action == "delete":
+                return service.delete_image(image.path, image.revision)
+            if action == "link":
+                return service.link_references(image.path, image.revision, image.references)
+            raise HTTPException(404)
+        except FileNotFoundError:
+            raise HTTPException(404, "This image is no longer in the gallery.") from None
+        except PermissionError as error:
+            raise HTTPException(403, str(error)) from None
+        except (ValueError, OSError) as error:
+            raise HTTPException(400, str(error)) from None
+
+    @app.get("/api/file")
+    def media_file(path: str, download: bool = False):
+        try:
+            file = service.resolve_safe_file(path)
+        except PermissionError as error:
+            raise HTTPException(403, str(error)) from None
+        except FileNotFoundError as error:
+            raise HTTPException(404, str(error)) from None
+        return FileResponse(file, filename=file.name if download else None, headers={"Cache-Control": "no-cache"})
+
+    @app.websocket("/api/events")
+    async def events(socket: WebSocket):
+        await socket.accept()
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue = asyncio.Queue(maxsize=256)
+        unsubscribe = service.subscribe(lambda ev: loop.call_soon_threadsafe(lambda: queue.full() or queue.put_nowait(ev)))
+
+        async def sender():
+            while True:
+                event = await queue.get()
+                await socket.send_text(json.dumps(event, default=str))
+
+        async def receiver():
+            async for _ in socket.iter_text():
+                pass
+
+        send_task = asyncio.create_task(sender())
+        recv_task = asyncio.create_task(receiver())
+        try:
+            done, _ = await asyncio.wait([send_task, recv_task], return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                with suppress(WebSocketDisconnect, RuntimeError):
+                    task.result()
+        finally:
+            unsubscribe()
+            for task in (send_task, recv_task):
+                task.cancel()
+            await asyncio.gather(send_task, recv_task, return_exceptions=True)
+
+    return app
