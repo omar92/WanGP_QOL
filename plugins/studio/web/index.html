@@ -48,6 +48,7 @@
           <button type="button" class="attach-btn" data-attach-slot="audio_guide">+ Audio</button>
           <button type="button" class="attach-btn" data-attach-slot="image_guide">+ Source image</button>
           <button type="button" class="attach-btn" data-attach-slot="image_mask">+ Mask</button>
+          <button type="button" class="attach-btn hidden" id="paint-mask-btn">Paint mask</button>
           <button type="button" class="attach-btn" data-attach-slot="video_guide">+ Original video</button>
           <input type="file" id="attach-file-input" class="sr-only">
         </div>
@@ -175,11 +176,13 @@
           <button type="button" id="variation" class="small-btn image-only hidden" title="Restore with a random seed for the next generation">Variations</button>
           <button type="button" id="edit" class="small-btn image-only hidden">Edit</button>
           <button type="button" id="animate" class="small-btn image-only hidden">Animate</button>
-          <button type="button" id="paint" class="small-btn image-only hidden" title="Use as inpainting source and add a mask">Inpaint</button>
-          <button type="button" class="small-btn restore-image image-only hidden">Restore settings</button>
+          <button type="button" id="paint" class="small-btn image-only hidden" title="Use as inpainting source and paint a mask">Inpaint</button>
+          <button type="button" id="last-frame-btn" class="small-btn video-only hidden" title="Extract last frame as Start Frame">Use last frame</button>
+          <button type="button" id="upscale-btn" class="small-btn media-pp-only hidden" title="Upscale or interpolate">Upscale</button>
+          <button type="button" class="small-btn restore-image hidden">Restore settings</button>
           <button type="button" class="small-btn" id="compare">Compare</button>
           <button type="button" class="small-btn" id="inspect" disabled>Full size</button>
-          <button type="button" class="small-btn delete-image image-only hidden">Delete</button>
+          <button type="button" class="small-btn delete-image hidden">Delete</button>
         </div>
         <div class="section-head history-head"><h3>History</h3>
           <button type="button" id="only-stars" class="small-btn" aria-label="Show favorites only" title="Show favorites only" aria-pressed="false">☆</button>
@@ -256,7 +259,7 @@
 
   </div>
 
-  <dialog id="ref-view" class="studio-dialog">
+  <dialog id="ref-view" class="studio-dialog" closedby="any" aria-label="Reference preview">
     <button type="button" class="small-btn" data-close-dialog="ref-view">Close</button>
     <img alt="Reference preview">
   </dialog>
@@ -347,12 +350,73 @@
           <button type="button" id="lb-remix-btn" class="primary-btn">Reuse prompt and seed</button>
           <button type="button" class="small-btn restore-image">Restore settings</button>
           <button type="button" class="small-btn delete-image">Delete</button>
+          <button type="button" id="lb-last-frame-btn" class="small-btn video-only hidden">Use last frame</button>
+          <button type="button" id="lb-upscale-btn" class="small-btn media-pp-only hidden">Upscale</button>
           <button type="button" id="lb-start-btn" class="small-btn">Use as Start Frame</button>
           <button type="button" id="lb-ref-btn" class="small-btn">Use as Reference</button>
           <a id="lb-download-link" class="small-btn" download>Download</a>
         </div>
       </div>
     </div>
+  </dialog>
+
+  <!-- Inpaint Mask Painter Dialog -->
+  <dialog id="mask-painter" class="studio-dialog mask-dialog" aria-labelledby="mask-painter-title">
+    <div class="dialog-head">
+      <h1 id="mask-painter-title">Paint Inpaint Mask</h1>
+      <button type="button" class="icon-btn" data-close-dialog="mask-painter" aria-label="Close mask painter">Close</button>
+    </div>
+    <div class="dialog-toolbar mask-toolbar">
+      <div class="mask-tools-group">
+        <button type="button" id="mask-brush-btn" class="small-btn active" aria-pressed="true">Brush</button>
+        <button type="button" id="mask-eraser-btn" class="small-btn" aria-pressed="false">Eraser</button>
+        <label class="chip-control">
+          <span>Size</span>
+          <input type="range" id="mask-size" min="8" max="140" value="44">
+        </label>
+      </div>
+      <div class="mask-tools-group">
+        <button type="button" id="mask-undo-btn" class="small-btn">Undo</button>
+        <button type="button" id="mask-invert-btn" class="small-btn">Invert</button>
+        <button type="button" id="mask-clear-btn" class="small-btn">Clear</button>
+      </div>
+    </div>
+    <div class="mask-stage">
+      <div class="mask-canvas-wrap" id="mask-canvas-wrap">
+        <canvas id="mask-base-canvas"></canvas>
+        <canvas id="mask-draw-canvas"></canvas>
+      </div>
+    </div>
+    <div class="dialog-head profile-footer">
+      <span class="muted">Paint over areas to regenerate. The red overlay becomes white in the saved mask.</span>
+      <div class="mask-tools-group">
+        <button type="button" class="small-btn" data-close-dialog="mask-painter">Cancel</button>
+        <button type="button" id="mask-apply-btn" class="primary-btn">Apply Mask</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Post-Process / Upscale Dialog -->
+  <dialog id="upscale-dialog" class="studio-dialog upscale-dialog" closedby="any" aria-labelledby="upscale-title">
+    <div class="dialog-head">
+      <div>
+        <h1 id="upscale-title">Upscale &amp; Post-Process</h1>
+        <p class="muted" id="upscale-target-name"></p>
+      </div>
+      <button type="button" class="icon-btn" data-close-dialog="upscale-dialog" aria-label="Close upscale dialog">Close</button>
+    </div>
+    <form id="upscale-form" class="upscale-body">
+      <label class="field-stack">
+        <span class="field-label">Processor</span>
+        <select id="upscale-process"></select>
+      </label>
+      <p class="muted" id="upscale-desc"></p>
+      <div id="upscale-params" class="tier3-fields"></div>
+      <div class="section-head">
+        <button type="button" class="small-btn" data-close-dialog="upscale-dialog">Cancel</button>
+        <button type="submit" id="upscale-run-btn" class="primary-btn">Run</button>
+      </div>
+    </form>
   </dialog>
 
   <script type="module" src="assets/js/app.js"></script>

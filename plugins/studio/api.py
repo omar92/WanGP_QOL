@@ -27,6 +27,7 @@ class GenerateRequest(BaseModel):
     aspect: str = "16:9"
     resolution_tier: str = "720p"
     duration_s: float = 5.0
+    video_length: int | None = Field(default=None, ge=1)
     quality: str = "balanced"
     seed: int = -1
     batch_size: int = Field(default=1, ge=1, le=4)
@@ -43,6 +44,13 @@ class GalleryImage(BaseModel):
     path: str
     revision: str
     references: list[str] = Field(default_factory=list)
+
+
+class PostprocessRequest(BaseModel):
+    path: str
+    revision: str
+    process_id: str
+    parameters: dict[str, Any] = Field(default_factory=dict)
 
 
 def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
@@ -135,13 +143,27 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
                 return service.delete_image(image.path, image.revision)
             if action == "link":
                 return service.link_references(image.path, image.revision, image.references)
+            if action == "last-frame":
+                return service.extract_last_frame(image.path, image.revision)
             raise HTTPException(404)
         except FileNotFoundError:
-            raise HTTPException(404, "This image is no longer in the gallery.") from None
+            raise HTTPException(404, "This item is no longer in the gallery.") from None
         except PermissionError as error:
             raise HTTPException(403, str(error)) from None
         except (ValueError, OSError) as error:
             raise HTTPException(400, str(error)) from None
+        except SessionUnavailable:
+            raise
+        except RuntimeError as error:
+            raise HTTPException(500, str(error)) from None
+
+    @app.get("/api/postprocess/catalog")
+    async def postprocess_catalog():
+        return await run_in_threadpool(service.list_postprocesses)
+
+    @app.post("/api/postprocess")
+    async def postprocess(request: PostprocessRequest):
+        return await submit(service.postprocess, request)
 
     @app.get("/api/file")
     def media_file(path: str, download: bool = False):

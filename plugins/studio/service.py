@@ -11,6 +11,8 @@ import logging
 import math
 import os
 import re
+import shutil
+import subprocess
 import threading
 import time
 import uuid
@@ -21,6 +23,7 @@ from zipfile import BadZipFile
 from shared.api import _declared_choice_values, apply_media_flag_defaults
 from shared.utils.media_settings import has_wangp_settings, read_media_settings
 from shared.utils.loras_mutipliers import preparse_loras_multipliers
+from shared.utils.setting_names import split_settings
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif"}
 VIDEO_EXTS = {".mp4", ".webm", ".mov", ".mkv", ".avi", ".gif"}
@@ -516,7 +519,8 @@ class StudioService:
             preset_content = _profile(session, model_type, preset_id)
             if payload.get("preset_revision") and payload["preset_revision"] != _revision(preset_content):
                 raise ValueError("This preset changed. Refresh the preset browser before generating.")
-            settings.update(copy.deepcopy(preset_content))
+            usable_preset, _ = split_settings(preset_content)
+            settings.update(copy.deepcopy(usable_preset))
             settings["model_type"] = model_type
 
         prompt = str(payload.get("prompt") or "").strip()
@@ -530,7 +534,7 @@ class StudioService:
             aspect = str(payload.get("aspect") or "16:9")
             tier = str(payload.get("resolution_tier") or "720p")
             settings["resolution"] = self.resolve_resolution(aspect, tier, model_def)
-            if media_type == "image" and re.fullmatch(r"\d{2,5}x\d{2,5}", tier):
+            if re.fullmatch(r"\d{2,5}x\d{2,5}", tier):
                 width, height = map(int, tier.split("x"))
                 if min(width, height) < 16 or max(width, height) > 16384:
                     raise ValueError("Invalid saved image dimensions.")
@@ -538,7 +542,8 @@ class StudioService:
 
         if media_type == "video":
             duration_s = float(payload.get("duration_s") or 5.0)
-            settings["video_length"] = self.resolve_video_length(duration_s, model_def)
+            # Preserve the original integer count until the duration is edited.
+            settings["video_length"] = payload.get("video_length") or self.resolve_video_length(duration_s, model_def)
 
         advanced = dict(payload.get("advanced_overrides") or {})
         quality = str(payload.get("quality") or "balanced").lower()
@@ -747,42 +752,8 @@ class StudioService:
             with self._lock:
                 self._jobs[job_id] = record
 
-            def on_progress(update, jid=job_id):
-                with self._lock:
-                    cur = self._jobs.get(jid)
-                    if cur is None:
-                        return
-                    cur["status"] = "running"
-                    cur["phase"] = getattr(update, "phase", None) or "running"
-                    cur["status_text"] = getattr(update, "status", None) or cur["phase"]
-                    if getattr(update, "progress", None) is not None:
-                        cur["progress"] = int(update.progress)
-                    snap = copy.deepcopy(cur)
-                self.publish({"type": "job", "job": snap})
-
-            def on_preview(update, jid=job_id):
-                if media_type != "image":
-                    return
-                try:
-                    image = getattr(update, "image", None)
-                    if not callable(getattr(image, "convert", None)):
-                        return
-                    frame = image.convert("RGB")
-                    frame.thumbnail((1024, 1024))
-                    buffer = io.BytesIO()
-                    frame.save(buffer, format="JPEG", quality=85)
-                    uri = "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
-                    with self._lock:
-                        job = self._jobs.get(jid)
-                        if not job or job["status"] not in ("queued", "running"):
-                            return
-                        self._previews[jid] = uri
-                    self.publish({"type": "preview", "id": jid, "image": uri})
-                except Exception:
-                    logging.getLogger(__name__).warning("Skipped preview for job %s", jid, exc_info=True)
-
             try:
-                handle = session.submit_task(merged, callbacks=_JobCallbacks(on_progress, on_preview))
+                handle = session.submit_task(merged, callbacks=self._job_callbacks(job_id, media_type))
             except Exception as error:
                 with self._lock:
                     self._previews.pop(job_id, None)
@@ -795,10 +766,47 @@ class StudioService:
             self.publish({"type": "job", "job": copy.deepcopy(record)})
 
             sources = {key: value for key, value in payload.get("attachments", {}).items()
-                       if key in ("image_refs", "image_guide", "image_mask") and value}
+                       if key in ("image_refs", "image_guide", "image_mask", "image_start", "image_end", "video_source", "video_guide", "audio_guide") and value}
             threading.Thread(target=self._watch_job, args=(job_id, handle, sources), name=f"StudioJob-{job_id}", daemon=True).start()
 
         return {"jobs": created_jobs}
+
+    def _job_callbacks(self, job_id: str, media_type: str) -> _JobCallbacks:
+        def on_progress(update, jid=job_id):
+            with self._lock:
+                cur = self._jobs.get(jid)
+                if cur is None:
+                    return
+                cur["status"] = "running"
+                cur["phase"] = getattr(update, "phase", None) or "running"
+                cur["status_text"] = getattr(update, "status", None) or cur["phase"]
+                if getattr(update, "progress", None) is not None:
+                    cur["progress"] = int(update.progress)
+                snap = copy.deepcopy(cur)
+            self.publish({"type": "job", "job": snap})
+
+        def on_preview(update, jid=job_id):
+            if media_type != "image":
+                return
+            try:
+                image = getattr(update, "image", None)
+                if not callable(getattr(image, "convert", None)):
+                    return
+                frame = image.convert("RGB")
+                frame.thumbnail((1024, 1024))
+                buffer = io.BytesIO()
+                frame.save(buffer, format="JPEG", quality=85)
+                uri = "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+                with self._lock:
+                    job = self._jobs.get(jid)
+                    if not job or job["status"] not in ("queued", "running"):
+                        return
+                    self._previews[jid] = uri
+                self.publish({"type": "preview", "id": jid, "image": uri})
+            except Exception:
+                logging.getLogger(__name__).warning("Skipped preview for job %s", jid, exc_info=True)
+
+        return _JobCallbacks(on_progress, on_preview)
 
     def _watch_job(self, job_id: str, handle: Any, sources: dict) -> None:
         try:
@@ -809,12 +817,12 @@ class StudioService:
                 for filename in files:
                     try:
                         path = self.resolve_safe_file(filename)
-                        if path.parent == self.outputs_dir() and _kind_from_suffix(path) == "image":
-                            # WanGP strips input paths from image metadata. Keep a local
-                            # link to those inputs without embedding them in shared images.
+                        if path.parent == self.outputs_dir() and _kind_from_suffix(path) in ("image", "video", "audio", "3d"):
+                            # WanGP strips input paths from media metadata. Keep a local
+                            # link to those inputs without embedding them in shared files.
                             self._save_sources(path, sources)
                     except OSError as error:
-                        print(f"[Studio] Could not save image input links: {error}")
+                        print(f"[Studio] Could not save media input links: {error}")
             errors = [str(e) for e in (getattr(result, "errors", None) or [])]
             cancelled = bool(getattr(handle, "cancel_requested", False))
             with self._lock:
@@ -843,7 +851,7 @@ class StudioService:
             self.publish({"type": "job", "job": snap})
             if snap["status"] == "done":
                 output = next((Path(path).name for path in snap["outputs"]
-                               if _kind_from_suffix(Path(path)) == "image"), None)
+                               if _kind_from_suffix(Path(path)) is not None), None)
                 self.publish({"type": "gallery", "image": output})
 
     def list_jobs(self) -> list[dict[str, Any]]:
@@ -882,6 +890,18 @@ class StudioService:
         identity = f"{path.name}:{stat.st_mtime_ns}:{stat.st_size}"
         return folder / (hashlib.sha256(identity.encode()).hexdigest() + ".json")
 
+    def _read_sources(self, path: Path) -> dict:
+        links = self._source_links(path)
+        sources: dict[str, Any] = {}
+        if links.is_file() and not links.is_symlink():
+            try:
+                sources = json.loads(links.read_text(encoding="utf-8"))
+            except (ValueError, OSError):
+                pass
+        if not isinstance(sources, dict):
+            sources = {}
+        return sources
+
     def _save_sources(self, path: Path, sources: dict) -> None:
         with self._lock:
             links = self._source_links(path)
@@ -902,10 +922,10 @@ class StudioService:
 
     def link_references(self, name: str, revision: str, references: list[str]) -> dict:
         with self._lock:
-            path = self._gallery_image(name, revision)
-            raw = read_media_settings(str(path), "image")
-            if not has_wangp_settings(raw) or "I" not in (raw.get("video_prompt_type") or ""):
-                raise ValueError("This result was not saved as a reference edit.")
+            path, _ = self._gallery_media(name, revision, ("image", "video", "3d"))
+            saved = self.media_settings(name, revision)
+            if not saved["attachments"].get("image_refs"):
+                raise ValueError("This result was not saved with image references.")
             links = []
             for ref in references:
                 source = self.resolve_safe_file(ref)
@@ -914,18 +934,23 @@ class StudioService:
                 links.append(source.relative_to(path.parent).as_posix())
             if not links:
                 raise ValueError("Add the original reference first.")
-            self._save_sources(path, {"image_refs": links})
+            self._save_sources(path, {**self._read_sources(path), "image_refs": links})
             return {"linked": len(links)}
 
-    def _gallery_image(self, name: str, revision: str) -> Path:
+    def _gallery_media(self, name: str, revision: str, allowed_kinds: tuple[str, ...] = ("image", "video", "audio", "3d")) -> tuple[Path, str]:
         path = self.resolve_safe_file(name)
-        if path.parent != self.outputs_dir() or path.name != name or _kind_from_suffix(path) != "image":
-            raise PermissionError("Select an image in the output gallery.")
+        kind = _kind_from_suffix(path)
+        if path.parent != self.outputs_dir() or path.name != name or kind not in allowed_kinds:
+            raise PermissionError("Select a media file in the output gallery.")
         if str(path.stat().st_mtime_ns) != revision:
-            raise ValueError("The image changed. Refresh the gallery and select it again.")
+            raise ValueError("The file changed. Refresh the gallery and select it again.")
+        return path, kind
+
+    def _gallery_image(self, name: str, revision: str) -> Path:
+        path, _ = self._gallery_media(name, revision, allowed_kinds=("image",))
         return path
 
-    def _restore_source(self, result: Path, source) -> dict:
+    def _restore_source(self, result: Path, source, expected_kind: str = "image") -> dict:
         if isinstance(source, dict):
             source = source.get("path") or source.get("name")
         if not isinstance(source, str) or not source.strip():
@@ -939,17 +964,17 @@ class StudioService:
             candidates.append(Path("studio_uploads") / original.name)
         for candidate in candidates:
             try:
-                image = self.resolve_safe_file(str(candidate))
+                media = self.resolve_safe_file(str(candidate))
             except (OSError, ValueError):
                 continue
-            relative = image.relative_to(result.parent)
-            if image != result and not relative.parts[0].startswith(".") and _kind_from_suffix(image) == "image":
-                return {"path": relative.as_posix(), "name": image.name}
+            relative = media.relative_to(result.parent)
+            if media != result and not relative.parts[0].startswith(".") and _kind_from_suffix(media) == expected_kind:
+                return {"path": relative.as_posix(), "name": media.name}
         return {"missing": True, "name": original.name}
 
     def delete_image(self, name: str, revision: str) -> dict:
         with self._lock:
-            path = self._gallery_image(name, revision)
+            path, _ = self._gallery_media(name, revision)
             trash = path.parent / ".studio-trash"
             if trash.resolve().parent != path.parent or trash.resolve() != trash:
                 raise PermissionError("Invalid Studio trash location.")
@@ -978,22 +1003,60 @@ class StudioService:
         self.publish({"type": "deleted", "path": name})
         return {"deleted": name}
 
+    delete_media = delete_image
+
     def image_settings(self, name: str, revision: str) -> dict:
-        path = self._gallery_image(name, revision)
-        raw = read_media_settings(str(path), "image")
+        path, kind = self._gallery_media(name, revision)
+        raw = read_media_settings(str(path), kind)
         if not has_wangp_settings(raw) or not raw.get("model_type"):
-            raise ValueError("This image has no saved Wan2GP generation settings.")
+            raise ValueError(f"This {kind} has no saved Wan2GP generation settings.")
         model = raw["model_type"]
         session = self._session()
-        if not session.get_model_def(model):
+        model_def = session.get_model_def(model)
+        if not model_def:
             raise ValueError(f"The saved model {model} is unavailable.")
         saved = session.merge_settings_with_defaults(raw)
+        media_type = _classify_media_type(model_def, model_def.get("metadata") or {})
         flags = str(saved.get("video_prompt_type") or "")
-        task = "Text to image"
-        if saved.get("image_mode") == 2 or ("V" in flags and "A" in flags):
-            task = "Inpaint"
-        elif "I" in flags:
-            task = "Edit with references"
+        img_flags = str(saved.get("image_prompt_type") or "")
+        audio_flags = str(saved.get("audio_prompt_type") or "")
+
+        sources = self._read_sources(path)
+        refs = sources.get("image_refs") or raw.get("image_refs") or []
+        if not isinstance(refs, list):
+            refs = [refs]
+
+        def has_src(slot: str) -> bool:
+            return bool(sources.get(slot) or raw.get(slot))
+
+        if media_type == "image":
+            task = "Text to image"
+            if saved.get("image_mode") == 2 or ("V" in flags and "A" in flags):
+                task = "Inpaint"
+            elif "I" in flags or refs:
+                task = "Edit with references"
+        elif media_type == "video":
+            if has_src("video_guide") or str(model).startswith("viggle_remake"):
+                task = "Remake a video"
+            elif has_src("video_source") or "V" in img_flags:
+                task = "Extend a video"
+            elif (has_src("image_start") or "S" in img_flags) and (has_src("image_end") or "E" in img_flags):
+                task = "First and last frame"
+            elif has_src("image_start") or "S" in img_flags:
+                task = "Animate an image"
+            elif refs or "I" in flags:
+                task = "Reference to video"
+            elif has_src("audio_guide") or "A" in audio_flags:
+                task = "Audio-driven video"
+            else:
+                task = "Text to video"
+        elif media_type == "audio":
+            task = "Audio variation" if (has_src("audio_guide") or "A" in audio_flags) else "Text to audio"
+        elif media_type == "speech":
+            task = "Voice reference" if (has_src("audio_guide") or "A" in audio_flags) else "Text to speech"
+        else:
+            task = "Image to 3D" if (refs or "I" in flags) else "Text to 3D"
+
         weights = preparse_loras_multipliers(saved.get("loras_multipliers") or "")
         loras = [{"file": file, "multiplier": weights[i] if i < len(weights) else 1}
                  for i, file in enumerate(saved.get("activated_loras") or [])]
@@ -1001,29 +1064,142 @@ class StudioService:
         fields = {spec["key"]: saved[spec["key"]] for spec in CURATED_FIELD_SPECS if spec["key"] in raw}
         fields.update(raw.get("custom_settings") or {})
         controls = {key: saved[key] for key in IMAGE_CONTROLS if key in raw and key in saved}
-        attachments = {}
-        links = self._source_links(path)
-        sources = {}
-        if links.is_file() and not links.is_symlink():
-            try:
-                sources = json.loads(links.read_text(encoding="utf-8"))
-            except (ValueError, OSError):
-                pass
-        if not isinstance(sources, dict):
-            sources = {}
-        refs = sources.get("image_refs") or raw.get("image_refs") or []
-        if not isinstance(refs, list):
-            refs = [refs]
-        if refs and task == "Text to image":
-            task = "Edit with references"
-        if task == "Edit with references":
-            # An older image can retain the reference mode without the original paths.
-            attachments["image_refs"] = [self._restore_source(path, ref) for ref in refs or [None]]
-        if task == "Inpaint":
-            for slot in ("image_guide", "image_mask"):
-                attachments[slot] = self._restore_source(path, sources.get(slot) or raw.get(slot))
-        return dict(values, model_type=model, task=task, fields=fields, loras=loras,
+        attachments: dict[str, Any] = {}
+        if refs or task in ("Edit with references", "Reference to video", "Remake a video", "Image to 3D"):
+            attachments["image_refs"] = [self._restore_source(path, ref, "image") for ref in (refs or [None])]
+        for slot, expected in (("image_guide", "image"), ("image_mask", "image"), ("image_start", "image"), ("image_end", "image"),
+                               ("video_source", "video"), ("video_guide", "video"), ("audio_guide", "audio")):
+            if has_src(slot) or (task == "Inpaint" and slot in ("image_guide", "image_mask")):
+                attachments[slot] = self._restore_source(path, sources.get(slot) or raw.get(slot), expected)
+        duration_s = None
+        if media_type == "video" and saved.get("video_length"):
+            fps = float(model_def.get("fps") or 16)
+            values["video_length"] = int(saved["video_length"])
+            duration_s = values["video_length"] / max(1.0, fps)
+        return dict(values, model_type=model, media_type=media_type, duration_s=duration_s, task=task, fields=fields, loras=loras,
                     controls=controls, attachments=attachments, reference_mode=flags)
+
+    media_settings = image_settings
+
+    @staticmethod
+    def _ffmpeg_bin() -> str:
+        exe = shutil.which("ffmpeg")
+        if exe:
+            return exe
+        try:
+            import imageio_ffmpeg
+            return imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception as error:
+            raise RuntimeError("ffmpeg is not available in this environment.") from error
+
+    def extract_last_frame(self, name: str, revision: str) -> dict[str, Any]:
+        path, _ = self._gallery_media(name, revision, allowed_kinds=("video",))
+        ffmpeg = self._ffmpeg_bin()
+        out = self.uploads_dir() / f"{uuid.uuid4().hex[:8]}-{path.stem}-last.png"
+        # Decode through EOF. The image2 muxer replaces the same PNG on each
+        # frame, so the last decoded frame wins even for variable-rate video.
+        for seek in (["-sseof", "-1"], []):
+            result = subprocess.run(
+                [ffmpeg, "-nostdin", "-y", "-v", "error", *seek, "-i", str(path),
+                 "-map", "0:V:0", "-an", "-fps_mode", "passthrough", "-update", "1", str(out)],
+                capture_output=True,
+            )
+            if result.returncode == 0 and out.is_file() and out.stat().st_size:
+                break
+            out.unlink(missing_ok=True)
+        else:
+            raise ValueError("Could not decode the last frame of this video.")
+        rel = out.relative_to(self.outputs_dir()).as_posix()
+        return {"path": rel, "abs_path": str(out), "name": out.name, "kind": "image"}
+
+    def list_postprocesses(self) -> dict[str, list[dict[str, Any]]]:
+        try:
+            from postprocessing import catalog as pp_catalog
+        except Exception:
+            return {"image": [], "video": []}
+        allowed_types = {pp_catalog.PROCESS_TYPE_SPATIAL_UPSAMPLING, pp_catalog.PROCESS_TYPE_TEMPORAL_UPSAMPLING}
+        result: dict[str, list[dict[str, Any]]] = {}
+        for kind in ("image", "video"):
+            processes = [p for p in pp_catalog.query_processes(kind, enabled_only=True) if p.get("type") in allowed_types]
+            result[kind] = pp_catalog.call_processes(processes)
+        return result
+
+    def postprocess(self, payload: dict[str, Any]) -> dict[str, Any]:
+        from postprocessing import catalog as pp_catalog
+
+        name = str(payload.get("path") or "")
+        revision = str(payload.get("revision") or "")
+        process_id = str(payload.get("process_id") or "").strip()
+        if not process_id:
+            raise ValueError("process_id is required.")
+        path, kind = self._gallery_media(name, revision, allowed_kinds=("image", "video"))
+        session = self._session()
+        matches = pp_catalog.find_processes(kind, process_id, enabled_only=True)
+        if not matches or matches[0].get("type") not in (
+            pp_catalog.PROCESS_TYPE_SPATIAL_UPSAMPLING, pp_catalog.PROCESS_TYPE_TEMPORAL_UPSAMPLING
+        ):
+            raise KeyError(f"Unknown or disabled post-process for {kind}: {process_id}")
+        process = matches[0]
+        raw_params = dict(payload.get("parameters") or {})
+        normalized, err = pp_catalog.normalize_parameters(process, raw_params)
+        if err or normalized is None:
+            raise ValueError(err or "Invalid post-process parameters.")
+        for param in process.get("parameters", ()):
+            if param.get("media_type") != "image":
+                continue
+            key = param["name"]
+            refs = normalized.get(key, [])
+            if not isinstance(refs, list) or (param.get("required", True) and not refs):
+                raise ValueError("Choose the required reference images.")
+            paths = []
+            for ref in refs:
+                if not isinstance(ref, str):
+                    raise ValueError("Invalid reference image.")
+                source = self.resolve_safe_file(ref)
+                if _kind_from_suffix(source) != "image" or source.parent not in (path.parent, self.uploads_dir()):
+                    raise ValueError("Choose an image from the gallery or Studio uploads.")
+                paths.append(str(source))
+            normalized[key] = paths
+        value = pp_catalog.build_process_value(process, normalized)
+        if not value:
+            raise ValueError(f"Invalid parameters for {process.get('label') or process_id}.")
+        extra = pp_catalog.task_parameters(process, normalized)
+        is_spatial = process.get("type") == pp_catalog.PROCESS_TYPE_SPATIAL_UPSAMPLING
+        kwargs: dict[str, Any] = {
+            "spatial_upsampling": value if is_spatial else "",
+            "temporal_upsampling": value if not is_spatial else "",
+            "seed": normalized.get("seed", -1),
+            **extra,
+        }
+        job_id = uuid.uuid4().hex[:10]
+        record = {
+            "id": job_id,
+            "model_type": process_id,
+            "model_name": process.get("label") or process_id,
+            "media_type": kind,
+            "prompt": f"{process.get('label') or process_id}: {path.name}"[:160],
+            "status": "queued",
+            "phase": "queued",
+            "status_text": "Queued",
+            "progress": 0,
+            "outputs": [],
+            "error": None,
+            "created_at": time.time(),
+        }
+        with self._lock:
+            self._jobs[job_id] = record
+        try:
+            handle = session.submit_media_postprocessing(str(path), callbacks=self._job_callbacks(job_id, kind), **kwargs)
+        except Exception as error:
+            with self._lock:
+                record.update(status="error", status_text=str(error), error=str(error))
+            self.publish({"type": "job", "job": copy.deepcopy(record)})
+            raise ValueError(f"Post-process failed to queue: {error}") from error
+        with self._lock:
+            self._job_handles[job_id] = handle
+        self.publish({"type": "job", "job": copy.deepcopy(record)})
+        threading.Thread(target=self._watch_job, args=(job_id, handle, {}), name=f"StudioPP-{job_id}", daemon=True).start()
+        return {"jobs": [copy.deepcopy(record)]}
 
     def list_gallery(self, limit: int = 60) -> list[dict[str, Any]]:
         out_root = self.outputs_dir()

@@ -256,8 +256,8 @@ function setMode(mode, name, restoredDraft) {
     const capability = CAP_REQUIREMENTS.find(row => row[0] === slot)[1];
     return modelsForMode(mode).some(model => model.capabilities[capability]);
   }));
-  if (!options.includes(task)) task = options[0];
-  $('task').replaceChildren(...options.map(([label]) => new Option(label, label)));
+  if (options.length && !options.includes(task)) task = options[0];
+  $('task').replaceChildren(...(options.length ? options : [task]).map(([label]) => new Option(label, label)));
   $('task').value = task[0];
   undoEnhancement = null;
   $('undo-enhance').classList.add('hidden');
@@ -270,6 +270,14 @@ function setMode(mode, name, restoredDraft) {
     const option = new Option(exact, exact);
     option.dataset.exact = 'true';
     size.add(option);
+  }
+  const dur = $('duration-select');
+  dur.querySelector('[data-exact]')?.remove();
+  const exactDur = draft?.values['duration-select'];
+  if (exactDur && ![...dur.options].some(o => o.value === String(exactDur))) {
+    const option = new Option(Number(Number(exactDur).toFixed(3)) + 's', String(exactDur));
+    option.dataset.exact = 'true';
+    dur.add(option);
   }
   state.attachments = structuredClone(draft?.attachments || { image_refs: [] });
   for (const id of draftFields) $(id).value = draft?.values[id] ?? initial[id];
@@ -343,7 +351,7 @@ function renderReadout() {
     const step = Math.max(1, Number(m.frames_steps || 4));
     const sec = Number($('duration-select').value || 5);
     const k = Math.max(0, Math.round((Math.max(minF, Math.round(sec * fps)) - minF) / step));
-    const frames = minF + k * step;
+    const frames = restoredFrames() ?? (minF + k * step);
     parts.push(`${frames}f @ ${fps}fps`);
   }
   $('computed-readout').textContent = parts.join(' · ');
@@ -359,6 +367,7 @@ function renderAttachmentChips() {
   $('save-references').classList.toggle('hidden', !recovery);
   $('save-set').disabled = !hasInput('image_refs') || uploading > 0;
   $('save-references').disabled = !hasInput('image_refs') || !caps.ref_images || uploading > 0;
+  $('paint-mask-btn').classList.toggle('hidden', !(task && task[1].includes('image_mask') && hasInput('image_guide')));
 
   const addChip = (label, slot, capKey, fileObj, onRemove) => {
     const chip = document.createElement('span');
@@ -661,8 +670,18 @@ function renderLivePreview() {
   } else mini.querySelector('img').removeAttribute('src');
   const image = $('live-preview');
   image.classList.toggle('hidden', !job);
+  const kind = !job ? previewItem?.kind : null;
   document.querySelectorAll('.image-actions .image-only').forEach(button => {
-    button.classList.toggle('hidden', !!job || previewItem?.kind !== 'image');
+    button.classList.toggle('hidden', kind !== 'image');
+  });
+  document.querySelectorAll('.image-actions .video-only').forEach(button => {
+    button.classList.toggle('hidden', kind !== 'video');
+  });
+  document.querySelectorAll('.image-actions .media-pp-only').forEach(button => {
+    button.classList.toggle('hidden', kind !== 'image' && kind !== 'video');
+  });
+  document.querySelectorAll('.image-actions .restore-image, .image-actions .delete-image').forEach(button => {
+    button.classList.toggle('hidden', !kind);
   });
   for (const id of ['star-result', 'download-result']) $(id).classList.toggle('hidden', !!job || !previewItem);
   if (previewItem) {
@@ -831,8 +850,12 @@ function openLightbox(item) {
     ${s.prompt ? `<div><strong>Prompt:</strong><p class="muted">${escapeHtml(s.prompt)}</p></div>` : ''}
   `;
   const isImage = item.kind === 'image';
-  document.querySelectorAll('#lightbox .delete-image, #lightbox .restore-image').forEach(button => {
-    button.classList.toggle('hidden', !isImage);
+  const isVideo = item.kind === 'video';
+  document.querySelectorAll('#lightbox .video-only').forEach(button => {
+    button.classList.toggle('hidden', !isVideo);
+  });
+  document.querySelectorAll('#lightbox .media-pp-only').forEach(button => {
+    button.classList.toggle('hidden', !isImage && !isVideo);
   });
   $('lb-start-btn').classList.toggle('hidden', !isImage);
   $('lb-ref-btn').classList.toggle('hidden', !isImage);
@@ -896,6 +919,12 @@ function uploadKind(file) {
   return Object.hasOwn(uploadExtensions, mime) && mime !== kind ? null : kind;
 }
 
+function setAttachment(target, slot, file) {
+  if (slot === 'image_guide' && target.image_guide?.path && target.image_guide.path !== file.path)
+    target.image_mask = null;
+  target[slot] = file;
+}
+
 async function uploadFileForSlot(file, slot, replace = null) {
   if (!task || ![...task[1], ...task[2]].includes(slot)) {
     toast('Choose a task that accepts this input.', 'error');
@@ -912,11 +941,17 @@ async function uploadFileForSlot(file, slot, replace = null) {
     const uploaded = await api('api/upload', { method: 'POST', body: form });
     if (target !== state.attachments) return toast('Task changed. Drop the file again.');
     if (slot === 'image_refs') addReference(uploaded, replace);
-    else target[slot] = uploaded;
+    else setAttachment(target, slot, uploaded);
   } finally {
     uploading--;
     inputsChanged();
   }
+}
+
+function restoredFrames() {
+  const saved = state.restored;
+  return state.mode === 'video' && saved?.model === state.activeModel &&
+    Number($('duration-select').value) === saved.duration ? saved.frames : undefined;
 }
 
 function generationPayload() {
@@ -929,6 +964,7 @@ function generationPayload() {
     negative_prompt: $('neg-prompt-input').disabled ? '' : $('neg-prompt-input').value,
     aspect: $('aspect-select').value,
     resolution_tier: $('res-tier-select').value,
+    video_length: restoredFrames(),
     duration_s: parseFloat($('duration-select').value || '5'),
     quality: state.presetId ? 'balanced' : $('quality-select').value,
     seed: parseInt($('seed-input').value || '-1', 10),
@@ -1105,9 +1141,11 @@ function removeGalleryImage(path) {
 
 async function restoreSettings(saved, item) {
   const model = state.models.find(m => m.model_type === saved.model_type);
-  if (model?.media_type !== 'image') throw new Error('The saved image model is unavailable.');
+  if (!model) throw new Error('The saved model is unavailable.');
+  const targetMode = saved.media_type || model.media_type;
   const schema = state.schemas.get(model.model_type) || await api('api/models/' + encodeURIComponent(model.model_type));
   state.schemas.set(model.model_type, schema);
+  const needsRes = targetMode === 'image' || targetMode === 'video';
   const resolution = [saved.resolution, schema.defaults?.resolution, STANDARD_RES['16:9']['720p']]
     .find(value => typeof value === 'string' && /^\d{2,5}x\d{2,5}$/.test(value)
       && value.split('x').every(n => Number(n) >= 16 && Number(n) <= 16384));
@@ -1124,7 +1162,8 @@ async function restoreSettings(saved, item) {
     'neg-prompt-input': saved.negative_prompt || '',
     'seed-input': String(saved.seed ?? -1),
     'aspect-select': aspect,
-    'res-tier-select': tier || resolution,
+    'res-tier-select': targetMode === 'video' ? resolution : needsRes ? (tier || resolution) : initial['res-tier-select'],
+    'duration-select': targetMode === 'video' && saved.duration_s ? String(saved.duration_s) : initial['duration-select'],
   };
   const overrides = {};
   for (const field of schema.fields) {
@@ -1133,13 +1172,17 @@ async function restoreSettings(saved, item) {
   state.overridesByModel[model.model_type] = overrides;
   saveJson(STORAGE_OVERRIDES, state.overridesByModel);
   const restored = { model: model.model_type, controls: saved.controls, referenceMode: saved.reference_mode };
-  if (saved.task === 'Edit with references') {
+  if (targetMode === 'video') {
+    restored.frames = saved.video_length;
+    restored.duration = saved.duration_s;
+  }
+  if (saved.attachments.image_refs?.length || ['Edit with references', 'Reference to video', 'Remake a video', 'Image to 3D'].includes(saved.task)) {
     if (!saved.attachments.image_refs?.length) saved.attachments.image_refs = [{ missing: true, name: '' }];
     if (saved.attachments.image_refs.some(ref => ref.missing)) {
       restored.source = { path: item.path, revision: item.revision };
     }
   }
-  await setMode('image', saved.task, {
+  await setMode(targetMode, saved.task, {
     values, restored, attachments: { image_refs: [], ...saved.attachments },
   });
   state.presetId = '';
@@ -1149,7 +1192,7 @@ async function restoreSettings(saved, item) {
   renderActiveModelBar();
   const missing = saved.loras.filter(lora => !schema.loras.includes(lora.file));
   const notices = [saved.variation ? 'Variation ready · Press Generate to use a random seed' : 'Settings restored'];
-  if (resolution !== saved.resolution) notices.push('Using fallback size ' + resolution);
+  if (needsRes && saved.resolution && resolution !== saved.resolution) notices.push('Using fallback size ' + resolution);
   if (missing.length) notices.push('Missing LoRAs: ' + missing.map(l => l.file).join(', '));
   if ($('attention').textContent) notices.push($('attention').textContent);
   toast(notices.join(' · '));
@@ -1157,7 +1200,7 @@ async function restoreSettings(saved, item) {
 
 async function imageAction(button) {
   const item = button.closest('#lightbox') ? state.lightboxItem : previewItem;
-  if (item?.kind !== 'image') return;
+  if (!item) return;
   const deleting = button.classList.contains('delete-image');
   if (!item.revision) return alert('Restart Wan2GP to load the new Studio gallery actions.');
   if (deleting && !confirm('Move “' + item.name + '” to outputs/.studio-trash?')) return;
@@ -1170,7 +1213,7 @@ async function imageAction(button) {
     });
     if (deleting) {
       removeGalleryImage(item.path);
-      toast('Image moved to Studio trash.');
+      toast('Moved to Studio trash.');
     } else {
       if (button.id === 'variation') Object.assign(data, {seed:-1, variation:true});
       setFocus(false);
@@ -1606,12 +1649,19 @@ function setupWorkspace() {
       setMode(mode, label);
       const file = {path:item.path, name:item.name};
       if (slot === 'image_refs') state.attachments.image_refs = [file];
-      else state.attachments[slot] = file;
-      if (id === 'paint') state.attachments.image_mask = null;
+      else setAttachment(state.attachments, slot, file);
       inputsChanged();
-      $('prompt-input').focus();
+      if (id === 'paint') openMaskPainter();
+      else $('prompt-input').focus();
     };
   }
+  $('paint-mask-btn').onclick = openMaskPainter;
+  $('last-frame-btn').onclick = () => useLastFrame(previewItem);
+  $('lb-last-frame-btn').onclick = () => useLastFrame(state.lightboxItem);
+  $('upscale-btn').onclick = () => openUpscaleDialog(previewItem);
+  $('lb-upscale-btn').onclick = () => openUpscaleDialog(state.lightboxItem);
+  setupMaskPainter();
+  setupUpscaleDialog();
   const paths = {
     'compose-toggle':'M3 4h18v16H3z M10 4v16', 'inspector-toggle':'M3 4h18v16H3z M14 4v16',
     variation:'M4 11a8 8 0 1 1 2 7 M4 5v6h6', edit:'M4 16L17 3l4 4L8 20l-5 1z M14 6l4 4',
@@ -1683,7 +1733,7 @@ async function receiveMedia(file, item, slot, replacement) {
   if (item) {
     const ref = {path:item.path, name:item.name};
     if (slot === 'image_refs') addReference(ref, replacement);
-    else state.attachments[slot] = ref;
+    else setAttachment(state.attachments, slot, ref);
     inputsChanged();
   } else {
     try { await uploadFileForSlot(file, slot, replacement); }
@@ -2106,6 +2156,329 @@ function setupProfiles() {
     const file = e.target.files[0];
     if (file) importPersonal(file);
     e.target.value = '';
+  };
+}
+
+// Inpaint Mask Painter ------------------------------------------------------------------------------------------------
+const maskState = { mode: 'brush', history: [], pointer: null, baseline: document.createElement('canvas') };
+
+// Work in strips to avoid allocating full-size pixel buffers for large images.
+function maskPixels(ctx, operation) {
+  const {width, height} = ctx.canvas;
+  for (let y = 0; y < height; y += 128) {
+    const pixels = ctx.getImageData(0, y, width, Math.min(128, height - y));
+    const d = pixels.data;
+    for (let i = 0; i < d.length; i += 4) {
+      if (operation === 'export') {
+        d[i] = d[i+1] = d[i+2] = d[i+3] > 20 ? 255 : 0;
+        d[i+3] = 255;
+      } else {
+        const selected = operation === 'invert' ? d[i+3] <= 20 :
+          d[i+3] > 20 && d[i] + d[i+1] + d[i+2] >= 384;
+        d[i] = 239;
+        d[i+1] = d[i+2] = 68;
+        d[i+3] = selected ? 255 : 0;
+      }
+    }
+    ctx.putImageData(pixels, 0, y);
+  }
+}
+
+async function openMaskPainter() {
+  const target = state.attachments;
+  if (!target.image_guide?.path) return toast('Add a source image first.', 'error');
+  const base = $('mask-base-canvas');
+  const draw = $('mask-draw-canvas');
+  const load = async file => {
+    const img = new Image();
+    img.src = 'api/file?path=' + encodeURIComponent(file.path);
+    await img.decode();
+    return img;
+  };
+  const source = target.image_guide;
+  const mask = target.image_mask;
+  try {
+    const [img, previous] = await Promise.all([load(source), mask?.path ? load(mask) : null]);
+    if (target !== state.attachments || source !== target.image_guide || mask !== target.image_mask || $('mask-painter').open) return;
+    base.width = draw.width = maskState.baseline.width = img.naturalWidth;
+    base.height = draw.height = maskState.baseline.height = img.naturalHeight;
+    base.getContext('2d').drawImage(img, 0, 0);
+    const ctx = draw.getContext('2d');
+    if (previous) {
+      ctx.drawImage(previous, 0, 0, draw.width, draw.height);
+      maskPixels(ctx, 'import');
+      maskState.baseline.getContext('2d').drawImage(draw, 0, 0);
+    }
+    maskState.history = [];
+    maskState.pointer = null;
+    $('mask-brush-btn').click();
+    $('mask-painter').showModal();
+  } catch {
+    toast('Could not open the source or existing mask. Check the attachments.', 'error');
+  }
+}
+
+function setupMaskPainter() {
+  const draw = $('mask-draw-canvas');
+  const ctx = draw.getContext('2d', {willReadFrequently:true});
+  const baseline = maskState.baseline.getContext('2d', {willReadFrequently:true});
+  const dialog = $('mask-painter');
+  dialog.onclose = () => {
+    maskState.history = [];
+    maskState.pointer = null;
+    draw.width = maskState.baseline.width = $('mask-base-canvas').width = 0;
+  };
+  dialog.oncancel = e => { if ($('mask-apply-btn').disabled) e.preventDefault(); };
+  for (const mode of ['brush', 'eraser']) {
+    $('mask-' + mode + '-btn').onclick = () => {
+      maskState.mode = mode;
+      for (const tool of ['brush','eraser']) {
+        const button = $('mask-' + tool + '-btn');
+        button.classList.toggle('active', mode === tool);
+        button.setAttribute('aria-pressed', String(mode === tool));
+      }
+    };
+  }
+
+  function paint(context, action, start = 0) {
+    if (action.mode === 'clear') return context.clearRect(0,0,draw.width,draw.height);
+    if (action.mode === 'invert') return maskPixels(context, 'invert');
+    const pts = action.points;
+    context.save();
+    context.globalCompositeOperation = action.mode === 'eraser' ? 'destination-out' : 'source-over';
+    context.lineWidth = action.width;
+    context.lineCap = context.lineJoin = 'round';
+    context.fillStyle = context.strokeStyle = '#ef4444';
+    if (!start) {
+      context.beginPath();
+      context.arc(pts[0],pts[1],action.width / 2,0,Math.PI * 2);
+      context.fill();
+    }
+    if (pts.length > 2) {
+      context.beginPath();
+      context.moveTo(pts[start], pts[start+1]);
+      for (let i = start + 2; i < pts.length; i += 2) context.lineTo(pts[i],pts[i+1]);
+      context.stroke();
+    }
+    context.restore();
+  }
+
+  function record(action) {
+    const history = maskState.history;
+    // Fold old operations into one baseline, regardless of the source resolution.
+    while (history.length >= 25 || history.reduce((n,a) => n + (a.points?.length || 0), 0) > 200000)
+      paint(baseline, history.shift());
+    history.push(action);
+    paint(ctx, action);
+  }
+  const point = e => {
+    const r = draw.getBoundingClientRect();
+    return [(e.clientX-r.left)*draw.width/r.width, (e.clientY-r.top)*draw.height/r.height];
+  };
+  draw.onpointerdown = e => {
+    if (e.button !== 0 || maskState.pointer != null) return;
+    draw.setPointerCapture(e.pointerId);
+    maskState.pointer = e.pointerId;
+    record({mode:maskState.mode, width:Number($('mask-size').value)*draw.width/draw.getBoundingClientRect().width, points:point(e)});
+  };
+  draw.onpointermove = e => {
+    if (maskState.pointer !== e.pointerId) return;
+    const action = maskState.history.at(-1);
+    const start = action.points.length - 2;
+    action.points.push(...point(e));
+    paint(ctx, action, start);
+  };
+  draw.onlostpointercapture = draw.onpointerup = draw.onpointercancel = e => {
+    if (maskState.pointer === e.pointerId) maskState.pointer = null;
+  };
+  $('mask-undo-btn').onclick = () => {
+    if (maskState.pointer != null || !maskState.history.pop()) return;
+    ctx.clearRect(0,0,draw.width,draw.height);
+    ctx.drawImage(maskState.baseline,0,0);
+    for (const action of maskState.history) paint(ctx,action);
+  };
+  for (const mode of ['clear','invert']) {
+    $('mask-' + mode + '-btn').onclick = () => {
+      if (maskState.pointer == null) record({mode});
+    };
+  }
+  $('mask-apply-btn').onclick = async () => {
+    const controls = dialog.querySelectorAll('button');
+    controls.forEach(b => b.disabled = true);
+    const out = document.createElement('canvas');
+    try {
+      out.width = draw.width;
+      out.height = draw.height;
+      const output = out.getContext('2d', {willReadFrequently:true});
+      output.drawImage(draw,0,0);
+      maskPixels(output,'export');
+      const blob = await new Promise(resolve => out.toBlob(resolve,'image/png'));
+      if (!blob) throw Error('Failed to encode mask PNG.');
+      await uploadFileForSlot(new File([blob], 'inpaint-mask.png', {type:'image/png'}), 'image_mask');
+      dialog.close();
+      toast('Mask applied.');
+    } catch (error) {
+      alert(error.message);
+    } finally {
+      out.width = 0;
+      controls.forEach(b => b.disabled = false);
+    }
+  };
+}
+
+// Last Frame Continuation & 1-Click Upscale / Post-Process ----------------------------------------------------------
+async function useLastFrame(item) {
+  if (!item || item.kind !== 'video') return;
+  try {
+    if (!modelsForMode('video').some(m => m.capabilities.start_frame))
+      throw Error('No video model accepts a start frame.');
+    const frame = await api('api/gallery/last-frame', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: item.path, revision: item.revision }),
+    });
+    setFocus(false);
+    showComposer(true);
+    await setMode('video', 'Animate an image');
+    state.attachments.image_start = { path: frame.path, name: frame.name };
+    inputsChanged();
+    if ($('lightbox').open) $('lightbox').close();
+    $('prompt-input').focus();
+    toast('Extracted last frame as Start Frame.');
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+let upscaleTarget = null;
+let postprocessCatalog = null;
+
+async function openUpscaleDialog(item) {
+  if (!item || !['image', 'video'].includes(item.kind)) return;
+  upscaleTarget = item;
+  try {
+    const catalog = await api('api/postprocess/catalog', {cache:'no-store'});
+    if (upscaleTarget !== item) return;
+    postprocessCatalog = catalog;
+    const list = postprocessCatalog[item.kind] || [];
+    if (!list.length) return toast(`No enabled upscalers found for ${item.kind}.`, 'error');
+    $('upscale-target-name').textContent = item.name;
+    const select = $('upscale-process');
+    select.replaceChildren(...list.map(p => new Option(p.label || p.id, p.id)));
+    renderUpscaleParams(list);
+    $('upscale-dialog').showModal();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+function renderUpscaleParams(list) {
+  const proc = list.find(p => p.id === $('upscale-process').value) || list[0];
+  $('upscale-desc').textContent = proc?.description || '';
+  const box = $('upscale-params');
+  box.innerHTML = '';
+  for (const param of proc?.parameters || []) {
+    if (param.media_type && param.media_type !== 'image') continue;
+    const wrap = document.createElement('label');
+    wrap.className = 'field-stack';
+    const title = document.createElement('span');
+    title.className = 'field-label';
+    title.textContent = param.name.replaceAll('_', ' ');
+    let input;
+    if (param.media_type === 'image') {
+      input = document.createElement('input');
+      input.type = 'file';
+      input.multiple = param.type === 'array';
+      input.accept = uploadExtensions.image.join(',');
+      input.required = param.required !== false;
+      title.textContent += input.required ? ' (required)' : ' (optional)';
+    } else if (Array.isArray(param.enum) && param.enum.length) {
+      input = document.createElement('select');
+      for (const val of param.enum) input.add(new Option(String(val), String(val)));
+      if (param.default != null) input.value = String(param.default);
+    } else if (param.type === 'boolean') {
+      input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = Boolean(param.default);
+    } else if (param.type === 'number' || param.type === 'integer') {
+      input = document.createElement('input');
+      input.type = 'number';
+      if (param.minimum != null) input.min = String(param.minimum);
+      if (param.maximum != null) input.max = String(param.maximum);
+      input.step = param.type === 'integer' ? '1' : 'any';
+      if (param.default != null) input.value = String(param.default);
+    } else {
+      input = document.createElement('input');
+      input.type = 'text';
+      if (param.default != null) input.value = String(param.default);
+    }
+    if (param.description) input.title = param.description;
+    if (param.required !== false && input.type !== 'checkbox') input.required = true;
+    input.dataset.paramName = param.name;
+    input.dataset.paramType = param.type || 'string';
+    wrap.append(title, input);
+    box.appendChild(wrap);
+  }
+}
+
+function setupUpscaleDialog() {
+  $('upscale-process').onchange = () => {
+    if (!upscaleTarget || !postprocessCatalog) return;
+    renderUpscaleParams(postprocessCatalog[upscaleTarget.kind] || []);
+  };
+  $('upscale-form').onsubmit = async (e) => {
+    e.preventDefault();
+    if (!upscaleTarget) return;
+    const target = upscaleTarget;
+    const processId = $('upscale-process').value;
+    const files = [];
+    const params = {};
+    for (const el of $('upscale-params').querySelectorAll('[data-param-name]')) {
+      const name = el.dataset.paramName;
+      const type = el.dataset.paramType;
+      if (el.type === 'file') {
+        for (const file of el.files) files.push({name,file});
+        continue;
+      }
+      if (!el.required && el.value === '' && el.type !== 'checkbox') continue;
+      if (el.type === 'checkbox') params[name] = el.checked;
+      else if (type === 'integer') params[name] = parseInt(el.value, 10);
+      else if (type === 'number') params[name] = parseFloat(el.value);
+      else params[name] = el.value;
+    }
+    const btn = $('upscale-run-btn');
+    btn.disabled = true;
+    $('upscale-process').disabled = true;
+    try {
+      for (const {name,file} of files) {
+        if (uploadKind(file) !== 'image') throw Error('Choose a supported reference image.');
+        const body = new FormData();
+        body.append('file',file);
+        const uploaded = await api('api/upload', {method:'POST',body});
+        if (upscaleTarget !== target || !$('upscale-dialog').open) return;
+        (params[name] ??= []).push(uploaded.path);
+      }
+      const res = await api('api/postprocess', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          path: target.path,
+          revision: target.revision,
+          process_id: processId,
+          parameters: params,
+        }),
+      });
+      for (const job of res.jobs || []) upsertJob(job);
+      $('upscale-dialog').close();
+      if ($('lightbox').open) $('lightbox').close();
+      toast('Post-process queued.');
+    } catch (err) {
+      if ($('upscale-dialog').open) alert(err.message);
+      else toast(err.message, 'error');
+    } finally {
+      $('upscale-process').disabled = false;
+      btn.disabled = false;
+    }
   };
 }
 
