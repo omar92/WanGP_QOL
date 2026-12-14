@@ -676,52 +676,96 @@ function renderModelPickerList() {
       return String(a.model.name).localeCompare(String(b.model.name));
     });
 
-  $('model-picker-subtitle').textContent = `${items.length} ${state.mode} model(s)`;
+  const groupMap = new Map();
+  for (const item of items) {
+    const family = item.model.family_label || item.model.family || 'Other';
+    let group = groupMap.get(family);
+    if (!group) {
+      group = { family, items: [], installedCount: 0, hasActive: false, hasFavorite: false };
+      groupMap.set(family, group);
+    }
+    group.items.push(item);
+    if (item.available) group.installedCount += 1;
+    if (item.model.model_type === state.activeModel) group.hasActive = true;
+    if (favorites.has(item.model.model_type)) group.hasFavorite = true;
+  }
+
+  const groups = [...groupMap.values()].sort((a, b) => {
+    const ai = a.installedCount > 0, bi = b.installedCount > 0;
+    if (ai !== bi) return ai ? -1 : 1;
+    if (a.hasActive !== b.hasActive) return a.hasActive ? -1 : 1;
+    if (a.hasFavorite !== b.hasFavorite) return a.hasFavorite ? -1 : 1;
+    return a.family.localeCompare(b.family);
+  });
+
+  $('model-picker-subtitle').textContent =
+    `${items.length} ${state.mode} model(s) across ${groups.length} ${groups.length === 1 ? 'family' : 'families'}`;
+
   const list = $('model-list');
   list.innerHTML = '';
-  for (const { model, compatible, missing, available } of items) {
-    const card = document.createElement('button');
-    card.type = 'button';
-    card.className = `model-card ${model.model_type === state.activeModel ? 'selected' : ''} ${compatible ? '' : 'incompatible'}`;
-    const caps = model.capabilities || {};
-    const badges = [];
-    if (caps.start_frame) badges.push('<span class="badge">Start</span>');
-    if (caps.end_frame) badges.push('<span class="badge">End</span>');
-    if (caps.ref_images) badges.push('<span class="badge">Refs</span>');
-    if (caps.audio_drive) badges.push('<span class="badge">Audio</span>');
-    if (caps.video_edit) badges.push('<span class="badge">V2V Edit</span>');
-    if (caps.image_edit) badges.push('<span class="badge">Img2Img</span>');
-    if (caps.video_outpaint || caps.image_outpaint) badges.push('<span class="badge">Outpaint</span>');
-    if (caps.loras) badges.push('<span class="badge">LoRA</span>');
-    if (model.accelerated && model.accelerated !== 'none') badges.push('<span class="badge ok">Fast</span>');
-    if (!available) badges.push('<span class="badge warn">Download needed</span>');
-    if (!compatible) badges.push(`<span class="badge warn">${escapeHtml(missing.join(', '))}</span>`);
-    card.innerHTML = `
-      <div class="media-title">${escapeHtml(model.name || model.model_type)}</div>
-      <div class="muted">${escapeHtml(model.family_label || model.model_type)}</div>
-      <div class="model-badges">${badges.join('')}</div>
-    `;
-    card.addEventListener('click', () => {
-      selectModel(model.model_type);
-      $('model-picker').close();
-    });
-    const star = document.createElement('button');
-    star.type = 'button';
-    star.className = 'small-btn star';
-    star.textContent = favorites.has(model.model_type) ? '★' : '☆';
-    star.title = 'Toggle favorite';
-    star.onclick = () => {
-      if (favorites.has(model.model_type)) favorites.delete(model.model_type);
-      else favorites.add(model.model_type);
-      saveJson('studio.favorites', [...favorites]);
-      renderModelPickerList();
-    };
-    const row = document.createElement('div');
-    row.className = 'model-row';
-    row.append(card, star);
-    list.appendChild(row);
+  for (const group of groups) {
+    const details = document.createElement('details');
+    details.className = 'model-group';
+    details.open = Boolean(
+      query || $('installed').checked || $('favorites').checked
+      || group.hasActive || group.installedCount > 0 || groups.length <= 2,
+    );
+    const summary = document.createElement('summary');
+    summary.className = 'model-group-head';
+    const countLabel = group.installedCount > 0
+      ? `${group.installedCount} installed / ${group.items.length}`
+      : `${group.items.length}`;
+    summary.innerHTML = `<span class="model-group-title">${escapeHtml(group.family)}</span>` +
+      `<span class="badge ${group.installedCount > 0 ? 'ok' : ''}">${escapeHtml(countLabel)}</span>`;
+    const grid = document.createElement('div');
+    grid.className = 'model-group-grid';
+
+    for (const { model, compatible, missing, available } of group.items) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `model-card ${model.model_type === state.activeModel ? 'selected' : ''} ${compatible ? '' : 'incompatible'}`;
+      const caps = model.capabilities || {};
+      const badges = [];
+      if (caps.start_frame) badges.push('<span class="badge">Start</span>');
+      if (caps.end_frame) badges.push('<span class="badge">End</span>');
+      if (caps.ref_images) badges.push('<span class="badge">Refs</span>');
+      if (caps.audio_drive) badges.push('<span class="badge">Audio</span>');
+      if (caps.video_edit) badges.push('<span class="badge">V2V Edit</span>');
+      if (caps.image_edit) badges.push('<span class="badge">Img2Img</span>');
+      if (caps.video_outpaint || caps.image_outpaint) badges.push('<span class="badge">Outpaint</span>');
+      if (caps.loras) badges.push('<span class="badge">LoRA</span>');
+      if (model.accelerated && model.accelerated !== 'none') badges.push('<span class="badge ok">Fast</span>');
+      if (!available) badges.push('<span class="badge warn">Download needed</span>');
+      if (!compatible) badges.push(`<span class="badge warn">${escapeHtml(missing.join(', '))}</span>`);
+      card.innerHTML = `
+        <div class="media-title">${escapeHtml(model.name || model.model_type)}</div>
+        <div class="model-badges">${badges.join('')}</div>
+      `;
+      card.addEventListener('click', () => {
+        selectModel(model.model_type);
+        $('model-picker').close();
+      });
+      const star = document.createElement('button');
+      star.type = 'button';
+      star.className = 'small-btn star';
+      star.textContent = favorites.has(model.model_type) ? '★' : '☆';
+      star.title = 'Toggle favorite';
+      star.onclick = () => {
+        if (favorites.has(model.model_type)) favorites.delete(model.model_type);
+        else favorites.add(model.model_type);
+        saveJson('studio.favorites', [...favorites]);
+        renderModelPickerList();
+      };
+      const row = document.createElement('div');
+      row.className = 'model-row';
+      row.append(card, star);
+      grid.appendChild(row);
+    }
+
+    details.append(summary, grid);
+    list.appendChild(details);
   }
-  if (!items.length) list.textContent = 'No matching models. Try clearing a filter.';
+  if (!groups.length) list.textContent = 'No matching models. Try clearing a filter.';
 }
 
 // Gallery & Lightbox

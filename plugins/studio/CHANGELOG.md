@@ -4,7 +4,18 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
-## v0.7.0 (2026-12-14)
+## v0.8.0 (2026-12-14)
+
+**Categorized Model Selection Panel**
+
+- **Collapsible Model Family Groups** (`plugins/studio/web/js/app.js`, `plugins/studio/web/css/studio.css`):
+  - Grouped models in the **Select Model** dialog by family (`LTX-2`, `MiniMax H3`, `Wan2.2`, `Qwen Image`, `Fibo 2.0`, `Flux 2`, etc.) under collapsible `<details>` headers with installed/total count badges (`e.g. 2 installed / 28`).
+  - Ordered groups by installed models → active model → favorites → alphabetical, and auto-expanded installed/active/searched families while keeping download-only families collapsed by default.
+  - Kept models inside each group ordered by **Compatible → Installed → Fast → Name** and removed duplicate per-card family labels.
+
+---
+
+## v0.7.0 — `10bdccd` (2026-12-14)
 
 **Outpaint Resolution Control, Budget Capping & Fast-Model Priority**
 
