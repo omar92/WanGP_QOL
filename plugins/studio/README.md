@@ -97,6 +97,8 @@ Quick workflows are grouped under consistent action bars in both the main Previe
 | [`web/js/app.js`](web/js/app.js) | Client state, draft persistence, task compatibility, live framing previews, cropper, mask painter |
 | [`web/css/studio.css`](web/css/studio.css) | Responsive light/dark studio styling |
 | [`tests/test_studio.py`](tests/test_studio.py) | Unit & API regression suite (19 tests) |
+| [`AGENTS.md`](AGENTS.md) | AI agent rules requiring doc updates, version bumps, tests, and clean git scoping |
+| [`README.md`](README.md) / [`CHANGELOG.md`](CHANGELOG.md) | User/developer documentation and commit-by-commit version notes |
 
 ### REST & WebSocket Endpoints (`api.py`)
 
