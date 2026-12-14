@@ -16,7 +16,7 @@ Studio is organized as a focused 3-column workspace (with collapsible sidebars a
   - **Contextual task subpanels** (appear only when relevant: *Overlap frames* for Extend, *Edit mode & Strength* for Video Edit / Image-to-Image, *Outpaint framing* for Image / Video Outpaint).
   - **Prompt** & collapsible **Negative prompt**, **✦ Enhance prompt** (with **Undo**), **Model picker**, **Generation preset** bar, universal **Size / Quality / Batch / Seed** controls, and live **Computed resolution / frame readout**.
 - **Center — Preview Stage & History Strip**:
-  - Live preview during generation (`Follow generation` toggle + clickable mini preview if browsing history while generating).
+  - Live preview during generation for every media type WanGP provides frames for — image, video (frame strip or looping TinyVAE MP4 clip), and SVG post-processor previews (`Follow generation` toggle + clickable mini preview if browsing history while generating).
   - Interactive image **zoom / pan**, `100%` / `Fit`, **Focus mode** (`Space` / `Esc`), **Compare** mode (side-by-side or draggable wipe **Slider**), and **Full size** lightbox (`Enter`).
   - Clean unified action bars under Preview & inside Lightbox (`Extend`/`Animate`, `Edit ▾`, `Tools ▾`, `Restore settings`, `Compare`, `Full size`, `Delete`).
   - Filterable horizontal **History** strip (`☆` Favorites only, search by prompt/model/filename, filter by media type).
@@ -96,7 +96,7 @@ Quick workflows are grouped under consistent action bars in both the main Previe
 | [`web/index.html`](web/index.html) | Workspace shell, composer panels, preview/lightbox bars, Crop & Mask Painter & Upscale/Preset dialogs |
 | [`web/js/app.js`](web/js/app.js) | Client state, draft persistence, task compatibility, live framing previews, cropper, mask painter |
 | [`web/css/studio.css`](web/css/studio.css) | Responsive light/dark studio styling |
-| [`tests/test_studio.py`](tests/test_studio.py) | Unit & API regression suite (23 tests) |
+| [`tests/test_studio.py`](tests/test_studio.py) | Unit & API regression suite (24 tests) |
 | [`AGENTS.md`](AGENTS.md) | AI agent rules requiring doc updates, version bumps, tests, and clean git scoping |
 | [`README.md`](README.md) / [`CHANGELOG.md`](CHANGELOG.md) | User/developer documentation and commit-by-commit version notes |
 

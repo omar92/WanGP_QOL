@@ -4,6 +4,17 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.9.0 (2026-12-14)
+
+**Live preview for video and everything else**
+
+- Studio previously discarded preview frames for non-image jobs. It now shows whatever WanGP provides for any media type: the frame-strip image for video models, a looping muted MP4 clip when TinyVAE sends a video preview (with the poster frame in the mini preview), and SVG markup previews from post-processors.
+- Preview payloads are now `{image, video}` over the WebSocket and in `GET /api/jobs`; video clips are capped at 16 MB.
+- Note: whether a preview appears still depends on the model — WanGP only sends frames for models with latent-preview support, so some audio/3D models may show progress only.
+- Tests: 24 total (new video/SVG live-preview regression test).
+
+---
+
 ## v0.8.1 (2026-12-14)
 
 **Review fixes: queue races, input bounds, and safety hardening** (see `REVIEW-2026-12-14.md`)

@@ -58,7 +58,7 @@ class StudioTests(TestCase):
             preview(SimpleNamespace(image=broken))
         update = SimpleNamespace(image=Image.new("RGB", (8, 8)))
         preview(update)
-        self.assertTrue(self.service._previews.pop(job).startswith("data:image/jpeg;base64,"))
+        self.assertTrue(self.service._previews.pop(job)["image"].startswith("data:image/jpeg;base64,"))
         del self.service._jobs[job]
         preview(update)
         self.assertNotIn(job, self.service._previews)
@@ -712,3 +712,22 @@ class StudioTests(TestCase):
             self.service._prepare_settings(self.session, {
                 "model_type": "example", "advanced_overrides": {"mask_mode": "Enabled (Transparent PNG Cutout)"},
             })
+
+    @patch("plugins.studio.service.threading.Thread")
+    def test_video_and_svg_live_previews(self, thread):
+        # Video jobs preview too: TinyVAE sends an MP4 clip plus a poster
+        # frame; post-processors may send SVG markup instead of an image.
+        self.session.get_model_def.return_value = {
+            "metadata": {"main_output": ["video"]}, "lock_inference_steps": True, "no_lora": True,
+        }
+        result = self.service.generate({"model_type": "example", "seed": 7})
+        job = result["jobs"][0]["id"]
+        preview = self.session.submit_task.call_args.kwargs["callbacks"].on_preview
+        preview(SimpleNamespace(image=Image.new("RGB", (16, 9)), video=b"fake-mp4"))
+        stored = self.service._previews[job]
+        self.assertTrue(stored["image"].startswith("data:image/jpeg;base64,"))
+        self.assertTrue(stored["video"].startswith("data:video/mp4;base64,"))
+        svg = SimpleNamespace(data_uri=lambda: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=")
+        preview(SimpleNamespace(image=svg, video=None))
+        self.assertEqual(self.service._previews[job]["image"], "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=")
+        self.assertIsNone(self.service._previews[job]["video"])

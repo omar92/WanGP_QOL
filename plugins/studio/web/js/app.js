@@ -777,11 +777,14 @@ function renderLivePreview() {
   const mini = $('live-mini');
   mini.classList.toggle('hidden', !active || !!job);
   if (active && !job) {
-    mini.querySelector('img').src = active.preview;
+    mini.querySelector('img').src = active.preview.image || '';
     mini.querySelector('span').textContent = 'Live · ' + active.progress + '%';
   } else mini.querySelector('img').removeAttribute('src');
   const image = $('live-preview');
-  image.classList.toggle('hidden', !job);
+  const liveVideo = $('live-preview-video');
+  const showVideo = !!(job && job.preview && job.preview.video);
+  image.classList.toggle('hidden', !job || showVideo);
+  liveVideo.classList.toggle('hidden', !showVideo);
   const kind = !job ? previewItem?.kind : null;
   document.querySelectorAll('.image-actions .image-only').forEach(button => {
     button.classList.toggle('hidden', kind !== 'image');
@@ -803,10 +806,17 @@ function renderLivePreview() {
   updateView();
   if (!job) {
     image.removeAttribute('src');
+    liveVideo.pause();
+    liveVideo.removeAttribute('src');
     return;
   }
-  if (image.getAttribute('src') !== job.preview) image.src = job.preview;
-  $('preview').querySelectorAll('video, audio').forEach(el => el.pause());
+  if (showVideo) {
+    if (liveVideo.getAttribute('src') !== job.preview.video) {
+      liveVideo.src = job.preview.video;
+      liveVideo.play().catch(() => {});
+    }
+  } else if (image.getAttribute('src') !== job.preview.image) image.src = job.preview.image;
+  $('preview').querySelectorAll('video:not(#live-preview-video), audio').forEach(el => el.pause());
 }
 
 function preview(item) {
@@ -1220,7 +1230,7 @@ function connectEvents() {
       if (msg.type === 'preview') {
         const job = state.jobs.find(j => j.id === msg.id);
         if (job && ['queued', 'running'].includes(job.status)) {
-          job.preview = msg.image;
+          job.preview = { image: msg.image || null, video: msg.video || null };
           renderLivePreview();
         }
       }

@@ -512,7 +512,7 @@ class StudioService:
         self._jobs: dict[str, dict[str, Any]] = {}
         self._job_handles: dict[str, Any] = {}
         self._cancel_requested: set[str] = set()
-        self._previews: dict[str, str] = {}
+        self._previews: dict[str, dict[str, str | None]] = {}
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
 
     def _session(self):
@@ -1254,23 +1254,33 @@ class StudioService:
             self.publish({"type": "job", "job": snap})
 
         def on_preview(update, jid=job_id):
-            if media_type != "image":
-                return
+            # Every media type: WanGP sends a preview image (frame strip for
+            # video), an MP4 clip for TinyVAE video previews, or SVG markup
+            # from post-processors. Show whatever the model provides.
             try:
                 image = getattr(update, "image", None)
-                if not callable(getattr(image, "convert", None)):
+                image_uri = None
+                if callable(getattr(image, "convert", None)):
+                    frame = image.convert("RGB")
+                    frame.thumbnail((1024, 1024))
+                    buffer = io.BytesIO()
+                    frame.save(buffer, format="JPEG", quality=85)
+                    image_uri = "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+                elif callable(getattr(image, "data_uri", None)):
+                    image_uri = image.data_uri()
+                video = getattr(update, "video", None)
+                video_uri = None
+                if isinstance(video, (bytes, bytearray)) and 0 < len(video) <= 16 * 1024 * 1024:
+                    video_uri = "data:video/mp4;base64," + base64.b64encode(bytes(video)).decode("ascii")
+                if image_uri is None and video_uri is None:
                     return
-                frame = image.convert("RGB")
-                frame.thumbnail((1024, 1024))
-                buffer = io.BytesIO()
-                frame.save(buffer, format="JPEG", quality=85)
-                uri = "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+                preview = {"image": image_uri, "video": video_uri}
                 with self._lock:
                     job = self._jobs.get(jid)
                     if not job or job["status"] not in ("queued", "running"):
                         return
-                    self._previews[jid] = uri
-                self.publish({"type": "preview", "id": jid, "image": uri})
+                    self._previews[jid] = preview
+                self.publish({"type": "preview", "id": jid, **preview})
             except Exception:
                 logging.getLogger(__name__).warning("Skipped preview for job %s", jid, exc_info=True)
 
