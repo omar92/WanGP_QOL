@@ -15,6 +15,7 @@
           <span class="brand-dot" aria-hidden="true"></span>
           <span class="brand-name">WanGP Studio</span>
         </div>
+        <button type="button" id="compose-toggle" class="icon-btn" aria-expanded="true" title="Toggle creation panel">Create</button>
         <nav class="mode-tabs" id="mode-tabs" aria-label="Media type">
           <button type="button" class="mode-tab active" data-mode="video">Video</button>
           <button type="button" class="mode-tab" data-mode="image">Image</button>
@@ -24,21 +25,11 @@
         </nav>
       </div>
       <div class="topbar-right">
-        <label class="search-wrap" aria-label="Search gallery">
-          <input type="search" id="gallery-search" placeholder="Filter gallery…">
-        </label>
-        <select id="gallery-filter" aria-label="Gallery media filter">
-          <option value="all">All media</option>
-          <option value="video">Videos</option>
-          <option value="image">Images</option>
-          <option value="audio">Audio</option>
-          <option value="3d">3D</option>
-        </select>
         <button type="button" id="queue-pill" class="pill-btn" title="Toggle inspector &amp; queue">
           <span class="pulse-dot" aria-hidden="true"></span>
           <span id="queue-pill-label">Queue (0)</span>
         </button>
-        <button type="button" id="inspector-toggle" class="icon-btn" aria-expanded="true" title="Toggle Inspector">Advanced</button>
+        <button type="button" id="inspector-toggle" class="icon-btn" aria-expanded="true" title="Toggle Inspector">Settings</button>
         <button type="button" id="theme-toggle" class="icon-btn" title="Toggle light/dark theme">Theme</button>
       </div>
     </header>
@@ -64,6 +55,9 @@
         <div class="hidden" id="recover-references">
           <button type="button" class="small-btn" id="browse-uploads">Previous uploads</button>
           <button type="button" class="small-btn" id="save-references">Remember references</button>
+          <button type="button" class="small-btn" id="save-set">Save set</button>
+          <select id="ref-sets" aria-label="Load a reference set"></select>
+          <button type="button" class="small-btn" id="remove-set" title="Forget this set without deleting its files">Forget set</button>
           <div id="previous-uploads"></div>
         </div>
       </div>
@@ -149,28 +143,62 @@
       </div>
     </section>
       <main class="stage" id="stage">
-        <div class="section-head"><h3 id="preview-title">Preview</h3>
-          <div class="image-actions">
-          <button type="button" class="small-btn restore-image hidden">Restore settings</button>
-          <button type="button" class="small-btn delete-image hidden">Delete</button>
-          <button type="button" class="small-btn" id="inspect" disabled>Open full size</button>
-          </div>
+        <div class="section-head stage-head">
+          <h3 id="preview-title">Preview</h3>
+          <label class="follow"><input type="checkbox" id="follow" checked> Follow generation</label>
+          <button type="button" id="star-result" class="small-btn hidden" aria-label="Favorite result" title="Favorite result">☆</button>
+          <a id="download-result" class="small-btn hidden" download>Save</a>
+          <button type="button" class="small-btn" id="focus-stage" title="Focus preview (Space)">Focus</button>
         </div>
         <div class="preview-stage">
           <div id="preview"></div>
           <img id="live-preview" class="hidden" alt="Image being generated">
+          <button type="button" id="live-mini" class="hidden" title="Return to live generation"><img alt="Live preview"><span></span></button>
+          <div class="zoom-tools hidden" id="zoom-tools">
+            <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+            <button type="button" id="actual" title="Actual pixels">100%</button>
+            <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+            <button type="button" id="fit">Fit</button>
+            <button type="button" id="wipe" class="hidden">Slider</button>
+          </div>
+          <input id="divider" type="range" min="0" max="100" value="50" class="hidden" aria-label="Comparison divider">
         </div>
-        <div class="section-head"><h3>Recent generations</h3>
+        <div class="image-actions">
+          <button type="button" id="variation" class="small-btn image-only hidden" title="Restore with a random seed for the next generation">Variations</button>
+          <button type="button" id="edit" class="small-btn image-only hidden">Edit</button>
+          <button type="button" id="animate" class="small-btn image-only hidden">Animate</button>
+          <button type="button" id="paint" class="small-btn image-only hidden" title="Use as inpainting source and add a mask">Inpaint</button>
+          <button type="button" class="small-btn restore-image image-only hidden">Restore settings</button>
           <button type="button" class="small-btn" id="compare">Compare</button>
+          <button type="button" class="small-btn" id="inspect" disabled>Full size</button>
+          <button type="button" class="small-btn delete-image image-only hidden">Delete</button>
+        </div>
+        <div class="section-head history-head"><h3>History</h3>
+          <button type="button" id="only-stars" class="small-btn" aria-label="Show favorites only" title="Show favorites only" aria-pressed="false">☆</button>
+        <label class="search-wrap" aria-label="Search gallery">
+          <input type="search" id="gallery-search" placeholder="Filter gallery…">
+        </label>
+        <select id="gallery-filter" aria-label="Gallery media filter">
+          <option value="all">All media</option>
+          <option value="video">Videos</option>
+          <option value="image">Images</option>
+          <option value="audio">Audio</option>
+          <option value="3d">3D</option>
+        </select>
         </div>
         <div class="gallery-grid" id="gallery-grid"></div>
         <div class="empty-state hidden" id="gallery-empty">
-          <h2>No media yet</h2>
-          <p>Pick a media type at the top, write a prompt below, and press <strong>Generate</strong> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd>).</p>
+          <h2>No results</h2>
+          <p>Clear the filters or write a prompt and press <strong>Generate</strong> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd>).</p>
         </div>
       </main>
 
       <aside class="inspector" id="inspector" aria-label="Model Settings and Queue">
+        <div class="panel-switch">
+          <button type="button" id="settings-tab" aria-pressed="true">Settings</button>
+          <button type="button" id="queue-tab" aria-pressed="false">Queue</button>
+          <button type="button" id="close-panel" aria-label="Close panel">×</button>
+        </div>
         <section class="inspector-section" id="queue-section">
           <div class="section-head">
             <h3>Queue</h3>
@@ -217,11 +245,17 @@
           <div id="tier3-fields" class="tier3-fields"></div>
         </section>
       </aside>
+      <div class="grip" id="left-grip" title="Resize creation panel"></div>
+      <div class="grip" id="right-grip" title="Resize settings panel"></div>
     </div>
 
 
   </div>
 
+  <dialog id="ref-view" class="studio-dialog">
+    <button type="button" class="small-btn" data-close-dialog="ref-view">Close</button>
+    <img alt="Reference preview">
+  </dialog>
   <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 
   <!-- Smart Model Picker Dialog -->
