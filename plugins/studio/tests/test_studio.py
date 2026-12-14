@@ -107,3 +107,45 @@ class StudioTests(TestCase):
             offline = TestClient(create_app(StudioService(plugin, outputs_dir_override=directory)))
             self.assertEqual(offline.post("/api/gallery/settings", json=request).status_code, 503)
 
+
+    def test_accelerator_settings_and_creative_loras(self):
+        self.session.get_model_def.return_value = {"metadata": {"main_output": ["video"]}}
+        self.session.get_default_settings.return_value = {"num_inference_steps": 30, "guidance_scale": 6}
+        self.session.list_loras.return_value = {"loras": ["turbo.safetensors", "art.safetensors"]}
+        key = "accelerator_profile:demo/Turbo 4 Steps.json"
+        profile = {"activated_loras": ["https://example.org/turbo.safetensors"],
+                   "loras_multipliers": "0.9", "num_inference_steps": 4, "guidance_scale": 1}
+        def get_settings(model, setting_id=None, **kwargs):
+            return {"content": profile} if setting_id else {"settings": [{"id": key, "type": "accelerator profile"}]}
+        self.session.get_model_settings.side_effect = get_settings
+        entry, = self.service.model_schema("example")["presets"]
+        self.assertEqual(entry["name"], "Turbo 4 Steps")
+        self.assertEqual(entry["files"][0]["status"], "installed")
+        payload = {"model_type": "example", "preset_id": key, "preset_revision": entry["revision"],
+                   "loras": ["turbo.safetensors", {"file": "art.safetensors", "multiplier": .4}],
+                   "advanced_overrides": {"guidance_scale": 6}}
+        settings, _, _ = self.service._prepare_settings(self.session, payload)
+        self.assertEqual(settings["activated_loras"], [profile["activated_loras"][0], "art.safetensors"])
+        self.assertEqual(settings["loras_multipliers"], "0.9 0.4")
+        self.assertEqual(settings["guidance_scale"], 6)
+        self.assertEqual(settings["num_inference_steps"], 4)
+        profile["num_inference_steps"] = 8
+        with self.assertRaisesRegex(ValueError, "preset changed"):
+            self.service._prepare_settings(self.session, payload)
+
+    def test_profile_refresh_and_missing_files(self):
+        self.session.get_model_def.return_value["no_lora"] = False
+        self.session.list_loras.return_value = {"loras": []}
+        profiles = {"preset:Demo.json": {"activated_loras": ["https://example.org/a.safetensors","b.safetensors"]},
+                    "user_settings:Other.json": {"model_type": "other"}}
+        def get_settings(model, setting_id=None, **kwargs):
+            if setting_id:
+                return {"content": profiles[setting_id]}
+            return {"settings": [{"id": k, "type": "preset"} for k in profiles]}
+        self.session.get_model_settings.side_effect = get_settings
+        entry, = self.service.model_schema("example")["presets"]
+        self.assertEqual([f["status"] for f in entry["files"]], ["download","missing"])
+        profiles["preset:New.json"] = {"custom_settings": {"style": "ink"}}
+        updated = self.service.model_schema("example")["presets"]
+        self.assertEqual(updated[-1]["values"]["style"], "ink")
+

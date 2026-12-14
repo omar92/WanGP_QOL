@@ -166,6 +166,76 @@ def _kind_from_suffix(path: Path) -> str | None:
     return None
 
 
+def _lora_name(file):
+    source, _, folder = file.partition("|")
+    if source.startswith(("http:", "https:")):
+        source = source.split("?")[0].rsplit("/", 1)[-1]
+        if folder:
+            source = folder.strip("/") + "/" + source
+    return source.replace(chr(92), "/")
+
+
+def _profile_weights(content):
+    files = content.get("activated_loras") or []
+    if not isinstance(files, list) or any(not isinstance(f, str) or not f for f in files):
+        raise ValueError("Invalid profile LoRA list.")
+    weights = preparse_loras_multipliers(content.get("loras_multipliers") or "")
+    return [(file, str(weights[i] if i < len(weights) else 1)) for i, file in enumerate(files)]
+
+
+def _revision(content):
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _profile(session, model, profile_id):
+    # Ranking the full list on each individual read would reread every profile.
+    content = session.get_model_settings(model, profile_id).get("content")
+    if not isinstance(content, dict):
+        raise ValueError("Invalid preset.")
+    if profile_id.startswith("user_settings:") and content.get("model_type") not in (None, "", model):
+        raise ValueError("This preset belongs to another model.")
+    return {k: v for k, v in content.items() if k != "profile_priority"}
+
+
+def _preset_catalog(session, model, defaults, loras):
+    installed = {_lora_name(file) for file in loras}
+    presets = []
+    try:
+        entries = session.get_model_settings(model, include_selection=True)
+    except (OSError, ValueError, TypeError, AttributeError):
+        # A partially installed profile can prevent native ranking during an update.
+        entries = session.get_model_settings(model)
+    for entry in entries.get("settings") or []:
+        key = entry["id"]
+        name = Path(key.partition(":")[2]).stem
+        try:
+            content = _profile(session, model, key)
+            files = []
+            for file, weight in _profile_weights(content):
+                local = _lora_name(file)
+                status = "installed" if local in installed else (
+                    "download" if file.startswith(("http:", "https:")) else "missing")
+                files.append(dict(file=local, multiplier=weight, status=status))
+            # Keep prompts, paths, attachments and other job data out of the catalog.
+            values = {k: v for k, v in content.items()
+                      if (k in defaults or k in {"merge_loras", "custom_sigmas", "num_inference_steps2",
+                                                 "skip_steps_cache_type", "sample_solver", "flow_shift"})
+                      and isinstance(v, (int, float, bool, str))
+                      and k not in {"prompt", "negative_prompt", "alt_prompt", "seed", "batch_size",
+                                    "repeat_generation", "model_type", "resolution", "video_length",
+                                    "loras_multipliers", "output_filename", "output_dir", "settings_version"}
+                      and not k.startswith(("image_", "video_", "audio_guide", "file", "output"))}
+            custom = content.get("custom_settings") or {}
+            if not isinstance(custom, dict):
+                raise ValueError("Invalid custom settings.")
+            values.update({k: v for k, v in custom.items() if isinstance(v, (int, float, bool, str))})
+            presets.append(dict(entry, name=name, values=values, files=files, revision=_revision(content)))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, BadZipFile):
+            if not key.startswith("user_settings:"):
+                presets.append(dict(entry, name=name, values={}, files=[], error="Profile could not be read."))
+    return presets
+
+
 class SessionUnavailable(RuntimeError):
     """WanGP has not attached the web queue yet."""
 
@@ -274,25 +344,13 @@ class StudioService:
         if model_def is None:
             raise KeyError(f"Unknown model_type: {model_type}")
         defaults = session.get_default_settings(model_type)
-        presets = []
-        for preset in session.get_model_settings(model_type, include_selection=True).get("settings") or []:
-            # Several variants share a LoRA directory, including Fibo Dev and Edit Turbo.
-            if preset["id"].startswith("user_settings:"):
-                try:
-                    content = session.get_model_settings(model_type, preset["id"]).get("content")
-                except (OSError, ValueError, KeyError, BadZipFile):
-                    continue
-                if not isinstance(content, dict) or content.get("model_type") not in (None, "", model_type):
-                    continue
-                preset = {**preset, "model_type": model_type}
-            presets.append(preset)
         loras = [] if model_def.get("no_lora") else list(session.list_loras(model_type).get("loras") or [])
 
         return {
             "model_type": model_type,
             "name": model_def.get("name") or model_type,
             "defaults": defaults,
-            "presets": presets,
+            "presets": _preset_catalog(session, model_type, defaults, loras),
             "loras": loras,
             "fields": self._model_fields(model_def, defaults),
             "fps": model_def.get("fps", 16),
@@ -455,9 +513,9 @@ class StudioService:
                     settings[key] = value
         preset_id = str(payload.get("preset_id") or "").strip()
         if preset_id:
-            preset_content = session.get_model_settings(model_type, preset_id, include_selection=True).get("content") or {}
-            if preset_id.startswith("user_settings:") and preset_content.get("model_type") not in (None, "", model_type):
-                raise ValueError("This preset belongs to another model. Choose Default or a preset for this model.")
+            preset_content = _profile(session, model_type, preset_id)
+            if payload.get("preset_revision") and payload["preset_revision"] != _revision(preset_content):
+                raise ValueError("This preset changed. Refresh the preset browser before generating.")
             settings.update(copy.deepcopy(preset_content))
             settings["model_type"] = model_type
 
@@ -564,8 +622,20 @@ class StudioService:
             files = [item.get("file") if isinstance(item, dict) else item for item in loras]
             if any(file not in installed for file in files):
                 raise ValueError("Choose LoRAs installed for this model.")
-            settings["activated_loras"] = files
-            settings["loras_multipliers"] = " ".join(str(item.get("multiplier", 1.0) if isinstance(item, dict) else 1.0) for item in loras if item)
+            inherited = _profile_weights(settings)
+            used = {_lora_name(file) for file, _ in inherited}
+            additions = []
+            for file, item in zip(files, loras):
+                if _lora_name(file) in used:
+                    continue
+                used.add(_lora_name(file))
+                additions.append((file, str(item.get("multiplier", 1.0) if isinstance(item, dict) else 1.0)))
+            if additions:
+                if inherited and "|" in str(settings.get("loras_multipliers", "")):
+                    raise ValueError("This profile uses grouped LoRA weights. Remove additional creative LoRAs.")
+                combined = inherited + additions
+                settings["activated_loras"] = [file for file, _ in combined]
+                settings["loras_multipliers"] = " ".join(weight for _, weight in combined)
 
         # Tier 3 overrides (split custom_settings keys vs top-level scalar keys)
         custom_defaults = defaults.get("custom_settings") if isinstance(defaults.get("custom_settings"), dict) else {}

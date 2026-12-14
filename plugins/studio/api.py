@@ -31,6 +31,7 @@ class GenerateRequest(BaseModel):
     seed: int = -1
     batch_size: int = Field(default=1, ge=1, le=4)
     preset_id: str | None = None
+    preset_revision: str | None = None
     attachments: dict[str, Any] = Field(default_factory=dict)
     loras: list[Any] = Field(default_factory=list)
     advanced_overrides: dict[str, Any] = Field(default_factory=dict)

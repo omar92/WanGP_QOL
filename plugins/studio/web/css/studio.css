@@ -1028,3 +1028,59 @@ button svg { vertical-align:-3px; margin-right:5px; }
 #ref-view { max-width:95vw; }
 .gallery-grid { scrollbar-width:thin; }
 #only-stars[aria-pressed=true] { border-color:var(--accent); }
+
+/* Presets */
+.profile-quick { width:100%; position:relative; }
+#profile-open { width:100%; display:grid; gap:6px; text-align:left; background:color-mix(in srgb,var(--accent) 5%,var(--panel)); color:var(--text); border:1px solid color-mix(in srgb,var(--accent) 30%,var(--border)); border-radius:10px; padding:12px; cursor:pointer; }
+#profile-open:hover { border-color:var(--accent); }
+.profile-label { display:flex; gap:8px; flex-wrap:wrap; align-items:center; color:var(--muted); font-size:12px; padding-right:54px; }
+#profile-current { font-size:14px; overflow-wrap:anywhere; }
+#profile-current::after { content:' ›'; color:var(--accent); }
+#profile-save { position:absolute; right:6px; top:5px; padding:4px 6px; font-size:11px; }
+#profile-state,.delta { color:var(--accent); }
+.notice { color:var(--warn); }
+#profile-summary,.profile-pick span { color:var(--muted); font-size:12px; }
+#profiles { width:min(980px,95vw); height:min(750px,90vh); }
+#profiles .dialog-head { flex-wrap:wrap; gap:8px; }
+#profiles .dialog-head > :first-child { flex:1; }
+#profile-filter { max-width:100%; }
+#profile-search { min-width:150px; }
+.profile-body { display:grid; min-height:0; flex:1; grid-template-columns:minmax(285px,39%) minmax(0,1fr); }
+#profile-list,#profile-details { overflow:auto; scrollbar-width:thin; overscroll-behavior:contain; }
+#profile-list { background:var(--bg); padding:12px; border-right:1px solid var(--border); }
+.profile-row { display:flex; align-items:start; background:var(--panel); border:1px solid var(--border); margin-bottom:9px; border-radius:10px; }
+.profile-row:hover,.profile-row.chosen { border-color:var(--accent); }
+.profile-row.chosen { background:color-mix(in srgb,var(--accent) 9%,var(--panel)); }
+.profile-pick,.profile-star { background:none; border:0; color:inherit; cursor:pointer; padding:12px; }
+.profile-pick { flex:1; min-width:0; display:grid; gap:6px; text-align:left; overflow-wrap:anywhere; }
+.profile-pick strong { font-size:14px; }
+.profile-pick small { font-size:12px; }
+.profile-pick small:first-child { color:var(--muted); }
+.profile-star { color:var(--accent); font-size:19px; }
+#profile-details { padding:22px; line-height:1.55; overflow-wrap:anywhere; }
+#profile-details h2,#profile-editor h2 { margin:0; font-size:19px; }
+#profile-details h3 { font-size:14px; margin:18px 0 6px; }
+#profile-details p { color:var(--muted); white-space:pre-line; }
+#profile-details table { width:100%; border-collapse:collapse; table-layout:fixed; }
+#profile-details :is(th,td) { border-bottom:1px solid var(--border); text-align:left; padding:8px 4px; font-size:13px; }
+#profile-details th { color:var(--muted); }
+.file-line { margin:6px 0; border-radius:8px; padding:10px; font-size:12px; overflow-wrap:anywhere; background:var(--elev); }
+.profile-tools { display:flex; flex-wrap:wrap; gap:7px; margin-top:18px; }
+.profile-footer { border-top:1px solid var(--border); color:var(--muted); }
+#profile-editor { width:min(490px,95vw); }
+#profile-form { padding:20px; display:grid; gap:13px; overflow:auto; }
+#profile-form p { margin:0; line-height:1.5; }
+#profile-parts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; padding:16px 8px; border-radius:10px; border:1px solid var(--border); }
+#profile-parts label { font-size:13px; }
+#profile-parts input { accent-color:var(--accent); }
+#profile-parts label:has(:disabled) { opacity:.5; }
+@media(max-width:700px) {
+  .profile-body { grid-template-columns:minmax(0,1fr); grid-template-rows:40% 60%; }
+  #profile-details { padding:12px; }
+  #profiles .dialog-head,#profiles .dialog-toolbar { padding:8px; }
+  #profiles .dialog-head > div { flex-basis:100%; }
+  #profile-parts { grid-template-columns:1fr; }
+}
+#profile-details td small { display:block; color:var(--muted); font-size:11px; }
+#profile-state.notice { color:var(--warn); }
+#profile-details table th:first-child { width:44%; }

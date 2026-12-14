@@ -83,6 +83,14 @@
           <span class="model-btn-meta" id="active-model-meta"></span>
         </button>
 
+        <div class="profile-quick">
+          <button type="button" id="profile-open" disabled>
+            <span class="profile-label">Generation preset <span id="profile-state"></span></span>
+            <strong id="profile-current">Model defaults</strong>
+            <span id="profile-summary"></span>
+          </button>
+          <button type="button" id="profile-save" class="small-btn" title="Create a preset from current settings" disabled>Save as</button>
+        </div>
         <div class="universal-controls" id="universal-controls">
           <label class="chip-control" data-for-modes="video,image">
             <span>Aspect</span>
@@ -210,16 +218,12 @@
         <section class="inspector-section">
           <div class="section-head">
             <h3>Preset &amp; LoRAs</h3>
+            <button type="button" class="small-btn" id="manage-profiles">Browse</button>
           </div>
-          <label class="field-stack">
-            <span class="field-label">Model Preset / Accelerator</span>
-            <select id="preset-select">
-              <option value="">Default</option>
-            </select>
-          </label>
+          <div id="profile-info"></div>
           <div id="lora-box" class="lora-box">
             <div class="section-subhead">
-              <span class="field-label">LoRAs</span>
+              <span class="field-label">Creative LoRAs</span>
               <span class="muted" id="lora-support-note"></span>
             </div>
             <div class="lora-add-row">
@@ -258,6 +262,56 @@
   </dialog>
   <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 
+  <dialog class="studio-dialog" id="profiles" aria-labelledby="profile-title" closedby="any">
+    <div class="dialog-head">
+      <div><h1 id="profile-title">Generation presets</h1><span class="muted" id="profile-model"></span></div>
+      <button type="button" class="small-btn" id="profile-refresh">Refresh</button>
+      <button type="button" class="small-btn" id="profile-new">+ Create</button>
+      <button type="button" class="small-btn" data-close-dialog="profiles">Close</button>
+    </div>
+    <div class="dialog-toolbar">
+      <input type="search" placeholder="Search presets, solvers or LoRAs…" id="profile-search" aria-label="Search presets" autofocus>
+      <select id="profile-filter" aria-label="Preset category">
+        <option value="">All presets</option><option value="accelerator profile">Accelerators</option>
+        <option value="preset">Built-in presets</option><option value="user settings">WanGP user settings</option>
+        <option value="personal">My presets</option><option value="favorites">Favorites</option>
+        <option value="recent">Recently used</option><option value="changed">New and updated</option>
+      </select>
+      <button type="button" class="small-btn" id="profile-import">Import</button>
+      <input type="file" id="profile-file" accept=".json" hidden>
+    </div>
+    <div class="profile-body">
+      <div id="profile-list"></div>
+      <section id="profile-details"></section>
+    </div>
+    <div class="dialog-head profile-footer">
+      <span id="profile-message" role="status"></span>
+      <button type="button" id="apply-profile" class="primary-btn">Apply preset</button>
+    </div>
+  </dialog>
+  <dialog class="studio-dialog" id="profile-editor" aria-labelledby="editor-title">
+    <form id="profile-form">
+      <h2 id="editor-title">Save preset</h2>
+      <label class="field-stack">Name<input id="profile-name" required maxlength="85" autocomplete="off"></label>
+      <label class="field-stack">Notes<textarea id="profile-notes" rows="2" maxlength="500" placeholder="What works well with this preset?"></textarea></label>
+      <p id="profile-base" class="muted"></p>
+      <fieldset id="profile-parts">
+        <legend>Include in this preset</legend>
+        <label><input type="checkbox" value="fields" checked> Model settings</label>
+        <label><input type="checkbox" value="loras" checked> Creative LoRAs</label>
+        <label><input type="checkbox" value="size"> Aspect and size</label>
+        <label><input type="checkbox" value="duration"> Duration</label>
+        <label><input type="checkbox" value="prompt"> Prompts</label>
+        <label><input type="checkbox" value="seed"> Seed</label>
+        <label><input type="checkbox" value="refs"> Reference images</label>
+      </fieldset>
+      <p class="muted">Saved in this browser for the current model. Reference images are stored as links to files in outputs.</p>
+      <div class="section-head">
+        <button type="button" class="small-btn" data-close-dialog="profile-editor">Cancel</button>
+        <button type="submit" class="primary-btn">Save preset</button>
+      </div>
+    </form>
+  </dialog>
   <!-- Smart Model Picker Dialog -->
   <dialog id="model-picker" class="studio-dialog model-dialog" closedby="any" aria-labelledby="model-picker-title">
     <div class="dialog-head">
