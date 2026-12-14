@@ -1395,7 +1395,7 @@ def register_v2(mcp, session, operations, jobs, policy, get_toolbox, *, download
     if extended:
         from . import plugin_toolbox
 
-        plugin_toolbox.register(mcp, session, jobs, policy, allow_async=allow_async, virtualized=virtualize is not None)
+        plugin_toolbox.register(mcp, session, jobs, policy, allow_async=allow_async, virtualized=virtualize is not None, expose_showrunner_alias=not deepy_help)
 
     for tool in mcp._tool_manager.list_tools():
         tool.fn_metadata.arg_model.model_config["extra"] = "forbid"

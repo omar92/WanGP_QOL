@@ -2456,8 +2456,11 @@ def build_server(args: argparse.Namespace):
             console_output=console_output,
             console_isatty=False,
         )
+        runtime = session._ensure_runtime()
+        if not runtime.module.app.plugin_manager.plugins:
+            runtime.module.app.initialize_plugins(vars(runtime.module))
     if args.transport != 'stdio':
-        config = session._ensure_runtime().module.server_config
+        config = runtime.module.server_config
         args.port = server_port(args.port if args.port is not None else config.get('mcp_port', DEFAULT_PORT))
     args.tls = tls_options(args, args.port or DEFAULT_PORT)
     server = build_server_for_session(session, _http_settings(args.transport, args.host, args.port, args.oauth), default_job_event_limit=getattr(args, "job_event_limit", 20), allow_read_file_system=getattr(args, "allow_read_file_system", False), file_access_policy=_external_file_policy(session, args.allow_read_file_system) if str(args.mcp_api_version) == "2.1" else None, http_media_transfer=args.transport != "stdio", api_version=args.mcp_api_version, allow_async=args.mcp_async)

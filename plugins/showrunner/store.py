@@ -87,14 +87,46 @@ class Production:
     def __init__(self, store: "ProductionStore", folder: Path):
         self.store, self.folder = store, folder
         self.lock = threading.RLock()
-        self.doc = model.normalize(_read_document((folder / DOCUMENT).read_bytes()))
-        self.doc["id"] = folder.name
-        for shot in self.doc["shots"]:  # takes recorded before their settings were kept relative
-            for take in shot["takes"]:
-                take["settings"] = self.rel_settings(take["settings"])
+        self._disk_stamp: tuple[int, int] | None = None
+        self._load_doc()
         for name in FOLDERS:
             (folder / name).mkdir(exist_ok=True)
         self._redo: list[dict[str, Any]] = []
+
+    def _stat_doc(self) -> tuple[int, int] | None:
+        try:
+            st = (self.folder / DOCUMENT).stat()
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
+
+    def _load_doc(self) -> None:
+        doc_path = self.folder / DOCUMENT
+        for attempt in range(40):
+            try:
+                stamp = self._stat_doc()
+                data = doc_path.read_bytes()
+                break
+            except PermissionError:
+                if attempt == 39:
+                    raise
+                time.sleep(0.05)
+        self.doc = model.normalize(_read_document(data))
+        self.doc["id"] = self.folder.name
+        for shot in self.doc["shots"]:  # takes recorded before their settings were kept relative
+            for take in shot["takes"]:
+                take["settings"] = self.rel_settings(take["settings"])
+        self._disk_stamp = stamp
+
+    def sync_from_disk(self) -> bool:
+        """Reload production.json if another process modified it on disk; returns whether it reloaded."""
+        with self.lock:
+            stamp = self._stat_doc()
+            if stamp is None or stamp == self._disk_stamp:
+                return False
+            self._load_doc()
+            self._redo.clear()
+            return True
 
     @property
     def id(self) -> str:
@@ -102,6 +134,7 @@ class Production:
 
     def snapshot(self) -> dict[str, Any]:
         with self.lock:
+            self.sync_from_disk()
             return copy.deepcopy(self.doc)
 
     def save_version(self, doc: dict[str, Any]) -> str:
@@ -122,6 +155,7 @@ class Production:
 
     def apply(self, ops: list[dict[str, Any]], *, by: str = "user", base_revision: int | None = None, record: bool = True) -> list[dict[str, Any]]:
         with self.lock:
+            self.sync_from_disk()
             previous = copy.deepcopy(self.doc)
             results = model.apply_ops(self.doc, ops, by=by, base_revision=base_revision)
             if record:
@@ -137,6 +171,7 @@ class Production:
     def save(self) -> None:
         with self.lock:
             _write_json(self.folder / DOCUMENT, self.doc)
+            self._disk_stamp = self._stat_doc()
 
     def _trim_history(self) -> None:
         files = sorted((self.folder / "history").glob("*.json"))
@@ -146,6 +181,7 @@ class Production:
     def undo(self) -> int | None:
         """Restore the document as it was before the last change (shot media stay on disk); returns the new revision."""
         with self.lock:
+            self.sync_from_disk()
             files = sorted((self.folder / "history").glob("*.json"))
             if not files:
                 return None
@@ -163,6 +199,7 @@ class Production:
 
     def redo(self) -> int | None:
         with self.lock:
+            self.sync_from_disk()
             if not self._redo:
                 return None
             _write_json(self.folder / "history" / f"{self.doc['revision']:06d}.json", {"by": "user", "ops": ["redo"], "doc": copy.deepcopy(self.doc)})
@@ -221,6 +258,7 @@ class Production:
 
     def _referenced(self) -> set[str]:
         with self.lock:
+            self.sync_from_disk()
             doc = self.doc
             paths = [doc["brief"].get("song"), *doc["brief"].get("references", [])]
             for member in doc["cast"]:
@@ -239,11 +277,76 @@ class ProductionStore:
         self._open: dict[str, Production] = {}
         self._lock = threading.RLock()
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
+        self._watcher: threading.Thread | None = None
+
+    def _scan_stamps(self) -> dict[str, tuple[int, int]]:
+        stamps: dict[str, tuple[int, int]] = {}
+        try:
+            for path in self.root.iterdir():
+                try:
+                    st = (path / DOCUMENT).stat()
+                except OSError:
+                    continue
+                stamps[path.name] = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            pass
+        return stamps
+
+    def _ensure_watcher(self) -> None:
+        if self._watcher is not None and self._watcher.is_alive():
+            return
+        thread = threading.Thread(target=self._watch_loop, name="Showrunner store watcher", daemon=True)
+        self._watcher = thread
+        thread.start()
+
+    def _watch_loop(self) -> None:
+        known = self._scan_stamps()
+        while True:
+            time.sleep(0.5)
+            with self._lock:
+                if not self._listeners:
+                    self._watcher = None
+                    return
+            try:
+                current = self._scan_stamps()
+                removed = set(known) - set(current)
+                catalog_changed = set(current) != set(known)
+                if removed:
+                    with self._lock:
+                        for pid in removed:
+                            self._open.pop(pid, None)
+                for pid, stamp in current.items():
+                    if stamp == known.get(pid):
+                        continue
+                    with self._lock:
+                        prod = self._open.get(pid)
+                    if prod is not None:
+                        reloaded_rev = None
+                        with prod.lock:
+                            if prod.sync_from_disk():
+                                reloaded_rev = prod.doc["revision"]
+                        if reloaded_rev is not None:
+                            self.publish({"type": "doc", "production": pid, "revision": reloaded_rev, "by": "external", "ops": ["sync"]})
+                            catalog_changed = True
+                    else:
+                        catalog_changed = True
+                if catalog_changed:
+                    self.publish({"type": "productions"})
+                known = current
+            except Exception:
+                pass
 
     def subscribe(self, listener: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
         with self._lock:
             self._listeners.append(listener)
-        return lambda: self._listeners.remove(listener) if listener in self._listeners else None
+            self._ensure_watcher()
+
+        def unsubscribe() -> None:
+            with self._lock:
+                if listener in self._listeners:
+                    self._listeners.remove(listener)
+
+        return unsubscribe
 
     def publish(self, event: dict[str, Any]) -> None:
         for listener in list(self._listeners):
@@ -257,10 +360,14 @@ class ProductionStore:
 
     def get(self, production_id: str) -> Production:
         if not re.fullmatch(r"[A-Za-z0-9._-]+", production_id or "") or not (self.root / production_id / DOCUMENT).is_file():
+            with self._lock:
+                self._open.pop(production_id, None)
             raise KeyError(f"No production has the id {production_id!r}.")
         with self._lock:
             if production_id not in self._open:
                 self._open[production_id] = Production(self, self.root / production_id)
+            else:
+                self._open[production_id].sync_from_disk()
             return self._open[production_id]
 
     def create(self, title: str, kind: str = "free", **brief: Any) -> Production:
@@ -353,6 +460,7 @@ class ProductionStore:
         """Hide a production from the home grid (or show it again): a flag of the production, outside its undo history."""
         production = self.get(production_id)
         with production.lock:
+            production.sync_from_disk()
             production.doc["archived"] = bool(archived)
             production.save()
         self.publish({"type": "productions"})

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 TOOL_NAME = "wangp_plugins"
+SHOWRUNNER_TOOL_NAME = "wangp_showrunner"
 _WILDCARDS = re.compile(r"[*?\[]")
 
 
@@ -222,7 +223,7 @@ def _authorize(policy, session, value, role: str, label: str):
     return path + "/" if role == "write" and text.endswith(("/", "\\")) else path
 
 
-def register(mcp, session, jobs, policy, *, allow_async: bool, virtualized: bool) -> PluginHost | None:
+def register(mcp, session, jobs, policy, *, allow_async: bool, virtualized: bool, expose_showrunner_alias: bool = False) -> PluginHost | None:
     """Add wangp_plugins to this MCP server when enabled plugins declare toolboxes; mcp._wangp_plugins holds its hooks. virtualized names result
     files by the client's @alias roots (external agents; Deepy Prime does it for its own results)."""
     from .v2 import invocation
@@ -281,19 +282,30 @@ def register(mcp, session, jobs, policy, *, allow_async: bool, virtualized: bool
         return run(box, selected, arguments)
 
     mcp.tool(name=TOOL_NAME, description=tool_description(toolboxes))(wangp_plugins)
+    if expose_showrunner_alias and "showrunner" in toolboxes:
+        def wangp_showrunner(action: str | None = None, arguments: dict[str, Any] | None = None, wait: bool = True) -> dict[str, Any]:
+            return wangp_plugins(plugin="showrunner", action=action, arguments=arguments, wait=wait)
+
+        mcp.tool(
+            name=SHOWRUNNER_TOOL_NAME,
+            description=f"{toolboxes['showrunner'].summary} Omit action to list actions and signatures; action with arguments=null reads its contract; action with arguments={{...}} runs it.",
+        )(wangp_showrunner)
     return host
 
 
 def finalize(mcp, *, allow_async: bool) -> None:
     """After every tool is registered (and its parameters rebuilt): the job option of wangp_plugins, and the discovery of each WanGP tool that a
     plugin action competes with (instead_of) naming that action."""
-    tool = mcp._tool_manager.get_tool(TOOL_NAME)
-    if tool is None:
+    if mcp._tool_manager.get_tool(TOOL_NAME) is None:
         return
-    if allow_async:
-        tool.description += " wait=false runs an action in the background and returns a job_id for wangp_session get_job / wait_jobs / cancel_job."
-    else:  # without asynchronous jobs (Prime's server) wait=false could only fail
-        tool.parameters["properties"].pop("wait")
+    for name in (TOOL_NAME, SHOWRUNNER_TOOL_NAME):
+        tool = mcp._tool_manager.get_tool(name)
+        if tool is None:
+            continue
+        if allow_async:
+            tool.description += " wait=false runs an action in the background and returns a job_id for wangp_session get_job / wait_jobs / cancel_job."
+        else:  # without asynchronous jobs (Prime's server) wait=false could only fail
+            tool.parameters["properties"].pop("wait", None)
     hints: dict[str, list[str]] = {}
     for box in active_toolboxes().values():
         for action in box.actions.values():

@@ -293,7 +293,7 @@ def create_app(showrunner, *, title: str = "Showrunner") -> FastAPI:
             raise HTTPException(404, "File not found.")
         if not target.owns(file):
             raise HTTPException(403, "This file does not belong to the production.")
-        return FileResponse(file, filename=file.name if download else None, headers={"Cache-Control": "private, max-age=3600"})  # a download keeps its name
+        return FileResponse(file, filename=file.name if download else None, headers={"Cache-Control": "no-cache"})  # a download keeps its name
 
     @app.get("/api/productions/{production_id}/media/{media_id}")
     def gallery_media(production_id: str, media_id: str):
@@ -305,7 +305,7 @@ def create_app(showrunner, *, title: str = "Showrunner") -> FastAPI:
             raise HTTPException(404, "The production has no such media.")
         if not target.owns(file):
             raise HTTPException(403, "This file does not belong to the production.")
-        return FileResponse(file, headers={"Cache-Control": "private, max-age=3600"})
+        return FileResponse(file, headers={"Cache-Control": "no-cache"})
 
     @app.get("/api/productions/{production_id}/source_part")
     def source_part(production_id: str, shot: str):

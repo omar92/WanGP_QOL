@@ -8,6 +8,8 @@ import hashlib
 import json
 import math
 import re
+import shutil
+import tempfile
 import time
 from itertools import zip_longest
 from pathlib import Path
@@ -130,6 +132,16 @@ class ShowrunnerToolbox:
         plugin.register_deepy_action(self.check_take, uses_gpu=False, listed=False, summary="A remake: measure a take against its source: cuts moved, dropped or added, black bands at its edges.")
         plugin.register_deepy_action(self.log, uses_gpu=False, summary="Add a short line to the director's log the user reads.")
         plugin.register_deepy_action(self.status, uses_gpu=False, summary="Shots by status, takes waiting for a verdict, the latest deliverable (nothing renders in the background: render returns when done).")
+        plugin.register_deepy_action(self.create_production, uses_gpu=False, summary="Create a new Showrunner production (title, kind and optional brief fields).")
+        plugin.register_deepy_action(self.update_brief, uses_gpu=False, summary="Update a production's title or brief fields (idea, script, lyrics, resolution, duration, aspect, etc.).")
+        plugin.register_deepy_action(self.attach_media, paths={"file": "read"}, uses_gpu=False,
+                                     summary="Import a media file into a production as bin, song, source, reference, cast, take, shot, painted, track, subtitles, start, end, line, or audio.")
+        plugin.register_deepy_action(self.delete_production, uses_gpu=False, summary="Archive/unarchive a production, or move it to Showrunner's .trash folder.")
+        plugin.register_deepy_action(self.duplicate_production, uses_gpu=False, summary="Duplicate a production with its media and history.")
+        plugin.register_deepy_action(self.manage_shot, uses_gpu=False, summary="User-level shot controls: lock/unlock, include/exclude, pick chosen_take, or approve/reject/clear verdict.")
+        plugin.register_deepy_action(self.undo, uses_gpu=False, summary="Undo or redo the last edit on a production.")
+        plugin.register_deepy_action(self.templates, uses_gpu=False, summary="Read or set the production's template choices per role.")
+        plugin.register_deepy_action(self.director, uses_gpu=False, summary="Inspect or drive Showrunner's built-in Deepy director (status, start, steer, queue, pause, resume, stop, conversation).")
 
     # Helpers ----------------------------------------------------------------------------------------------------------------------
     def _own(self, ctx):
@@ -137,6 +149,10 @@ class ShowrunnerToolbox:
         Deepy chat, agents, scripts), who may name any production."""
         folder = Path(ctx.outputs_dir).resolve()
         return self.store.get(folder.parent.name) if folder.name == "media" and folder.parent.parent == self.store.root.resolve() else None
+
+    def _require_external(self, ctx, action: str) -> None:
+        if self._own(ctx) is not None:
+            raise ValueError(f"{action} is only available to external callers, not a production's own director.")
 
     def _production(self, ctx, production: str, read: bool = False):
         """The production an action works on. A director changes only its own production, and reads another one only when its brief lets it
@@ -1955,3 +1971,144 @@ class ShowrunnerToolbox:
                    if (take := model.chosen_take(shot)) and not take.get("verdict")]
         return {"revision": doc["revision"], "stage": doc["stage"], "shots": {status: [shot["id"] for shot in doc["shots"] if shot["status"] == status] for status in model.SHOT_STATUSES if any(shot["status"] == status for shot in doc["shots"])},
                 "awaiting_verdict": waiting, "deliverable": (doc["deliverables"] or [None])[-1], "gpu_seconds": doc["budget"].get("gpu_seconds", 0)}
+
+    def create_production(self, ctx, title: str, kind: str = "free", brief: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Create a new Showrunner production with an optional dict of initial brief fields."""
+        self._require_external(ctx, "create_production")
+        if kind not in model.KINDS:
+            raise ValueError(f"Unknown production kind {kind!r}. Must be one of: {', '.join(model.KINDS)}.")
+        if brief is not None:
+            if not isinstance(brief, dict):
+                raise ValueError("brief must be a dictionary of brief fields.")
+            allowed = model.BRIEF_FIELDS - {"title", "kind"}
+            unknown = set(brief) - allowed
+            if unknown:
+                raise ValueError(f"Unknown brief fields: {', '.join(sorted(unknown))}.")
+        created = self.showrunner.create(title, kind, **(brief or {}))
+        doc = created.snapshot()
+        return {"id": doc["id"], "title": doc["title"], "kind": doc["brief"]["kind"], "stage": doc["stage"], "revision": doc["revision"], "brief": doc["brief"]}
+
+    def update_brief(self, ctx, production: str, title: str | None = None, fields: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Update a production's title and/or brief fields (idea, script, lyrics, resolution, draft_resolution, aspect, duration_s, etc.)."""
+        self._require_external(ctx, "update_brief")
+        target = self._production(ctx, production)
+        payload = dict(fields or {})
+        if title is not None:
+            payload["title"] = title
+        if not payload:
+            raise ValueError("Provide title and/or fields to update.")
+        target.apply([{"op": "brief", "fields": payload}], by="user")
+        doc = target.snapshot()
+        return {"id": doc["id"], "title": doc["title"], "revision": doc["revision"], "brief": doc["brief"]}
+
+    def attach_media(self, ctx, production: str, file: str,
+                     role: Literal["bin", "song", "source", "reference", "cast", "take", "shot", "painted", "track", "subtitles", "start", "end", "line", "audio"] = "bin",
+                     target: str | None = None) -> dict[str, Any]:
+        """Import a file into the production (copying it so the original file stays intact) for a given role and optional target."""
+        self._require_external(ctx, "attach_media")
+        prod = self._production(ctx, production)
+        src = Path(file)
+        if not src.is_file():
+            raise ValueError(f"File not found: {file}")
+        with tempfile.NamedTemporaryFile(delete=False, suffix=src.suffix) as handle:
+            tmp = Path(handle.name)
+        try:
+            shutil.copy2(src, tmp)
+            return self.showrunner.upload(prod.id, src.name, tmp, role=role, target=target)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def delete_production(self, ctx, production: str, archive: bool = False, archived: bool = True) -> dict[str, Any]:
+        """Archive/unarchive a production (when archive=True) or move it to Showrunner's .trash folder (when archive=False)."""
+        self._require_external(ctx, "delete_production")
+        prod = self._production(ctx, production)
+        if archive:
+            self.store.archive(prod.id, bool(archived))
+            return {"id": prod.id, "archived": bool(archived)}
+        self.showrunner.director.stop(prod.id)
+        self.store.trash(prod.id)
+        return {"id": prod.id, "trashed": True}
+
+    def duplicate_production(self, ctx, production: str) -> dict[str, Any]:
+        """Duplicate a production with its media and version history."""
+        self._require_external(ctx, "duplicate_production")
+        prod = self._production(ctx, production)
+        copy_prod = self.store.duplicate(prod.id)
+        doc = copy_prod.snapshot()
+        return {"id": doc["id"], "title": doc["title"], "kind": doc["brief"]["kind"], "stage": doc["stage"]}
+
+    def manage_shot(self, ctx, production: str, shot: str, locked: bool | None = None, included: bool | None = None,
+                    chosen_take: str | None = None, approve: bool | None = None, clear_verdict: bool = False, note: str = "") -> dict[str, Any]:
+        """Apply user-level controls to a shot: lock/unlock, include/exclude, select chosen_take, or approve/reject/clear verdict."""
+        self._require_external(ctx, "manage_shot")
+        prod = self._production(ctx, production)
+        ops: list[dict[str, Any]] = []
+        shot_fields: dict[str, Any] = {}
+        if locked is not None:
+            shot_fields["locked"] = bool(locked)
+        if included is not None:
+            shot_fields["included"] = bool(included)
+        if chosen_take is not None:
+            shot_fields["chosen_take"] = chosen_take
+        if shot_fields:
+            ops.append({"op": "update_shot", "shot": shot, "fields": shot_fields})
+        if clear_verdict:
+            ops.append({"op": "verdict", "shot": shot, "take": chosen_take, "ok": None})
+        elif approve is not None:
+            ops.append({"op": "verdict", "shot": shot, "take": chosen_take, "ok": bool(approve), "note": note})
+        if not ops:
+            raise ValueError("Specify at least one of locked, included, chosen_take, approve, or clear_verdict.")
+        prod.apply(ops, by="user")
+        doc = prod.snapshot()
+        updated = model.find(doc["shots"], shot, "shot")
+        return {"revision": doc["revision"], "shot": {"id": updated["id"], "status": updated["status"], "locked": updated["locked"],
+                                                     "included": updated["included"], "chosen_take": updated["chosen_take"]}}
+
+    def undo(self, ctx, production: str, redo: bool = False) -> dict[str, Any]:
+        """Undo (or redo=True) the last recorded change to a production."""
+        self._require_external(ctx, "undo")
+        prod = self._production(ctx, production)
+        return self.showrunner.undo(prod.id, redo=redo)
+
+    def templates(self, ctx, production: str, role: str | None = None, template: str | None = None) -> dict[str, Any]:
+        """Read the production's template choices by role, or assign a template to a role (template=None resets to automatic)."""
+        prod = self._production(ctx, production, read=role is None)
+        if role is not None:
+            self._require_external(ctx, "templates")
+            return self.showrunner.choose_template(prod.id, role, template or None)
+        return self.showrunner.template_roles(prod.id)
+
+    def director(self, ctx, production: str,
+                 action: Literal["status", "start", "steer", "queue", "pause", "resume", "stop", "conversation"] = "status",
+                 task: Literal["plan", "shoot", "reshoot", "assemble", "review", "continue", "message"] | None = None,
+                 message: str = "", shots: list[str] | None = None, new_version: bool = True, now: bool = False, after: int = 0) -> dict[str, Any]:
+        """Inspect or control Showrunner's built-in Deepy director for a production."""
+        self._require_external(ctx, "director")
+        prod = self._production(ctx, production)
+        d = self.showrunner.director
+        if action == "status":
+            return {"director": d.status(prod.id), "availability": self.showrunner.host.director_info()}
+        if action == "start":
+            if not task:
+                raise ValueError("director(action='start') requires task.")
+            return d.start(prod.id, task, message, list(shots or ()), new_version)
+        if action == "steer":
+            if not message.strip():
+                raise ValueError("director(action='steer') requires message.")
+            d.steer(prod.id, message)
+            return d.status(prod.id)
+        if action == "queue":
+            if not message.strip():
+                raise ValueError("director(action='queue') requires message.")
+            d.queue(prod.id, message)
+            return d.status(prod.id)
+        if action == "pause":
+            return d.pause(prod.id, now=now)
+        if action == "resume":
+            return d.resume(prod.id, message)
+        if action == "stop":
+            d.stop(prod.id)
+            return d.status(prod.id)
+        if action == "conversation":
+            return d.conversation(prod.id, after)
+        raise ValueError(f"Unknown director action: {action!r}.")
