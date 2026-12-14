@@ -38,12 +38,30 @@ class GenerateRequest(BaseModel):
     advanced_overrides: dict[str, Any] = Field(default_factory=dict)
     image_controls: dict[str, Any] = Field(default_factory=dict)
     reference_mode: str = ""
+    task_name: str = ""
+    video_edit_mode: str = ""
+    image_edit_mode: str = ""
+    denoising_strength: float | None = Field(default=None, ge=0.05, le=1.0)
+    keep_frames_video_source: int | None = Field(default=None, ge=1, le=2000)
+    video_outpaint_mode: str = ""
+    video_outpaint_ratio: str = ""
+    video_outpaint_margins: str = ""
+
+
+class CropImageRequest(BaseModel):
+    path: str
+    revision: str
+    x: int = Field(ge=0)
+    y: int = Field(ge=0)
+    width: int = Field(ge=16)
+    height: int = Field(ge=16)
 
 
 class GalleryImage(BaseModel):
     path: str
     revision: str
     references: list[str] = Field(default_factory=list)
+    timestamp: float | None = Field(default=None, ge=0.0)
 
 
 class PostprocessRequest(BaseModel):
@@ -134,6 +152,17 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
     def reference_uploads():
         return {"items": service.reference_uploads()}
 
+    @app.post("/api/gallery/crop")
+    def crop_gallery_image(request: CropImageRequest):
+        try:
+            return service.crop_image(request.path, request.revision, request.x, request.y, request.width, request.height)
+        except FileNotFoundError:
+            raise HTTPException(404, "This item is no longer in the gallery.") from None
+        except PermissionError as error:
+            raise HTTPException(403, str(error)) from None
+        except (ValueError, OSError) as error:
+            raise HTTPException(400, str(error)) from None
+
     @app.post("/api/gallery/{action}")
     def image_action(action: str, image: GalleryImage):
         try:
@@ -145,6 +174,8 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
                 return service.link_references(image.path, image.revision, image.references)
             if action == "last-frame":
                 return service.extract_last_frame(image.path, image.revision)
+            if action == "frame":
+                return service.extract_frame(image.path, image.revision, image.timestamp)
             raise HTTPException(404)
         except FileNotFoundError:
             raise HTTPException(404, "This item is no longer in the gallery.") from None

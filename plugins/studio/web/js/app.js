@@ -13,13 +13,27 @@ const STANDARD_RES = {
 const CAP_REQUIREMENTS = [
   ['image_guide', 'inpaint', 'Source image'],
   ['image_mask', 'inpaint', 'Mask'],
-  ['video_guide', 'remake', 'Original video'],
+  ['video_guide', 'remake', 'Source video'],
   ['image_start', 'start_frame', 'Start Frame'],
   ['image_end', 'end_frame', 'End Frame'],
   ['image_refs', 'ref_images', 'Reference Images'],
   ['video_source', 'source_video', 'Source Video'],
   ['audio_guide', 'audio_drive', 'Audio Drive'],
 ];
+
+function slotCapKey(slot, targetTask = task) {
+  if (slot === 'video_guide') {
+    if (targetTask?.[0] === 'Remake a video') return 'remake';
+    if (targetTask?.[0] === 'Outpaint a video') return 'video_outpaint';
+    return 'video_edit';
+  }
+  if (slot === 'image_guide') {
+    if (targetTask?.[0] === 'Outpaint image') return 'image_outpaint';
+    if (targetTask?.[0] === 'Image to image') return 'image_edit';
+    return 'inpaint';
+  }
+  return CAP_REQUIREMENTS.find(row => row[0] === slot)?.[1];
+}
 
 const state = {
   mode: 'video',
@@ -132,21 +146,32 @@ const tasks = {
     ['Animate an image', ['image_start'], ['image_end', 'image_refs', 'audio_guide']],
     ['First and last frame', ['image_start', 'image_end'], ['audio_guide']],
     ['Reference to video', ['image_refs'], ['image_start', 'audio_guide']],
+    ['Edit a video', ['video_guide'], ['image_refs', 'audio_guide']],
+    ['Outpaint a video', ['video_guide'], ['image_refs', 'audio_guide']],
     ['Remake a video', ['video_guide', 'image_refs'], ['audio_guide']],
     ['Extend a video', ['video_source'], ['image_end', 'audio_guide']],
     ['Audio-driven video', ['audio_guide'], ['image_start', 'image_refs']],
   ],
-  image: [['Text to image', [], []], ['Edit with references', ['image_refs'], []], ['Inpaint', ['image_guide', 'image_mask'], []]],
+  image: [
+    ['Text to image', [], []],
+    ['Edit with references', ['image_refs'], []],
+    ['Image to image', ['image_guide'], ['image_refs']],
+    ['Inpaint', ['image_guide', 'image_mask'], []],
+    ['Outpaint image', ['image_guide'], []],
+  ],
   audio: [['Text to audio', [], []], ['Audio variation', ['audio_guide'], []]],
   speech: [['Text to speech', [], []], ['Voice reference', ['audio_guide'], []]],
   '3d': [['Image to 3D', ['image_refs'], []], ['Text to 3D', [], []]],
 };
 const draftFields = ['prompt-input', 'neg-prompt-input', 'aspect-select', 'res-tier-select',
-  'duration-select', 'quality-select', 'seed-input', 'batch-select'];
+  'duration-select', 'quality-select', 'seed-input', 'batch-select',
+  'extend-keep-frames', 'video-edit-mode', 'video-edit-strength',
+  'outpaint-ratio', 'outpaint-anchor', 'outpaint-top', 'outpaint-bottom', 'outpaint-left', 'outpaint-right'];
 const initial = Object.fromEntries(draftFields.map(id => [id, $(id).value]));
 const drafts = loadJson('studio.drafts.v2', {});
 const favorites = new Set(loadJson('studio.favorites', []));
 let task;
+let outpaintMode = 'ratio';
 let submitting = false;
 let enhancing = false;
 let undoEnhancement;
@@ -157,7 +182,8 @@ function saveDraft() {
   drafts[task[0]] = {
     attachments: state.attachments,
     restored: state.restored,
-    values: Object.fromEntries(draftFields.map(id => [id, $(id).value])),
+    outpaintMode,
+    values: Object.fromEntries(draftFields.map(id => [id, $(id).value || $(id).dataset.pending || ''])),
   };
   drafts.last = { mode: state.mode, name: task[0] };
   saveJson('studio.drafts.v2', drafts);
@@ -182,7 +208,8 @@ function modelCompatibility(model) {
   if (caps.required_file) missing.push('Requires a specialized input file');
   if (caps.remake && !task[1].includes('video_guide')) missing.push('Requires original video');
   if (!task[1].length && caps.text === false) missing.push('Requires media');
-  for (const [slot, key, label] of CAP_REQUIREMENTS) {
+  for (const [slot, , label] of CAP_REQUIREMENTS) {
+    const key = slotCapKey(slot);
     if ((task[1].includes(slot) || hasInput(slot)) && !caps[key]) missing.push('No ' + label);
   }
   if (caps.single_reference && state.attachments.image_refs.length > 1) missing.push('One reference only');
@@ -238,6 +265,7 @@ async function selectModel(modelType, { save = true } = {}) {
   }
   renderActiveModelBar();
   renderAttachmentChips();
+  renderTaskControls();
   renderReadout();
 
   if (!modelType) {
@@ -252,8 +280,8 @@ async function selectModel(modelType, { save = true } = {}) {
 function setMode(mode, name, restoredDraft) {
   saveDraft();
   task = tasks[mode].find(t => t[0] === name) || tasks[mode][0];
-  const options = tasks[mode].filter(([, required]) => required.every(slot => {
-    const capability = CAP_REQUIREMENTS.find(row => row[0] === slot)[1];
+  const options = tasks[mode].filter((t) => t[1].every(slot => {
+    const capability = slotCapKey(slot, t);
     return modelsForMode(mode).some(model => model.capabilities[capability]);
   }));
   if (options.length && !options.includes(task)) task = options[0];
@@ -263,6 +291,7 @@ function setMode(mode, name, restoredDraft) {
   $('undo-enhance').classList.add('hidden');
   const draft = restoredDraft || drafts[task[0]];
   state.restored = draft?.restored;
+  outpaintMode = draft?.outpaintMode || 'ratio';
   const size = $('res-tier-select');
   size.querySelector('[data-exact]')?.remove();
   const exact = draft?.values['res-tier-select'];
@@ -281,6 +310,9 @@ function setMode(mode, name, restoredDraft) {
   }
   state.attachments = structuredClone(draft?.attachments || { image_refs: [] });
   for (const id of draftFields) $(id).value = draft?.values[id] ?? initial[id];
+  const editSel = $('video-edit-mode');
+  if (draft?.values['video-edit-mode']) editSel.dataset.pending = draft.values['video-edit-mode'];
+  else delete editSel.dataset.pending;
   $('neg-prompt-input').classList.toggle('hidden', !$('neg-prompt-input').value);
   $('prompt-input').placeholder = mode === 'speech' ? 'Enter the words to speak…'
     : mode === 'video' ? 'Describe the scene, movement and camera…' : 'Describe what you want to create…';
@@ -297,6 +329,7 @@ function setMode(mode, name, restoredDraft) {
     const allowed = el.dataset.forModes.split(',');
     el.classList.toggle('hidden', !allowed.includes(mode));
   });
+  renderTaskControls();
   saveDraft();
   const nextModel = restoredDraft?.restored.model || pickDefaultModel();
   return selectModel(nextModel, { save: !!restoredDraft });
@@ -414,8 +447,9 @@ function renderAttachmentChips() {
     container.appendChild(chip);
   };
 
-  for (const [slot, capKey, label] of CAP_REQUIREMENTS) {
+  for (const [slot, , label] of CAP_REQUIREMENTS) {
     if (slot === 'image_refs') continue;
+    const capKey = slotCapKey(slot);
     if (state.attachments[slot]) {
       addChip(label, slot, capKey, state.attachments[slot], () => {
         state.attachments[slot] = null;
@@ -624,6 +658,9 @@ function renderModelPickerList() {
     if (caps.end_frame) badges.push('<span class="badge">End</span>');
     if (caps.ref_images) badges.push('<span class="badge">Refs</span>');
     if (caps.audio_drive) badges.push('<span class="badge">Audio</span>');
+    if (caps.video_edit) badges.push('<span class="badge">V2V Edit</span>');
+    if (caps.image_edit) badges.push('<span class="badge">Img2Img</span>');
+    if (caps.video_outpaint || caps.image_outpaint) badges.push('<span class="badge">Outpaint</span>');
     if (caps.loras) badges.push('<span class="badge">LoRA</span>');
     if (model.accelerated && model.accelerated !== 'none') badges.push('<span class="badge ok">Fast</span>');
     if (!available) badges.push('<span class="badge warn">Download needed</span>');
@@ -677,9 +714,7 @@ function renderLivePreview() {
   document.querySelectorAll('.image-actions .video-only').forEach(button => {
     button.classList.toggle('hidden', kind !== 'video');
   });
-  document.querySelectorAll('.image-actions .media-pp-only').forEach(button => {
-    button.classList.toggle('hidden', kind !== 'image' && kind !== 'video');
-  });
+  if (kind !== 'video') closeActionMenus();
   document.querySelectorAll('.image-actions .restore-image, .image-actions .delete-image').forEach(button => {
     button.classList.toggle('hidden', !kind);
   });
@@ -854,11 +889,10 @@ function openLightbox(item) {
   document.querySelectorAll('#lightbox .video-only').forEach(button => {
     button.classList.toggle('hidden', !isVideo);
   });
-  document.querySelectorAll('#lightbox .media-pp-only').forEach(button => {
-    button.classList.toggle('hidden', !isImage && !isVideo);
+  document.querySelectorAll('#lightbox .image-only').forEach(button => {
+    button.classList.toggle('hidden', !isImage);
   });
-  $('lb-start-btn').classList.toggle('hidden', !isImage);
-  $('lb-ref-btn').classList.toggle('hidden', !isImage);
+  closeActionMenus();
   $('lb-download-link').href = `${url}&download=1`;
   $('lightbox').showModal();
 }
@@ -956,8 +990,10 @@ function restoredFrames() {
 
 function generationPayload() {
   const changes = {...activeProfile()?.fields, ...state.overridesByModel[tuningKey()]};
-  return {
+  const taskName = task?.[0] || '';
+  const payload = {
     model_type: state.activeModel,
+    task_name: taskName,
     image_controls: state.restored?.model === state.activeModel ? state.restored.controls : {},
     reference_mode: state.restored?.model === state.activeModel ? state.restored.referenceMode : '',
     prompt: $('prompt-input').value,
@@ -979,6 +1015,26 @@ function generationPayload() {
       .filter(field => Object.hasOwn(changes, field.key))
       .map(field => [field.key, changes[field.key]])),
   };
+  if (taskName === 'Extend a video') {
+    const keepRaw = $('extend-keep-frames').value.trim();
+    if (keepRaw) payload.keep_frames_video_source = parseInt(keepRaw, 10);
+  } else if (taskName === 'Edit a video') {
+    if ($('video-edit-mode').value) payload.video_edit_mode = $('video-edit-mode').value;
+    payload.denoising_strength = parseFloat($('video-edit-strength').value || '0.75');
+  } else if (taskName === 'Image to image') {
+    if ($('video-edit-mode').value) payload.image_edit_mode = $('video-edit-mode').value;
+    payload.denoising_strength = parseFloat($('video-edit-strength').value || '0.75');
+  } else if (taskName === 'Outpaint a video' || taskName === 'Outpaint image') {
+    payload.video_outpaint_mode = outpaintMode;
+    if (outpaintMode === 'ratio') {
+      payload.video_outpaint_ratio = $('outpaint-ratio').value;
+      payload.video_outpaint_margins = $('outpaint-anchor').value;
+    } else {
+      const m = ['top', 'bottom', 'left', 'right'].map(side => Math.max(0, parseInt($('outpaint-' + side).value || '0', 10) || 0));
+      payload.video_outpaint_margins = m.join(' ');
+    }
+  }
+  return payload;
 }
 
 async function enhancePrompt() {
@@ -1164,7 +1220,27 @@ async function restoreSettings(saved, item) {
     'aspect-select': aspect,
     'res-tier-select': targetMode === 'video' ? resolution : needsRes ? (tier || resolution) : initial['res-tier-select'],
     'duration-select': targetMode === 'video' && saved.duration_s ? String(saved.duration_s) : initial['duration-select'],
+    'extend-keep-frames': saved.keep_frames_video_source != null ? String(saved.keep_frames_video_source) : '',
+    'video-edit-mode': saved.video_edit_mode || saved.image_edit_mode || '',
+    'video-edit-strength': saved.denoising_strength != null ? String(saved.denoising_strength) : initial['video-edit-strength'],
   };
+  let restoredOutpaintMode = 'ratio';
+  if (saved.task === 'Outpaint a video' || saved.task === 'Outpaint image') {
+    restoredOutpaintMode = saved.video_outpaint_mode || 'ratio';
+    if (restoredOutpaintMode === 'ratio') {
+      if (saved.video_outpaint_ratio) values['outpaint-ratio'] = saved.video_outpaint_ratio;
+      if (saved.video_outpaint_margins && [...$('outpaint-anchor').options].some(o => o.value === saved.video_outpaint_margins)) {
+        values['outpaint-anchor'] = saved.video_outpaint_margins;
+      }
+    } else if (saved.video_outpaint_margins) {
+      const parts = String(saved.video_outpaint_margins).split(/\s+/);
+      if (parts.length === 4) {
+        ['outpaint-top', 'outpaint-bottom', 'outpaint-left', 'outpaint-right'].forEach((id, i) => {
+          values[id] = parts[i];
+        });
+      }
+    }
+  }
   const overrides = {};
   for (const field of schema.fields) {
     if (saved.fields[field.key] != null) overrides[field.key] = saved.fields[field.key];
@@ -1183,7 +1259,7 @@ async function restoreSettings(saved, item) {
     }
   }
   await setMode(targetMode, saved.task, {
-    values, restored, attachments: { image_refs: [], ...saved.attachments },
+    values, restored, outpaintMode: restoredOutpaintMode, attachments: { image_refs: [], ...saved.attachments },
   });
   state.presetId = '';
   state.loras = saved.loras.filter(lora => schema.loras.includes(lora.file));
@@ -1198,7 +1274,7 @@ async function restoreSettings(saved, item) {
   toast(notices.join(' · '));
 }
 
-async function imageAction(button) {
+async function imageAction(button, isVariation = false) {
   const item = button.closest('#lightbox') ? state.lightboxItem : previewItem;
   if (!item) return;
   const deleting = button.classList.contains('delete-image');
@@ -1215,7 +1291,7 @@ async function imageAction(button) {
       removeGalleryImage(item.path);
       toast('Moved to Studio trash.');
     } else {
-      if (button.id === 'variation') Object.assign(data, {seed:-1, variation:true});
+      if (isVariation || button.id === 'variation') Object.assign(data, {seed:-1, variation:true});
       setFocus(false);
       showComposer(true);
       await restoreSettings(data, item);
@@ -1413,20 +1489,6 @@ function bindEvents() {
     saveDraft();
     $('lightbox').close();
     toast('Loaded prompt & settings into Studio.');
-  });
-  $('lb-start-btn').addEventListener('click', () => {
-    if (!state.lightboxItem) return;
-    if (!task[1].includes('image_start')) setMode('video', 'Animate an image');
-    state.attachments.image_start = { path: state.lightboxItem.path, name: state.lightboxItem.name };
-    inputsChanged();
-    $('lightbox').close();
-  });
-  $('lb-ref-btn').addEventListener('click', () => {
-    if (!state.lightboxItem) return;
-    if (![...task[1], ...task[2]].includes('image_refs')) setMode('image', 'Edit with references');
-    addReference({ path: state.lightboxItem.path, name: state.lightboxItem.name });
-    inputsChanged();
-    $('lightbox').close();
   });
 }
 
@@ -1631,41 +1693,26 @@ function setupWorkspace() {
       browse(visibleItems[visibleItems.indexOf(previewItem) + (e.key === 'ArrowLeft' ? -1 : 1)]);
     }
   });
-  $('variation').onclick = () => imageAction($('variation'));
-  for (const [id,mode,label,slot] of [
-    ['edit','image','Edit with references','image_refs'],
-    ['animate','video','Animate an image','image_start'],
-    ['paint','image','Inpaint','image_guide'],
-  ]) {
-    const cap = CAP_REQUIREMENTS.find(row => row[0] === slot)[1];
-    $(id).disabled = true;
-    $(id).dataset.modeRequired = mode;
-    $(id).dataset.capRequired = cap;
-    $(id).onclick = () => {
-      const item = previewItem;
-      if (!task || !item) return;
-      setFocus(false);
-      showComposer(true);
-      setMode(mode, label);
-      const file = {path:item.path, name:item.name};
-      if (slot === 'image_refs') state.attachments.image_refs = [file];
-      else setAttachment(state.attachments, slot, file);
-      inputsChanged();
-      if (id === 'paint') openMaskPainter();
-      else $('prompt-input').focus();
+  for (const btn of [$('animate'), $('lb-animate-btn')]) {
+    btn.disabled = true;
+    btn.dataset.modeRequired = 'video';
+    btn.dataset.capRequired = 'start_frame';
+    btn.onclick = () => {
+      const item = btn.closest('#lightbox') ? state.lightboxItem : previewItem;
+      sendImageToTask(item, 'video', 'Animate an image', 'image_start');
     };
   }
   $('paint-mask-btn').onclick = openMaskPainter;
-  $('last-frame-btn').onclick = () => useLastFrame(previewItem);
-  $('lb-last-frame-btn').onclick = () => useLastFrame(state.lightboxItem);
-  $('upscale-btn').onclick = () => openUpscaleDialog(previewItem);
-  $('lb-upscale-btn').onclick = () => openUpscaleDialog(state.lightboxItem);
+  $('extend-video-btn').onclick = () => sendVideoToTask(previewItem, 'Extend a video', 'video_source');
+  $('lb-extend-video-btn').onclick = () => sendVideoToTask(state.lightboxItem, 'Extend a video', 'video_source');
+  setupActionMenus();
+  setupTaskControls();
+  setupCropDialog();
   setupMaskPainter();
   setupUpscaleDialog();
   const paths = {
     'compose-toggle':'M3 4h18v16H3z M10 4v16', 'inspector-toggle':'M3 4h18v16H3z M14 4v16',
-    variation:'M4 11a8 8 0 1 1 2 7 M4 5v6h6', edit:'M4 16L17 3l4 4L8 20l-5 1z M14 6l4 4',
-    animate:'M5 4l15 8-15 8z', paint:'M9 14L19 3l2 2-10 11 M10 16c0 5-4 5-8 5 4-2 1-8 8-5',
+    animate:'M5 4l15 8-15 8z',
     inspect:'M3 9V3h6 M15 3h6v6 M21 15v6h-6 M9 21H3v-6',
     'generate-btn':'M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3z',
   };
@@ -1721,7 +1768,7 @@ async function receiveMedia(file, item, slot, replacement) {
   if (!slot) {
     if (kind === 'video') slot = task[1].includes('video_guide') ? 'video_guide' : 'video_source';
     else if (kind === 'audio') slot = 'audio_guide';
-    else if (task[1].includes('image_guide')) slot = hasInput('image_guide') ? 'image_mask' : 'image_guide';
+    else if (task[1].includes('image_guide')) slot = (task[1].includes('image_mask') && hasInput('image_guide')) ? 'image_mask' : 'image_guide';
     else if (task[1].includes('image_refs') || state.mode === 'image') slot = 'image_refs';
     else slot = hasInput('image_start') && task[1].includes('image_end') ? 'image_end' : 'image_start';
   }
@@ -2326,7 +2373,441 @@ function setupMaskPainter() {
   };
 }
 
-// Last Frame Continuation & 1-Click Upscale / Post-Process ----------------------------------------------------------
+// Video Tools, Framing & Action Menus ----------------------------------------------------------------------------
+function closeActionMenus() {
+  for (const menu of document.querySelectorAll('.action-menu')) {
+    menu.querySelector('.menu-trigger')?.setAttribute('aria-expanded', 'false');
+    menu.querySelector('.menu-popover')?.classList.add('hidden');
+  }
+}
+
+function setupActionMenus() {
+  document.addEventListener('click', (e) => {
+    const trigger = e.target.closest('.action-menu .menu-trigger');
+    if (trigger) {
+      e.stopPropagation();
+      const menu = trigger.closest('.action-menu');
+      const popover = menu.querySelector('.menu-popover');
+      const open = popover.classList.contains('hidden');
+      closeActionMenus();
+      if (open) {
+        popover.classList.remove('hidden');
+        trigger.setAttribute('aria-expanded', 'true');
+      }
+      return;
+    }
+    const videoBtn = e.target.closest('.action-menu .menu-popover button[data-video-action]');
+    if (videoBtn) {
+      e.stopPropagation();
+      const action = videoBtn.dataset.videoAction;
+      const inLightbox = Boolean(videoBtn.closest('#lightbox'));
+      const item = inLightbox ? state.lightboxItem : previewItem;
+      closeActionMenus();
+      if (!item) return;
+      if (action === 'edit') sendVideoToTask(item, 'Edit a video', 'video_guide');
+      else if (action === 'outpaint') sendVideoToTask(item, 'Outpaint a video', 'video_guide');
+      else if (action === 'grab-frame') grabVideoFrame(item, inLightbox);
+      else if (action === 'last-frame') useLastFrame(item);
+      else if (action === 'upscale') openUpscaleDialog(item);
+      return;
+    }
+    const imgBtn = e.target.closest('.action-menu .menu-popover button[data-image-action]');
+    if (imgBtn) {
+      e.stopPropagation();
+      const action = imgBtn.dataset.imageAction;
+      const inLightbox = Boolean(imgBtn.closest('#lightbox'));
+      const item = inLightbox ? state.lightboxItem : previewItem;
+      closeActionMenus();
+      if (!item) return;
+      if (action === 'edit-refs') sendImageToTask(item, 'image', 'Edit with references', 'image_refs');
+      else if (action === 'inpaint') sendImageToTask(item, 'image', 'Inpaint', 'image_guide', true);
+      else if (action === 'outpaint') sendImageToTask(item, 'image', 'Outpaint image', 'image_guide');
+      else if (action === 'img2img') sendImageToTask(item, 'image', 'Image to image', 'image_guide');
+      else if (action === 'to-3d') sendImageToTask(item, '3d', 'Image to 3D', 'image_refs');
+      else if (action === 'variation') imageAction(imgBtn, true);
+      else if (action === 'upscale') openUpscaleDialog(item);
+      else if (action === 'crop') openCropDialog(item);
+      return;
+    }
+    if (!e.target.closest('.action-menu')) closeActionMenus();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeActionMenus();
+  });
+}
+
+function renderTaskControls() {
+  const name = task?.[0] || '';
+  const isEditTask = name === 'Edit a video' || name === 'Image to image';
+  const isOutpaintTask = name === 'Outpaint a video' || name === 'Outpaint image';
+  $('extend-controls').classList.toggle('hidden', name !== 'Extend a video');
+  $('video-edit-controls').classList.toggle('hidden', !isEditTask);
+  $('video-outpaint-controls').classList.toggle('hidden', !isOutpaintTask);
+
+  if (isEditTask) {
+    const sel = $('video-edit-mode');
+    const prev = sel.value || sel.dataset.pending || '';
+    const modes = name === 'Image to image'
+      ? (getActiveModelRecord()?.image_edit_modes || [])
+      : (getActiveModelRecord()?.video_edit_modes || []);
+    const fallbackLabel = name === 'Image to image' ? 'Control Image' : 'Control Video';
+    const options = modes.length ? modes : [{ label: fallbackLabel, value: 'V' }];
+    sel.replaceChildren(...options.map(m => new Option(m.label, m.value)));
+    if (prev && options.some(m => m.value === prev)) {
+      sel.value = prev;
+      delete sel.dataset.pending;
+    } else {
+      const preferred = name === 'Image to image' ? ['V', 'VG', 'UV'] : ['GV', 'VGI', 'UVI', 'VU', 'VG', 'V'];
+      const def = preferred.find(v => options.some(m => m.value === v));
+      sel.value = def || options[0].value;
+    }
+    $('video-edit-strength-val').textContent = Number($('video-edit-strength').value || 0.75).toFixed(2);
+  }
+  if (isOutpaintTask) {
+    $('outpaint-mode-ratio').classList.toggle('active', outpaintMode === 'ratio');
+    $('outpaint-mode-ratio').setAttribute('aria-pressed', String(outpaintMode === 'ratio'));
+    $('outpaint-mode-margins').classList.toggle('active', outpaintMode === 'margins');
+    $('outpaint-mode-margins').setAttribute('aria-pressed', String(outpaintMode === 'margins'));
+    $('outpaint-ratio-fields').classList.toggle('hidden', outpaintMode !== 'ratio');
+    $('outpaint-margin-fields').classList.toggle('hidden', outpaintMode !== 'margins');
+    renderOutpaintPreview();
+  }
+}
+
+function renderOutpaintPreview() {
+  const canvas = $('outpaint-preview');
+  const inner = $('outpaint-preview-inner');
+  let top = 0, bottom = 0, left = 0, right = 0, outerW = 160, outerH = 90;
+  if (outpaintMode === 'margins') {
+    top = Math.max(0, parseInt($('outpaint-top').value || '0', 10) || 0);
+    bottom = Math.max(0, parseInt($('outpaint-bottom').value || '0', 10) || 0);
+    left = Math.max(0, parseInt($('outpaint-left').value || '0', 10) || 0);
+    right = Math.max(0, parseInt($('outpaint-right').value || '0', 10) || 0);
+    outerW = 100 + left + right;
+    outerH = 100 + top + bottom;
+    const scale = Math.min(82 / Math.max(1, outerW), 72 / Math.max(1, outerH));
+    canvas.style.width = Math.round(outerW * scale) + 'px';
+    canvas.style.height = Math.round(outerH * scale) + 'px';
+    inner.style.left = (100 * left / outerW).toFixed(1) + '%';
+    inner.style.top = (100 * top / outerH).toFixed(1) + '%';
+    inner.style.width = (100 * 100 / outerW).toFixed(1) + '%';
+    inner.style.height = (100 * 100 / outerH).toFixed(1) + '%';
+    return;
+  }
+  const [rw, rh] = ($('outpaint-ratio').value || '16:9').split(':').map(Number);
+  const ratio = (rw > 0 && rh > 0) ? rw / rh : 16 / 9;
+  const scale = Math.min(82 / ratio, 72);
+  canvas.style.width = Math.round(ratio * scale) + 'px';
+  canvas.style.height = Math.round(scale) + 'px';
+  const anchor = $('outpaint-anchor').value;
+  inner.style.width = '54%';
+  inner.style.height = '54%';
+  inner.style.left = anchor === '0 0 0 100' ? '4%' : anchor === '0 0 100 0' ? '42%' : '23%';
+  inner.style.top = anchor === '0 100 0 0' ? '4%' : anchor === '100 0 0 0' ? '42%' : '23%';
+}
+
+function setupTaskControls() {
+  $('video-edit-mode').addEventListener('change', () => {
+    delete $('video-edit-mode').dataset.pending;
+    saveDraft();
+  });
+  $('video-edit-strength').addEventListener('input', () => {
+    $('video-edit-strength-val').textContent = Number($('video-edit-strength').value || 0.75).toFixed(2);
+    saveDraft();
+  });
+  for (const [id, mode] of [['outpaint-mode-ratio', 'ratio'], ['outpaint-mode-margins', 'margins']]) {
+    $(id).addEventListener('click', () => {
+      outpaintMode = mode;
+      renderTaskControls();
+      saveDraft();
+    });
+  }
+  for (const id of ['outpaint-ratio', 'outpaint-anchor', 'outpaint-top', 'outpaint-bottom', 'outpaint-left', 'outpaint-right']) {
+    $(id).addEventListener('input', () => { renderOutpaintPreview(); saveDraft(); });
+  }
+  for (const btn of document.querySelectorAll('[data-outpaint-preset]')) {
+    btn.addEventListener('click', () => {
+      const parts = btn.dataset.outpaintPreset.split(' ');
+      ['outpaint-top', 'outpaint-bottom', 'outpaint-left', 'outpaint-right'].forEach((id, i) => {
+        $(id).value = parts[i];
+      });
+      renderOutpaintPreview();
+      saveDraft();
+    });
+  }
+}
+
+async function sendImageToTask(item, mode, taskName, slot, openMask = false) {
+  if (!item || !task) return;
+  const capKey = slotCapKey(slot, [taskName]);
+  if (!modelsForMode(mode).some(m => m.capabilities[capKey])) {
+    return toast(`No ${mode} model supports "${taskName}".`, 'error');
+  }
+  setFocus(false);
+  showComposer(true);
+  await setMode(mode, taskName);
+  const file = { path: item.path, name: item.name };
+  if (slot === 'image_refs') state.attachments.image_refs = [file];
+  else setAttachment(state.attachments, slot, file);
+  inputsChanged();
+  if ($('lightbox').open) $('lightbox').close();
+  if (openMask) openMaskPainter();
+  else $('prompt-input').focus();
+}
+
+const cropState = { item: null, img: null, natW: 0, natH: 0, aspect: null, rect: { x: 0, y: 0, w: 0, h: 0 }, drag: null };
+
+function parseCropAspect(text) {
+  if (!text) return null;
+  const [a, b] = text.split(':').map(Number);
+  return a > 0 && b > 0 ? a / b : null;
+}
+
+function fitCropAspectRect(aspect) {
+  const { natW, natH } = cropState;
+  if (!natW || !natH) return;
+  if (!aspect) {
+    cropState.rect = { x: 0, y: 0, w: natW, h: natH };
+    return;
+  }
+  let w = natW, h = Math.round(natW / aspect);
+  if (h > natH) {
+    h = natH;
+    w = Math.round(natH * aspect);
+  }
+  w = Math.max(16, Math.min(natW, w));
+  h = Math.max(16, Math.min(natH, h));
+  cropState.rect = { x: Math.round((natW - w) / 2), y: Math.round((natH - h) / 2), w, h };
+}
+
+function drawCropCanvas() {
+  const canvas = $('crop-canvas');
+  const ctx = canvas.getContext('2d');
+  const { img, natW, natH, rect } = cropState;
+  if (!img || !natW || !natH) return;
+  const cw = canvas.width, ch = canvas.height;
+  const sx = cw / natW, sy = ch / natH;
+  ctx.clearRect(0, 0, cw, ch);
+  ctx.drawImage(img, 0, 0, cw, ch);
+  const dx = rect.x * sx, dy = rect.y * sy, dw = rect.w * sx, dh = rect.h * sy;
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.56)';
+  ctx.fillRect(0, 0, cw, dy);
+  ctx.fillRect(0, dy + dh, cw, ch - (dy + dh));
+  ctx.fillRect(0, dy, dx, dh);
+  ctx.fillRect(dx + dw, dy, cw - (dx + dw), dh);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+  ctx.lineWidth = 1;
+  for (const t of [1 / 3, 2 / 3]) {
+    ctx.beginPath();
+    ctx.moveTo(dx + dw * t, dy);
+    ctx.lineTo(dx + dw * t, dy + dh);
+    ctx.moveTo(dx, dy + dh * t);
+    ctx.lineTo(dx + dw, dy + dh * t);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = '#60a5fa';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(dx, dy, dw, dh);
+  ctx.fillStyle = '#ffffff';
+  for (const [hx, hy] of [[dx, dy], [dx + dw, dy], [dx, dy + dh], [dx + dw, dy + dh]]) {
+    ctx.fillRect(hx - 4, hy - 4, 8, 8);
+    ctx.strokeRect(hx - 4, hy - 4, 8, 8);
+  }
+  $('crop-size-readout').textContent = `${Math.round(rect.w)} × ${Math.round(rect.h)} px`;
+}
+
+function openCropDialog(item) {
+  if (!item || item.kind !== 'image') return;
+  cropState.item = item;
+  cropState.aspect = null;
+  for (const btn of document.querySelectorAll('#crop-aspect-btns button')) {
+    const active = btn.dataset.cropAspect === '';
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+  $('crop-target-name').textContent = item.name;
+  const img = new Image();
+  img.onload = () => {
+    if (cropState.item !== item) return;
+    cropState.img = img;
+    cropState.natW = img.naturalWidth;
+    cropState.natH = img.naturalHeight;
+    const canvas = $('crop-canvas');
+    const scale = Math.min(1, 780 / img.naturalWidth, 460 / img.naturalHeight);
+    canvas.width = Math.max(16, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(16, Math.round(img.naturalHeight * scale));
+    fitCropAspectRect(null);
+    drawCropCanvas();
+    $('crop-dialog').showModal();
+  };
+  img.onerror = () => toast('Could not load image for cropping.', 'error');
+  img.src = `api/file?path=${encodeURIComponent(item.path)}`;
+}
+
+function setupCropDialog() {
+  const canvas = $('crop-canvas');
+  const toNat = (e) => {
+    const box = canvas.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(cropState.natW, (e.clientX - box.left) * (cropState.natW / box.width))),
+      y: Math.max(0, Math.min(cropState.natH, (e.clientY - box.top) * (cropState.natH / box.height))),
+    };
+  };
+  for (const btn of document.querySelectorAll('#crop-aspect-btns button')) {
+    btn.addEventListener('click', () => {
+      for (const b of document.querySelectorAll('#crop-aspect-btns button')) {
+        b.classList.toggle('active', b === btn);
+        b.setAttribute('aria-pressed', String(b === btn));
+      }
+      cropState.aspect = parseCropAspect(btn.dataset.cropAspect);
+      fitCropAspectRect(cropState.aspect);
+      drawCropCanvas();
+    });
+  }
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !cropState.natW) return;
+    canvas.setPointerCapture(e.pointerId);
+    const pt = toNat(e);
+    const { x, y, w, h } = cropState.rect;
+    const hit = 18 * (cropState.natW / Math.max(1, canvas.getBoundingClientRect().width));
+    const corners = [
+      ['nw', x, y],
+      ['ne', x + w, y],
+      ['sw', x, y + h],
+      ['se', x + w, y + h],
+    ];
+    const corner = corners.find(([, cx, cy]) => Math.hypot(pt.x - cx, pt.y - cy) <= hit);
+    if (corner) {
+      cropState.drag = { mode: corner[0], start: pt, orig: { ...cropState.rect } };
+    } else if (pt.x >= x && pt.x <= x + w && pt.y >= y && pt.y <= y + h) {
+      cropState.drag = { mode: 'move', start: pt, orig: { ...cropState.rect } };
+    } else {
+      cropState.drag = { mode: 'draw', start: pt, orig: { ...cropState.rect } };
+    }
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!cropState.drag || !canvas.hasPointerCapture(e.pointerId)) return;
+    const pt = toNat(e);
+    const { mode, start, orig } = cropState.drag;
+    const { natW, natH, aspect } = cropState;
+    if (mode === 'move') {
+      const nx = Math.max(0, Math.min(natW - orig.w, orig.x + (pt.x - start.x)));
+      const ny = Math.max(0, Math.min(natH - orig.h, orig.y + (pt.y - start.y)));
+      cropState.rect = { x: nx, y: ny, w: orig.w, h: orig.h };
+      drawCropCanvas();
+      return;
+    }
+    const anchorX = mode === 'draw' ? start.x : (mode.includes('w') ? orig.x + orig.w : orig.x);
+    const anchorY = mode === 'draw' ? start.y : (mode.includes('n') ? orig.y + orig.h : orig.y);
+    const dirX = mode === 'draw' ? (pt.x >= anchorX ? 1 : -1) : (mode.includes('w') ? -1 : 1);
+    const dirY = mode === 'draw' ? (pt.y >= anchorY ? 1 : -1) : (mode.includes('n') ? -1 : 1);
+    const maxW = dirX > 0 ? natW - anchorX : anchorX;
+    const maxH = dirY > 0 ? natH - anchorY : anchorY;
+    let w = Math.max(16, Math.min(maxW, Math.abs(pt.x - anchorX)));
+    let h = Math.max(16, Math.min(maxH, Math.abs(pt.y - anchorY)));
+    if (aspect) {
+      if (w / h > aspect) h = w / aspect;
+      else w = h * aspect;
+      if (w > maxW) { w = maxW; h = w / aspect; }
+      if (h > maxH) { h = maxH; w = h * aspect; }
+      if (w < 16) { w = 16; h = w / aspect; }
+      if (h < 16) { h = 16; w = h * aspect; }
+    }
+    const x = dirX > 0 ? anchorX : anchorX - w;
+    const y = dirY > 0 ? anchorY : anchorY - h;
+    cropState.rect = {
+      x: Math.max(0, Math.min(natW - 16, x)),
+      y: Math.max(0, Math.min(natH - 16, y)),
+      w: Math.max(16, Math.min(natW, w)),
+      h: Math.max(16, Math.min(natH, h)),
+    };
+    drawCropCanvas();
+  });
+  const endDrag = () => { cropState.drag = null; };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+
+  async function runCrop(animateAfter) {
+    const item = cropState.item;
+    if (!item) return;
+    const saveBtn = $('crop-save-btn'), animBtn = $('crop-animate-btn');
+    saveBtn.disabled = animBtn.disabled = true;
+    try {
+      const { x, y, w, h } = cropState.rect;
+      const cropped = await api('api/gallery/crop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          path: item.path,
+          revision: item.revision,
+          x: Math.round(x),
+          y: Math.round(y),
+          width: Math.round(w),
+          height: Math.round(h),
+        }),
+      });
+      $('crop-dialog').close();
+      if ($('lightbox').open) $('lightbox').close();
+      await refreshGallery(cropped.name);
+      if (animateAfter) {
+        await sendImageToTask(cropped, 'video', 'Animate an image', 'image_start');
+        toast('Cropped image set as Start Frame.');
+      } else {
+        toast('Saved cropped image.');
+      }
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      saveBtn.disabled = animBtn.disabled = false;
+    }
+  }
+  $('crop-save-btn').onclick = () => runCrop(false);
+  $('crop-animate-btn').onclick = () => runCrop(true);
+}
+
+async function sendVideoToTask(item, taskName, slot) {
+  if (!item || item.kind !== 'video') return;
+  const capKey = slotCapKey(slot, [taskName]);
+  if (!modelsForMode('video').some(m => m.capabilities[capKey])) {
+    return toast(`No video model supports "${taskName}".`, 'error');
+  }
+  setFocus(false);
+  showComposer(true);
+  await setMode('video', taskName);
+  state.attachments[slot] = { path: item.path, name: item.name };
+  inputsChanged();
+  if ($('lightbox').open) $('lightbox').close();
+  $('prompt-input').focus();
+}
+
+async function grabVideoFrame(item, fromLightbox) {
+  if (!item || item.kind !== 'video') return;
+  try {
+    if (!modelsForMode('video').some(m => m.capabilities.start_frame)) {
+      throw Error('No video model accepts a start frame.');
+    }
+    const videoEl = fromLightbox
+      ? $('lightbox-media').querySelector('video')
+      : [...$('preview').querySelectorAll('video')].at(-1);
+    const timestamp = videoEl && Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : 0;
+    const frame = await api('api/gallery/frame', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: item.path, revision: item.revision, timestamp }),
+    });
+    setFocus(false);
+    showComposer(true);
+    await setMode('video', 'Animate an image');
+    state.attachments.image_start = { path: frame.path, name: frame.name };
+    inputsChanged();
+    if ($('lightbox').open) $('lightbox').close();
+    $('prompt-input').focus();
+    toast(`Grabbed frame (${timestamp.toFixed(1)}s) as Start Frame.`);
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
 async function useLastFrame(item) {
   if (!item || item.kind !== 'video') return;
   try {

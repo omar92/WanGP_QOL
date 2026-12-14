@@ -145,6 +145,77 @@
           </label>
           <span class="readout muted" id="computed-readout"></span>
         </div>
+
+        <div id="extend-controls" class="task-subpanel hidden">
+          <label class="chip-control">
+            <span>Overlap frames</span>
+            <input type="number" id="extend-keep-frames" min="1" max="2000" step="1" placeholder="Auto" title="Number of source video frames to condition on (blank = auto)">
+          </label>
+        </div>
+
+        <div id="video-edit-controls" class="task-subpanel hidden">
+          <label class="chip-control">
+            <span>Edit mode</span>
+            <select id="video-edit-mode" aria-label="Video edit mode"></select>
+          </label>
+          <label class="chip-control range-chip">
+            <span>Strength <strong id="video-edit-strength-val">0.75</strong></span>
+            <input type="range" id="video-edit-strength" min="0.1" max="1" step="0.05" value="0.75">
+          </label>
+        </div>
+
+        <div id="video-outpaint-controls" class="task-subpanel outpaint-panel hidden">
+          <div class="outpaint-head">
+            <span class="field-label">Outpaint framing</span>
+            <div class="segmented" role="group" aria-label="Outpaint mode">
+              <button type="button" id="outpaint-mode-ratio" class="small-btn active" aria-pressed="true">Target aspect</button>
+              <button type="button" id="outpaint-mode-margins" class="small-btn" aria-pressed="false">Custom margins</button>
+            </div>
+          </div>
+          <div class="outpaint-body">
+            <div class="outpaint-inputs">
+              <div id="outpaint-ratio-fields" class="outpaint-grid">
+                <label class="chip-control">
+                  <span>Target ratio</span>
+                  <select id="outpaint-ratio" aria-label="Outpaint target aspect ratio">
+                    <option value="16:9">16:9</option>
+                    <option value="9:16">9:16</option>
+                    <option value="1:1">1:1</option>
+                    <option value="4:3">4:3</option>
+                    <option value="2.39:1">2.39:1</option>
+                  </select>
+                </label>
+                <label class="chip-control">
+                  <span>Placement</span>
+                  <select id="outpaint-anchor" aria-label="Original video placement">
+                    <option value="0 0 50 50">Center</option>
+                    <option value="0 0 0 100">Left</option>
+                    <option value="0 0 100 0">Right</option>
+                    <option value="0 100 0 0">Top</option>
+                    <option value="100 0 0 0">Bottom</option>
+                  </select>
+                </label>
+              </div>
+              <div id="outpaint-margin-fields" class="hidden">
+                <div class="outpaint-grid">
+                  <label class="chip-control"><span>Top %</span><input type="number" id="outpaint-top" min="0" max="200" step="5" value="25"></label>
+                  <label class="chip-control"><span>Bottom %</span><input type="number" id="outpaint-bottom" min="0" max="200" step="5" value="25"></label>
+                  <label class="chip-control"><span>Left %</span><input type="number" id="outpaint-left" min="0" max="200" step="5" value="25"></label>
+                  <label class="chip-control"><span>Right %</span><input type="number" id="outpaint-right" min="0" max="200" step="5" value="25"></label>
+                </div>
+                <div class="outpaint-presets">
+                  <button type="button" class="small-btn" data-outpaint-preset="25 25 25 25">+25% all</button>
+                  <button type="button" class="small-btn" data-outpaint-preset="50 50 50 50">+50% all</button>
+                </div>
+              </div>
+            </div>
+            <div class="outpaint-preview-wrap" title="Expanded canvas framing preview">
+              <div class="outpaint-canvas" id="outpaint-preview">
+                <div class="outpaint-inner" id="outpaint-preview-inner">Video</div>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
       <div class="submit-area">
         <div id="attention" role="status"></div>
@@ -173,12 +244,41 @@
           <input id="divider" type="range" min="0" max="100" value="50" class="hidden" aria-label="Comparison divider">
         </div>
         <div class="image-actions">
-          <button type="button" id="variation" class="small-btn image-only hidden" title="Restore with a random seed for the next generation">Variations</button>
-          <button type="button" id="edit" class="small-btn image-only hidden">Edit</button>
           <button type="button" id="animate" class="small-btn image-only hidden">Animate</button>
-          <button type="button" id="paint" class="small-btn image-only hidden" title="Use as inpainting source and paint a mask">Inpaint</button>
-          <button type="button" id="last-frame-btn" class="small-btn video-only hidden" title="Extract last frame as Start Frame">Use last frame</button>
-          <button type="button" id="upscale-btn" class="small-btn media-pp-only hidden" title="Upscale or interpolate">Upscale</button>
+          <div class="action-menu image-only hidden" id="image-edit-menu">
+            <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Edit ▾</button>
+            <div class="menu-popover hidden" role="menu">
+              <button type="button" role="menuitem" data-image-action="edit-refs">Edit with references</button>
+              <button type="button" role="menuitem" data-image-action="inpaint">Inpaint (paint mask)</button>
+              <button type="button" role="menuitem" data-image-action="outpaint">Outpaint canvas</button>
+              <button type="button" role="menuitem" data-image-action="img2img">Image to image / Control</button>
+              <button type="button" role="menuitem" data-image-action="to-3d">Turn into 3D</button>
+            </div>
+          </div>
+          <div class="action-menu image-only hidden" id="image-tools-menu">
+            <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Tools ▾</button>
+            <div class="menu-popover hidden" role="menu">
+              <button type="button" role="menuitem" data-image-action="variation">Variations</button>
+              <button type="button" role="menuitem" data-image-action="upscale">Upscale / Face Refine</button>
+              <button type="button" role="menuitem" data-image-action="crop">Crop &amp; Resize</button>
+            </div>
+          </div>
+          <button type="button" id="extend-video-btn" class="small-btn video-only hidden" title="Continue this video">Extend</button>
+          <div class="action-menu video-only hidden" id="video-edit-menu">
+            <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Edit ▾</button>
+            <div class="menu-popover hidden" role="menu">
+              <button type="button" role="menuitem" data-video-action="edit">Edit / Restyle video</button>
+              <button type="button" role="menuitem" data-video-action="outpaint">Outpaint canvas</button>
+              <button type="button" role="menuitem" data-video-action="grab-frame">Grab current frame</button>
+              <button type="button" role="menuitem" data-video-action="last-frame">Use last frame</button>
+            </div>
+          </div>
+          <div class="action-menu video-only hidden" id="video-tools-menu">
+            <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Tools ▾</button>
+            <div class="menu-popover hidden" role="menu">
+              <button type="button" role="menuitem" data-video-action="upscale">Upscale / Interpolate</button>
+            </div>
+          </div>
           <button type="button" class="small-btn restore-image hidden">Restore settings</button>
           <button type="button" class="small-btn" id="compare">Compare</button>
           <button type="button" class="small-btn" id="inspect" disabled>Full size</button>
@@ -350,10 +450,41 @@
           <button type="button" id="lb-remix-btn" class="primary-btn">Reuse prompt and seed</button>
           <button type="button" class="small-btn restore-image">Restore settings</button>
           <button type="button" class="small-btn delete-image">Delete</button>
-          <button type="button" id="lb-last-frame-btn" class="small-btn video-only hidden">Use last frame</button>
-          <button type="button" id="lb-upscale-btn" class="small-btn media-pp-only hidden">Upscale</button>
-          <button type="button" id="lb-start-btn" class="small-btn">Use as Start Frame</button>
-          <button type="button" id="lb-ref-btn" class="small-btn">Use as Reference</button>
+          <button type="button" id="lb-animate-btn" class="small-btn image-only hidden">Animate</button>
+          <div class="action-menu image-only hidden" id="lb-image-edit-menu">
+            <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Edit ▾</button>
+            <div class="menu-popover hidden" role="menu">
+              <button type="button" role="menuitem" data-image-action="edit-refs">Edit with references</button>
+              <button type="button" role="menuitem" data-image-action="inpaint">Inpaint (paint mask)</button>
+              <button type="button" role="menuitem" data-image-action="outpaint">Outpaint canvas</button>
+              <button type="button" role="menuitem" data-image-action="img2img">Image to image / Control</button>
+              <button type="button" role="menuitem" data-image-action="to-3d">Turn into 3D</button>
+            </div>
+          </div>
+          <div class="action-menu image-only hidden" id="lb-image-tools-menu">
+            <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Tools ▾</button>
+            <div class="menu-popover hidden" role="menu">
+              <button type="button" role="menuitem" data-image-action="variation">Variations</button>
+              <button type="button" role="menuitem" data-image-action="upscale">Upscale / Face Refine</button>
+              <button type="button" role="menuitem" data-image-action="crop">Crop &amp; Resize</button>
+            </div>
+          </div>
+          <button type="button" id="lb-extend-video-btn" class="small-btn video-only hidden">Extend</button>
+          <div class="action-menu video-only hidden" id="lb-video-edit-menu">
+            <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Edit ▾</button>
+            <div class="menu-popover hidden" role="menu">
+              <button type="button" role="menuitem" data-video-action="edit">Edit / Restyle video</button>
+              <button type="button" role="menuitem" data-video-action="outpaint">Outpaint canvas</button>
+              <button type="button" role="menuitem" data-video-action="grab-frame">Grab current frame</button>
+              <button type="button" role="menuitem" data-video-action="last-frame">Use last frame</button>
+            </div>
+          </div>
+          <div class="action-menu video-only hidden" id="lb-video-tools-menu">
+            <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Tools ▾</button>
+            <div class="menu-popover hidden" role="menu">
+              <button type="button" role="menuitem" data-video-action="upscale">Upscale / Interpolate</button>
+            </div>
+          </div>
           <a id="lb-download-link" class="small-btn" download>Download</a>
         </div>
       </div>
@@ -417,6 +548,39 @@
         <button type="submit" id="upscale-run-btn" class="primary-btn">Run</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Quick Crop & Resize Dialog -->
+  <dialog id="crop-dialog" class="studio-dialog crop-dialog" aria-labelledby="crop-title">
+    <div class="dialog-head">
+      <div>
+        <h1 id="crop-title">Crop &amp; Resize</h1>
+        <p class="muted" id="crop-target-name"></p>
+      </div>
+      <button type="button" class="icon-btn" data-close-dialog="crop-dialog" aria-label="Close crop dialog">Close</button>
+    </div>
+    <div class="dialog-toolbar crop-toolbar">
+      <div class="segmented" id="crop-aspect-btns" role="group" aria-label="Crop aspect ratio">
+        <button type="button" class="small-btn active" data-crop-aspect="" aria-pressed="true">Free</button>
+        <button type="button" class="small-btn" data-crop-aspect="16:9" aria-pressed="false">16:9</button>
+        <button type="button" class="small-btn" data-crop-aspect="9:16" aria-pressed="false">9:16</button>
+        <button type="button" class="small-btn" data-crop-aspect="1:1" aria-pressed="false">1:1</button>
+        <button type="button" class="small-btn" data-crop-aspect="4:3" aria-pressed="false">4:3</button>
+        <button type="button" class="small-btn" data-crop-aspect="2.39:1" aria-pressed="false">2.39:1</button>
+      </div>
+      <span class="muted" id="crop-size-readout"></span>
+    </div>
+    <div class="mask-stage">
+      <canvas id="crop-canvas"></canvas>
+    </div>
+    <div class="dialog-head profile-footer">
+      <span class="muted">Drag to move or drag corners to resize crop box.</span>
+      <div class="mask-tools-group">
+        <button type="button" class="small-btn" data-close-dialog="crop-dialog">Cancel</button>
+        <button type="button" id="crop-save-btn" class="small-btn">Save copy</button>
+        <button type="button" id="crop-animate-btn" class="primary-btn">Crop &amp; Animate</button>
+      </div>
+    </div>
   </dialog>
 
   <script type="module" src="assets/js/app.js"></script>

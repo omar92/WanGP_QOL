@@ -59,6 +59,27 @@ STANDARD_RESOLUTIONS = {
     "2.39:1": {"480p": "1152x480", "720p": "1280x544", "1080p": "1920x832"},
 }
 
+VIDEO_GUIDE_PREPROCESS_LABELS = {
+    "UV": "Keep Control Video Unchanged",
+    "PV": "Transfer Human Motion",
+    "OV": "Transfer Aligned Human Motion",
+    "DV": "Transfer Depth",
+    "EV": "Transfer Canny Edges",
+    "SV": "Transfer Shapes",
+    "LV": "Transfer Flow",
+    "CV": "Recolorize",
+    "MV": "Perform Inpainting",
+    "V": "Use Control Video as is",
+    "PDV": "Transfer Human Motion & Depth",
+    "PSV": "Transfer Human Motion & Shapes",
+    "PLV": "Transfer Human Motion & Flow",
+    "DSV": "Transfer Depth & Shapes",
+    "DLV": "Transfer Depth & Flow",
+    "SLV": "Transfer Shapes & Flow",
+}
+
+OUTPAINT_ASPECT_RATIOS = {"16:9", "9:16", "1:1", "4:3", "2.39:1"}
+
 TIER_SHORT_SIDE = {"480p": 480, "720p": 720, "1080p": 1088}
 
 CURATED_FIELD_SPECS: tuple[dict[str, Any], ...] = (
@@ -117,6 +138,124 @@ def _classify_media_type(model_def: dict[str, Any], metadata: dict[str, Any]) ->
     return "video"
 
 
+def _video_edit_choices(model_def: dict[str, Any]) -> list[dict[str, str]]:
+    if model_def.get("image_outputs") or str(model_def.get("model_type", "")).startswith("viggle_remake"):
+        return []
+    choices: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def add(label: Any, value: Any) -> None:
+        val = str(value or "").strip()
+        if not val or val in ("I", "KFI") or val in seen:
+            return
+        seen.add(val)
+        choices.append({"label": str(label or val).strip(), "value": val})
+
+    custom = model_def.get("guide_custom_choices")
+    if isinstance(custom, dict):
+        for entry in custom.get("choices") or ():
+            if isinstance(entry, (list, tuple)) and len(entry) >= 2:
+                add(entry[0], entry[1])
+    prep = model_def.get("guide_preprocessing")
+    if isinstance(prep, dict):
+        labels = prep.get("labels") or {}
+        for code in prep.get("selection") or ():
+            val = str(code or "").strip()
+            if val:
+                add(labels.get(val) or VIDEO_GUIDE_PREPROCESS_LABELS.get(val, val), val)
+    return choices
+
+
+def _image_edit_choices(model_def: dict[str, Any]) -> list[dict[str, str]]:
+    meta = model_def.get("metadata") or {}
+    if _classify_media_type(model_def, meta) != "image" and not model_def.get("image_outputs"):
+        return []
+    choices: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def add(label: Any, value: Any) -> None:
+        val = str(value or "").strip()
+        if not val or val in ("I", "KFI") or val in seen:
+            return
+        seen.add(val)
+        choices.append({"label": str(label or val).strip(), "value": val})
+
+    custom = model_def.get("guide_custom_choices_image") or model_def.get("guide_custom_choices")
+    if isinstance(custom, dict):
+        for entry in custom.get("choices") or ():
+            if isinstance(entry, (list, tuple)) and len(entry) >= 2:
+                add(entry[0], entry[1])
+    prep = model_def.get("guide_preprocessing")
+    if isinstance(prep, dict):
+        labels = prep.get("labels") or {}
+        for code in prep.get("selection") or ():
+            val = str(code or "").strip()
+            if val:
+                lbl = labels.get(val) or VIDEO_GUIDE_PREPROCESS_LABELS.get(val, val)
+                add(str(lbl).replace("Motion", "Pose").replace("Video", "Image"), val)
+    return choices
+
+
+def _default_image_edit_mode(model_def: dict[str, Any]) -> str:
+    values = [item["value"] for item in _image_edit_choices(model_def)]
+    for preferred in ("V", "VG", "UV"):
+        if preferred in values:
+            return preferred
+    if values:
+        return values[0]
+    return ""
+
+
+def _default_outpaint_video_prompt_type(model_def: dict[str, Any]) -> str:
+    values = {item["value"] for item in _video_edit_choices(model_def)}
+    for candidate in ("VG", "VU", "V"):
+        if candidate in values:
+            return candidate
+    return ""
+
+
+def _default_edit_video_prompt_type(model_def: dict[str, Any]) -> str:
+    values = [item["value"] for item in _video_edit_choices(model_def)]
+    for preferred in ("GV", "VGI", "UVI", "VU", "VG", "V"):
+        if preferred in values:
+            return preferred
+    if values:
+        return values[0]
+    if ((model_def.get("metadata") or {}).get("media_inputs") or {}).get("video", {}).get("control"):
+        return "V"
+    return ""
+
+
+def _normalize_outpaint_margins(raw: Any) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    parts = text.split()
+    if len(parts) != 4:
+        raise ValueError("Outpaint margins must contain 4 integers (top bottom left right).")
+    nums: list[int] = []
+    for part in parts:
+        if not re.fullmatch(r"\d+", part):
+            raise ValueError("Outpaint margins must be non-negative integers.")
+        val = int(part)
+        if val < 0 or val > 200:
+            raise ValueError("Outpaint margins must be between 0 and 200.")
+        nums.append(val)
+    return " ".join(str(v) for v in nums)
+
+
+def _normalize_outpaint_ratio(raw: Any) -> str:
+    ratio = str(raw or "").strip()
+    if not ratio:
+        return ""
+    if ratio in OUTPAINT_ASPECT_RATIOS:
+        return ratio
+    match = re.fullmatch(r"(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)", ratio)
+    if not match or float(match.group(1)) <= 0 or float(match.group(2)) <= 0:
+        raise ValueError("Invalid outpaint aspect ratio.")
+    return ratio
+
+
 def _capabilities_for(model_def: dict[str, Any], metadata: dict[str, Any]) -> dict[str, bool]:
     inputs = metadata.get("media_inputs") or {}
     image = inputs.get("image", {})
@@ -125,12 +264,21 @@ def _capabilities_for(model_def: dict[str, Any], metadata: dict[str, Any]) -> di
     flags = str(model_def.get("image_prompt_types_allowed") or "")
     audio = _declared_choice_values(model_def.get("audio_prompt_type_sources"))
     remake = str(model_def.get("model_type", "")).startswith("viggle_remake")
-    text_key = f"text_to_{_classify_media_type(model_def, metadata)}"
+    media_type = _classify_media_type(model_def, metadata)
+    text_key = f"text_to_{media_type}"
+    vgo = model_def.get("video_guide_outpainting") or ()
     return {
         "required_file": bool((inputs.get("custom_file") or {}).get("required")),
         "fixed_steps": bool(model_def.get("lock_inference_steps")),
         "inpaint": bool(model_def.get("inpaint_support")),
+        "image_edit": bool(media_type == "image" and bool(_image_edit_choices(model_def))),
+        "image_outpaint_native": bool(media_type == "image" and any(m in vgo for m in (1, 2))),
+        "image_outpaint": bool(media_type == "image" and (bool(model_def.get("inpaint_support")) or any(m in vgo for m in (1, 2)))),
         "remake": remake,
+        "video_edit": bool(not remake and media_type == "video" and (video.get("control") or bool(_video_edit_choices(model_def)))),
+        "video_outpaint": bool(media_type == "video" and 0 in vgo
+                               and not model_def.get("fasth3") and bool(_default_outpaint_video_prompt_type(model_def))),
+        "video_mask": bool(media_type == "video" and (video.get("mask") or model_def.get("mask_preprocessing") or model_def.get("video_mask_label"))),
         "negative": not model_def.get("no_negative_prompt", False),
         "text": bool(not remake and caps.get(text_key, True) and not model_def.get("one_image_ref_needed")
                      and not model_def.get("at_least_one_image_ref_needed")
@@ -333,6 +481,8 @@ class StudioService:
                     "specialities": meta.get("specialities") or [],
                     "availability": meta.get("availability") or {},
                     "capabilities": _capabilities_for(model_def, meta),
+                    "video_edit_modes": _video_edit_choices(model_def),
+                    "image_edit_modes": _image_edit_choices(model_def),
                     "fps": model_def.get("fps", 16),
                     "frames_minimum": model_def.get("frames_minimum", 17),
                     "frames_steps": model_def.get("frames_steps", 4),
@@ -360,6 +510,8 @@ class StudioService:
             "frames_minimum": model_def.get("frames_minimum", 17),
             "frames_steps": model_def.get("frames_steps", 4),
             "capabilities": _capabilities_for(model_def, model_def.get("metadata") or {}),
+            "video_edit_modes": _video_edit_choices(model_def),
+            "image_edit_modes": _image_edit_choices(model_def),
         }
 
     @staticmethod
@@ -571,19 +723,148 @@ class StudioService:
             return str(path)
 
         unsupported_attachments: list[str] = []
-        if attachments.get("image_guide") or attachments.get("image_mask"):
+        task_name = str(payload.get("task_name") or "").strip()
+        outpaint_mode = str(payload.get("video_outpaint_mode") or "").strip()
+        outpaint_ratio_raw = str(payload.get("video_outpaint_ratio") or "").strip()
+        outpaint_margins_raw = str(payload.get("video_outpaint_margins") or "").strip()
+        outpaint_requested = (
+            task_name in ("Outpaint a video", "Outpaint image")
+            or outpaint_mode in ("ratio", "margins")
+            or bool(outpaint_ratio_raw)
+            or bool(outpaint_margins_raw)
+        )
+        is_image_outpaint = media_type == "image" and outpaint_requested
+        is_video_outpaint = media_type != "image" and (task_name == "Outpaint a video" or outpaint_requested)
+        custom_defaults = defaults.get("custom_settings") if isinstance(defaults.get("custom_settings"), dict) else {}
+
+        if attachments.get("image_mask") or task_name == "Inpaint":
             if not caps["inpaint"] or not all(attachments.get(k) for k in ("image_guide", "image_mask")):
                 raise ValueError("Inpainting requires a supported model, source image and mask.")
             settings["image_mode"] = 2
             settings["video_prompt_type"] = model_def.get("inpaint_video_prompt_type", "VAG")
-            for key in ("image_guide", "image_mask"):
-                settings[key] = attachment_path(key, attachments[key])
-        if caps["remake"] or attachments.get("video_guide"):
-            if not caps["remake"] or not attachments.get("video_guide") or not attachments.get("image_refs"):
+            settings["image_guide"] = attachment_path("image_guide", attachments["image_guide"])
+            settings["image_mask"] = self._normalize_mask_image(attachment_path("image_mask", attachments["image_mask"]))
+        elif is_image_outpaint:
+            if not caps["image_outpaint"] or not attachments.get("image_guide"):
+                raise ValueError("Image outpainting requires a supported model and a source image.")
+            src_path = attachment_path("image_guide", attachments["image_guide"])
+            mode = outpaint_mode or ("margins" if outpaint_margins_raw and not outpaint_ratio_raw else "ratio")
+            if mode not in ("ratio", "margins"):
+                raise ValueError("Unsupported image outpainting mode.")
+            if mode == "ratio":
+                ratio = _normalize_outpaint_ratio(outpaint_ratio_raw)
+                if not ratio:
+                    raise ValueError("Choose a target aspect ratio for image outpainting.")
+                margins = _normalize_outpaint_margins(outpaint_margins_raw) if outpaint_margins_raw else "0 0 50 50"
+            else:
+                ratio = ""
+                margins = _normalize_outpaint_margins(outpaint_margins_raw)
+                if not margins or margins == "0 0 0 0":
+                    raise ValueError("Set at least one non-zero outpaint margin.")
+            if caps["image_outpaint_native"]:
+                vgo = model_def.get("video_guide_outpainting") or ()
+                settings["image_mode"] = 1 if 1 in vgo else 2
+                settings["image_guide"] = src_path
+                settings["video_prompt_type"] = _default_image_edit_mode(model_def) or "V"
+                settings["video_guide_outpainting"] = margins
+                settings["video_guide_outpainting_ratio"] = ratio
+            else:
+                padded_path, mask_path, padded_res = self._build_padded_outpaint_inputs(Path(src_path), mode, ratio, margins)
+                settings["image_mode"] = 2
+                settings["video_prompt_type"] = model_def.get("inpaint_video_prompt_type", "VAG")
+                settings["image_guide"] = padded_path
+                settings["image_mask"] = mask_path
+                settings["resolution"] = padded_res
+        elif attachments.get("image_guide"):
+            if media_type != "image":
+                if not caps["inpaint"]:
+                    raise ValueError("Inpainting requires a supported model, source image and mask.")
+                raise ValueError("Inpainting requires a supported model, source image and mask.")
+            if not caps["image_edit"]:
+                raise ValueError("This model does not support image-to-image control.")
+            settings["image_mode"] = 1
+            settings["image_guide"] = attachment_path("image_guide", attachments["image_guide"])
+            choices = _image_edit_choices(model_def)
+            allowed_modes = {item["value"] for item in choices}
+            edit_mode = str(payload.get("image_edit_mode") or "").strip()
+            if edit_mode:
+                if allowed_modes and edit_mode not in allowed_modes:
+                    raise ValueError(f"Unsupported image edit mode: {edit_mode}")
+                chosen_mode = edit_mode
+            else:
+                chosen_mode = _default_image_edit_mode(model_def)
+                if not chosen_mode:
+                    raise ValueError("This model does not expose an image edit mode.")
+            settings["video_prompt_type"] = chosen_mode
+            if payload.get("denoising_strength") is not None and "denoising_strength" in defaults:
+                strength = float(payload["denoising_strength"])
+                if not 0.05 <= strength <= 1.0:
+                    raise ValueError("denoising_strength must be between 0.05 and 1.0.")
+                settings["denoising_strength"] = strength
+        if caps["remake"]:
+            if not attachments.get("video_guide") or not attachments.get("image_refs"):
                 raise ValueError("Video remake requires a source video and a painted reference frame.")
             settings["video_guide"] = attachment_path("video_guide", attachments["video_guide"])
             settings["video_prompt_type"] = "IVU"
             settings["audio_prompt_type"] = "A" if attachments.get("audio_guide") else "K"
+        elif task_name == "Remake a video":
+            raise ValueError("Video remake requires a Viggle Remake model.")
+        elif is_video_outpaint:
+            if not caps["video_outpaint"] or not attachments.get("video_guide"):
+                raise ValueError("Video outpainting requires a supported model and a source video.")
+            settings["video_guide"] = attachment_path("video_guide", attachments["video_guide"])
+            settings["video_prompt_type"] = _default_outpaint_video_prompt_type(model_def)
+            if "h3_mask_mode" in custom_defaults:
+                settings.setdefault("custom_settings", {})["h3_mask_mode"] = "grouped_rows"
+            mode = outpaint_mode or ("margins" if outpaint_margins_raw and not outpaint_ratio_raw else "ratio")
+            if mode not in ("ratio", "margins"):
+                raise ValueError("Unsupported video outpainting mode.")
+            if mode == "ratio":
+                ratio = _normalize_outpaint_ratio(outpaint_ratio_raw)
+                if not ratio:
+                    raise ValueError("Choose a target aspect ratio for video outpainting.")
+                margins = _normalize_outpaint_margins(outpaint_margins_raw) if outpaint_margins_raw else "0 0 50 50"
+                settings["video_guide_outpainting_ratio"] = ratio
+                settings["video_guide_outpainting"] = margins
+            else:
+                margins = _normalize_outpaint_margins(outpaint_margins_raw)
+                if not margins or margins == "0 0 0 0":
+                    raise ValueError("Set at least one non-zero outpaint margin.")
+                settings["video_guide_outpainting"] = margins
+                settings["video_guide_outpainting_ratio"] = ""
+        elif attachments.get("video_guide"):
+            if not caps["video_edit"]:
+                raise ValueError("This model does not support video editing.")
+            settings["video_guide"] = attachment_path("video_guide", attachments["video_guide"])
+            choices = _video_edit_choices(model_def)
+            allowed_modes = {item["value"] for item in choices}
+            edit_mode = str(payload.get("video_edit_mode") or "").strip()
+            if edit_mode:
+                if allowed_modes and edit_mode not in allowed_modes:
+                    raise ValueError(f"Unsupported video edit mode: {edit_mode}")
+                chosen_mode = edit_mode
+            else:
+                chosen_mode = _default_edit_video_prompt_type(model_def)
+                if not chosen_mode:
+                    raise ValueError("This model does not expose a video edit mode.")
+            settings["video_prompt_type"] = chosen_mode
+            if payload.get("denoising_strength") is not None and "denoising_strength" in defaults:
+                strength = float(payload["denoising_strength"])
+                if not 0.05 <= strength <= 1.0:
+                    raise ValueError("denoising_strength must be between 0.05 and 1.0.")
+                settings["denoising_strength"] = strength
+        if attachments.get("video_mask"):
+            if not caps["video_mask"]:
+                unsupported_attachments.append("video_mask")
+            else:
+                mask_path = self.resolve_safe_file(attachments["video_mask"])
+                mask_kind = _kind_from_suffix(mask_path)
+                if mask_kind not in ("image", "video"):
+                    raise ValueError("Wrong file type for video_mask.")
+                settings["video_mask"] = self._normalize_mask_image(str(mask_path)) if mask_kind == "image" else str(mask_path)
+                vpt = str(settings.get("video_prompt_type") or "")
+                if "A" not in vpt:
+                    settings["video_prompt_type"] = vpt + "A"
         if attachments.get("image_start"):
             if caps["start_frame"]:
                 settings["image_start"] = attachment_path("image_start", attachments["image_start"])
@@ -597,6 +878,12 @@ class StudioService:
         if attachments.get("video_source"):
             if caps["source_video"]:
                 settings["video_source"] = attachment_path("video_source", attachments["video_source"])
+                keep_frames = payload.get("keep_frames_video_source")
+                if keep_frames is not None and str(keep_frames).strip() != "":
+                    keep_val = int(keep_frames)
+                    if keep_val < 1 or keep_val > 2000:
+                        raise ValueError("Overlap frames must be between 1 and 2000.")
+                    settings["keep_frames_video_source"] = str(keep_val)
             else:
                 unsupported_attachments.append("video_source")
         if attachments.get("image_refs"):
@@ -643,7 +930,6 @@ class StudioService:
                 settings["loras_multipliers"] = " ".join(weight for _, weight in combined)
 
         # Tier 3 overrides (split custom_settings keys vs top-level scalar keys)
-        custom_defaults = defaults.get("custom_settings") if isinstance(defaults.get("custom_settings"), dict) else {}
         fields = {field["key"]: field for field in self._model_fields(model_def, defaults)}
         custom_overrides = dict(settings.get("custom_settings") or {})
         for key, value in advanced.items():
@@ -654,6 +940,8 @@ class StudioService:
                 custom_overrides[key] = value
             else:
                 settings[key] = value
+        if is_video_outpaint and "h3_mask_mode" in custom_defaults:
+            custom_overrides["h3_mask_mode"] = "grouped_rows"
         if custom_overrides:
             settings["custom_settings"] = {**custom_defaults, **custom_overrides}
 
@@ -766,7 +1054,14 @@ class StudioService:
             self.publish({"type": "job", "job": copy.deepcopy(record)})
 
             sources = {key: value for key, value in payload.get("attachments", {}).items()
-                       if key in ("image_refs", "image_guide", "image_mask", "image_start", "image_end", "video_source", "video_guide", "audio_guide") and value}
+                       if key in ("image_refs", "image_guide", "image_mask", "image_start", "image_end",
+                                  "video_source", "video_guide", "video_mask", "audio_guide") and value}
+            if payload.get("task_name") in ("Outpaint image", "Outpaint a video"):
+                sources["outpaint"] = {
+                    "mode": str(payload.get("video_outpaint_mode") or "ratio"),
+                    "ratio": str(payload.get("video_outpaint_ratio") or ""),
+                    "margins": str(payload.get("video_outpaint_margins") or ""),
+                }
             threading.Thread(target=self._watch_job, args=(job_id, handle, sources), name=f"StudioJob-{job_id}", daemon=True).start()
 
         return {"jobs": created_jobs}
@@ -950,11 +1245,12 @@ class StudioService:
         path, _ = self._gallery_media(name, revision, allowed_kinds=("image",))
         return path
 
-    def _restore_source(self, result: Path, source, expected_kind: str = "image") -> dict:
+    def _restore_source(self, result: Path, source, expected_kind: str | tuple[str, ...] = "image") -> dict:
         if isinstance(source, dict):
             source = source.get("path") or source.get("name")
         if not isinstance(source, str) or not source.strip():
             return {"missing": True, "name": ""}
+        expected_kinds = (expected_kind,) if isinstance(expected_kind, str) else tuple(expected_kind)
         original = Path(source.replace("\\", "/"))
         # Older records may include the old installation path or the outputs prefix.
         candidates = [original]
@@ -968,7 +1264,7 @@ class StudioService:
             except (OSError, ValueError):
                 continue
             relative = media.relative_to(result.parent)
-            if media != result and not relative.parts[0].startswith(".") and _kind_from_suffix(media) == expected_kind:
+            if media != result and not relative.parts[0].startswith(".") and _kind_from_suffix(media) in expected_kinds:
                 return {"path": relative.as_posix(), "name": media.name}
         return {"missing": True, "name": original.name}
 
@@ -1029,15 +1325,33 @@ class StudioService:
         def has_src(slot: str) -> bool:
             return bool(sources.get(slot) or raw.get(slot))
 
+        outpaint_meta = sources.get("outpaint") if isinstance(sources.get("outpaint"), dict) else {}
+        outpaint_margins_val = str(saved.get("video_guide_outpainting") or outpaint_meta.get("margins") or "").strip()
+        outpaint_ratio_val = str(saved.get("video_guide_outpainting_ratio") or outpaint_meta.get("ratio") or "").strip()
+        is_outpainting = bool(
+            outpaint_meta
+            or (outpaint_margins_val and not outpaint_margins_val.startswith("#") and outpaint_margins_val != "0 0 0 0")
+            or outpaint_ratio_val
+        )
+        caps = _capabilities_for(model_def, model_def.get("metadata") or {})
+
         if media_type == "image":
             task = "Text to image"
-            if saved.get("image_mode") == 2 or ("V" in flags and "A" in flags):
+            if (has_src("image_guide") or sources.get("image_guide")) and is_outpainting:
+                task = "Outpaint image"
+            elif has_src("image_mask") or saved.get("image_mode") == 2 or ("V" in flags and "A" in flags):
                 task = "Inpaint"
+            elif has_src("image_guide"):
+                task = "Image to image"
             elif "I" in flags or refs:
                 task = "Edit with references"
         elif media_type == "video":
-            if has_src("video_guide") or str(model).startswith("viggle_remake"):
+            if caps["remake"] or str(model).startswith("viggle_remake"):
                 task = "Remake a video"
+            elif has_src("video_guide") and is_outpainting:
+                task = "Outpaint a video"
+            elif has_src("video_guide"):
+                task = "Edit a video"
             elif has_src("video_source") or "V" in img_flags:
                 task = "Extend a video"
             elif (has_src("image_start") or "S" in img_flags) and (has_src("image_end") or "E" in img_flags):
@@ -1068,7 +1382,7 @@ class StudioService:
         if refs or task in ("Edit with references", "Reference to video", "Remake a video", "Image to 3D"):
             attachments["image_refs"] = [self._restore_source(path, ref, "image") for ref in (refs or [None])]
         for slot, expected in (("image_guide", "image"), ("image_mask", "image"), ("image_start", "image"), ("image_end", "image"),
-                               ("video_source", "video"), ("video_guide", "video"), ("audio_guide", "audio")):
+                               ("video_source", "video"), ("video_guide", "video"), ("video_mask", ("image", "video")), ("audio_guide", "audio")):
             if has_src(slot) or (task == "Inpaint" and slot in ("image_guide", "image_mask")):
                 attachments[slot] = self._restore_source(path, sources.get(slot) or raw.get(slot), expected)
         duration_s = None
@@ -1076,8 +1390,44 @@ class StudioService:
             fps = float(model_def.get("fps") or 16)
             values["video_length"] = int(saved["video_length"])
             duration_s = values["video_length"] / max(1.0, fps)
+        extra: dict[str, Any] = {}
+        if media_type == "image":
+            if task == "Image to image":
+                if flags:
+                    extra["image_edit_mode"] = flags
+                if saved.get("denoising_strength") is not None:
+                    extra["denoising_strength"] = float(saved["denoising_strength"])
+            elif task == "Outpaint image":
+                mode = str(outpaint_meta.get("mode") or ("ratio" if outpaint_ratio_val else "margins"))
+                extra["video_outpaint_mode"] = mode
+                if mode == "ratio":
+                    extra["video_outpaint_ratio"] = outpaint_ratio_val
+                    if outpaint_margins_val and not outpaint_margins_val.startswith("#"):
+                        extra["video_outpaint_margins"] = outpaint_margins_val
+                else:
+                    extra["video_outpaint_margins"] = outpaint_margins_val
+        elif media_type == "video":
+            if task == "Extend a video" and saved.get("keep_frames_video_source") not in (None, ""):
+                try:
+                    extra["keep_frames_video_source"] = int(saved["keep_frames_video_source"])
+                except (TypeError, ValueError):
+                    pass
+            elif task == "Edit a video":
+                if flags:
+                    extra["video_edit_mode"] = flags
+                if saved.get("denoising_strength") is not None:
+                    extra["denoising_strength"] = float(saved["denoising_strength"])
+            elif task == "Outpaint a video":
+                if outpaint_ratio_val:
+                    extra["video_outpaint_mode"] = "ratio"
+                    extra["video_outpaint_ratio"] = outpaint_ratio_val
+                    if outpaint_margins_val and not outpaint_margins_val.startswith("#"):
+                        extra["video_outpaint_margins"] = outpaint_margins_val
+                else:
+                    extra["video_outpaint_mode"] = "margins"
+                    extra["video_outpaint_margins"] = outpaint_margins_val
         return dict(values, model_type=model, media_type=media_type, duration_s=duration_s, task=task, fields=fields, loras=loras,
-                    controls=controls, attachments=attachments, reference_mode=flags)
+                    controls=controls, attachments=attachments, reference_mode=flags, **extra)
 
     media_settings = image_settings
 
@@ -1111,6 +1461,24 @@ class StudioService:
             raise ValueError("Could not decode the last frame of this video.")
         rel = out.relative_to(self.outputs_dir()).as_posix()
         return {"path": rel, "abs_path": str(out), "name": out.name, "kind": "image"}
+
+    def extract_frame(self, name: str, revision: str, timestamp: float | None = None) -> dict[str, Any]:
+        if timestamp is None:
+            return self.extract_last_frame(name, revision)
+        path, _ = self._gallery_media(name, revision, allowed_kinds=("video",))
+        ts = max(0.0, float(timestamp))
+        ffmpeg = self._ffmpeg_bin()
+        out = self.uploads_dir() / f"{uuid.uuid4().hex[:8]}-{path.stem}-frame.png"
+        result = subprocess.run(
+            [ffmpeg, "-nostdin", "-y", "-v", "error", "-ss", f"{ts:.3f}", "-i", str(path),
+             "-map", "0:V:0", "-an", "-frames:v", "1", str(out)],
+            capture_output=True,
+        )
+        if result.returncode == 0 and out.is_file() and out.stat().st_size:
+            rel = out.relative_to(self.outputs_dir()).as_posix()
+            return {"path": rel, "abs_path": str(out), "name": out.name, "kind": "image"}
+        out.unlink(missing_ok=True)
+        return self.extract_last_frame(name, revision)
 
     def list_postprocesses(self) -> dict[str, list[dict[str, Any]]]:
         try:
@@ -1246,3 +1614,82 @@ class StudioService:
                 }
             )
         return items
+
+    def _build_padded_outpaint_inputs(self, source_path: Path, mode: str, ratio: str, margins: str) -> tuple[str, str, str]:
+        from PIL import Image, ImageFilter
+        from shared.utils.utils import resolve_outpainting_dims
+
+        dims = [int(v) for v in margins.split()] if margins else [0, 0, 50, 50]
+        with Image.open(source_path) as src:
+            w, h = src.size
+            top_pct, bottom_pct, left_pct, right_pct = resolve_outpainting_dims(h, w, dims, ratio if mode == "ratio" else "")
+            top_px = max(0, round(h * top_pct / 100.0))
+            bottom_px = max(0, round(h * bottom_pct / 100.0))
+            left_px = max(0, round(w * left_pct / 100.0))
+            right_px = max(0, round(w * right_pct / 100.0))
+            if top_px == 0 and bottom_px == 0 and left_px == 0 and right_px == 0:
+                raise ValueError("The source image already matches this aspect ratio. Choose another aspect ratio or use Custom margins.")
+            new_w = max(16, w + left_px + right_px)
+            new_h = max(16, h + top_px + bottom_px)
+            rgb = src.convert("RGB")
+            canvas = rgb.resize((new_w, new_h), Image.Resampling.BILINEAR).filter(ImageFilter.GaussianBlur(radius=24))
+            canvas.paste(rgb, (left_px, top_px))
+
+            mask = Image.new("L", (new_w, new_h), 255)
+            mask.paste(Image.new("L", (w, h), 0), (left_px, top_px))
+
+            stem = source_path.stem
+            tag = uuid.uuid4().hex[:8]
+            padded_out = self.uploads_dir() / f"{tag}-{stem}-outpaint-base.png"
+            mask_out = self.uploads_dir() / f"{tag}-{stem}-outpaint-mask.png"
+            canvas.save(padded_out, format="PNG")
+            mask.save(mask_out, format="PNG")
+        res = f"{_snap16(new_w)}x{_snap16(new_h)}"
+        return str(padded_out), str(mask_out), res
+
+    def crop_image(self, name: str, revision: str, x: int, y: int, width: int, height: int) -> dict[str, Any]:
+        from PIL import Image
+
+        path, _ = self._gallery_media(name, revision, allowed_kinds=("image",))
+        with Image.open(path) as img:
+            if img.width < 16 or img.height < 16:
+                raise ValueError("Image is too small to crop.")
+            x0 = max(0, min(int(x), img.width - 16))
+            y0 = max(0, min(int(y), img.height - 16))
+            w = max(16, min(int(width), img.width - x0))
+            h = max(16, min(int(height), img.height - y0))
+            cropped = img.crop((x0, y0, x0 + w, y0 + h))
+            if cropped.mode not in ("RGB", "RGBA", "L"):
+                cropped = cropped.convert("RGB")
+            out = self.outputs_dir() / f"{path.stem}-crop-{uuid.uuid4().hex[:6]}.png"
+            cropped.save(out, format="PNG")
+        stat = out.stat()
+        rel = out.relative_to(self.outputs_dir()).as_posix()
+        self.publish({"type": "gallery", "image": out.name})
+        return {
+            "id": rel,
+            "name": out.name,
+            "path": rel,
+            "kind": "image",
+            "size": stat.st_size,
+            "revision": str(stat.st_mtime_ns),
+            "mtime": stat.st_mtime,
+            "settings": {},
+        }
+
+    def _normalize_mask_image(self, raw_path: str) -> str:
+        from PIL import Image
+
+        path = Path(raw_path)
+        if _kind_from_suffix(path) != "image":
+            return raw_path
+        with Image.open(path) as img:
+            if img.mode in ("L", "1", "RGB"):
+                return str(path)
+            rgba = img.convert("RGBA")
+            bg = Image.new("RGB", rgba.size, (0, 0, 0))
+            bg.paste(rgba, mask=rgba.getchannel("A"))
+            gray = bg.convert("L")
+            out = self.uploads_dir() / f"{uuid.uuid4().hex[:8]}-{path.stem}-mask.png"
+            gray.save(out, format="PNG")
+        return str(out)
