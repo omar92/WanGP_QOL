@@ -1172,7 +1172,8 @@ async function submitGeneration() {
     for (const job of res.jobs || []) {
       upsertJob(job);
     }
-    toast(`Queued ${res.jobs?.length || 1} job(s).`);
+    if (res.error) toast(res.error, 'error');
+    else toast(`Queued ${res.jobs?.length || 1} job(s).`);
   } catch (err) {
     toast(err.message, 'error');
   } finally {

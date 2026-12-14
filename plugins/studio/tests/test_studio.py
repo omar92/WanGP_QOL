@@ -1,3 +1,4 @@
+import io
 import json
 import subprocess
 from pathlib import Path
@@ -12,6 +13,13 @@ from PIL import Image
 from plugins.studio.api import create_app
 from plugins.studio.service import StudioService
 from shared.utils.setting_names import settings_error
+
+
+def _png_bytes(size=(8, 8)):
+    """Real PNG bytes: upload_attachment decode-checks images since v0.8.1."""
+    buffer = io.BytesIO()
+    Image.new("RGB", size).save(buffer, format="PNG")
+    return buffer.getvalue()
 
 
 class StudioTests(TestCase):
@@ -234,7 +242,7 @@ class StudioTests(TestCase):
             service = StudioService(session_override=self.session, outputs_dir_override=directory)
             source = Path(directory) / "video.mp4"
             source.touch()
-            ref = service.upload_attachment("face.png", b"test")
+            ref = service.upload_attachment("face.png", _png_bytes())
             process = {"id": "example", "type": catalog.PROCESS_TYPE_SPATIAL_UPSAMPLING,
                        "parameters": [{"name": "reference_images", "component": "images",
                                        "type": "array", "media_type": "image"}]}
@@ -365,7 +373,7 @@ class StudioTests(TestCase):
         with TemporaryDirectory() as directory:
             service = StudioService(session_override=self.session, outputs_dir_override=directory)
             guide = service.upload_attachment("clip.mp4", b"video")
-            ref = service.upload_attachment("ref.png", b"png")
+            ref = service.upload_attachment("ref.png", _png_bytes())
 
             self.session.get_model_def.return_value = v2v_def
             self.session.get_default_settings.return_value = {"denoising_strength": 1.0}
@@ -500,7 +508,7 @@ class StudioTests(TestCase):
         }
         with TemporaryDirectory() as directory:
             service = StudioService(session_override=self.session, outputs_dir_override=directory)
-            guide = service.upload_attachment("src.png", b"png")
+            guide = service.upload_attachment("src.png", _png_bytes())
             self.session.get_model_def.return_value = img_def
             self.session.get_default_settings.return_value = {"image_mode": 1, "denoising_strength": 1.0}
             s_img, _, _ = service._prepare_settings(self.session, {
@@ -624,3 +632,83 @@ class StudioTests(TestCase):
             self.assertEqual(mw, 480)
             self.assertLessEqual(mw * mh, 1152 * 1024)
             self.assertEqual((mw % 16, mh % 16), (0, 0))
+
+    @patch("plugins.studio.service.threading.Thread")
+    def test_cancel_before_handle_progress_monotonic_and_partial_batch(self, thread):
+        handle = Mock()
+        def submit_then_cancel(settings, callbacks=None):
+            job_id = next(reversed(self.service._jobs))
+            self.service.cancel_job(job_id)
+            return handle
+        self.session.submit_task.side_effect = submit_then_cancel
+        result = self.service.generate({"model_type": "example", "seed": 1})
+        job_id = result["jobs"][0]["id"]
+        handle.cancel.assert_called_once_with()
+        self.assertEqual(self.service._jobs[job_id]["status"], "cancelling")
+        callbacks = self.session.submit_task.call_args.kwargs["callbacks"]
+        callbacks.on_progress(SimpleNamespace(phase="running", status="Working", progress=50))
+        self.assertEqual(self.service._jobs[job_id]["status"], "cancelling")
+        self.service._jobs[job_id]["status"] = "done"
+        callbacks.on_progress(SimpleNamespace(phase="running", status="Working", progress=60))
+        self.assertEqual(self.service._jobs[job_id]["status"], "done")
+        # Cancelling a finished job must not poke its handle again.
+        self.service.cancel_job(job_id)
+        handle.cancel.assert_called_once_with()
+
+        self.session.submit_task.side_effect = [Mock(), RuntimeError("queue full")]
+        partial = self.service.generate({"model_type": "example", "seed": 2, "batch_size": 2})
+        self.assertTrue(partial["partial"])
+        self.assertEqual(len(partial["jobs"]), 1)
+        self.assertIn("1 of 2 queued", partial["error"])
+
+    def test_upload_and_override_bounds(self):
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            with self.assertRaisesRegex(ValueError, "not a readable image"):
+                service.upload_attachment("fake.png", b"not an image")
+            import io
+            buffer = io.BytesIO()
+            Image.new("RGB", (8, 8)).save(buffer, format="PNG")
+            uploaded = service.upload_attachment("real.png", buffer.getvalue())
+            self.assertEqual(uploaded["kind"], "image")
+            trash = Path(directory) / ".studio-trash" / "abc"
+            trash.mkdir(parents=True)
+            (trash / "gone.png").write_bytes(buffer.getvalue())
+            with self.assertRaises(PermissionError):
+                service.resolve_safe_file(".studio-trash/abc/gone.png")
+        with self.assertRaisesRegex(ValueError, "guidance_scale must be at most"):
+            self.service._prepare_settings(self.session, {
+                "model_type": "example", "advanced_overrides": {"guidance_scale": 999},
+            })
+        with self.assertRaisesRegex(ValueError, "must be text"):
+            self.service._prepare_settings(self.session, {
+                "model_type": "example", "advanced_overrides": {"style": 3},
+            })
+
+    def test_plugin_version_matches_plugin_info(self):
+        from plugins.studio.plugin import StudioPlugin
+        info = json.loads((Path(__file__).parents[1] / "plugin_info.json").read_text(encoding="utf-8"))
+        self.assertEqual(StudioPlugin().version, info["version"])
+
+    def test_override_choices_validate_values_not_labels(self):
+        # WanGP custom-setting choices are (label, value) pairs; the UI
+        # sends the value, so validation must accept values, not labels.
+        self.session.get_model_def.return_value = {
+            "metadata": {"main_output": ["image"]}, "lock_inference_steps": True, "no_lora": True,
+            "custom_settings": [{
+                "id": "mask_mode", "type": "string",
+                "choices": [("Grouped Rows", "grouped_rows"), ("Enabled (Transparent PNG Cutout)", "Enabled")],
+            }],
+        }
+        self.session.get_default_settings.return_value = {
+            "num_inference_steps": 8, "guidance_scale": 1,
+            "custom_settings": {"mask_mode": "grouped_rows"},
+        }
+        settings, _, _ = self.service._prepare_settings(self.session, {
+            "model_type": "example", "advanced_overrides": {"mask_mode": "Enabled"},
+        })
+        self.assertEqual(settings["custom_settings"]["mask_mode"], "Enabled")
+        with self.assertRaisesRegex(ValueError, "mask_mode must be one of"):
+            self.service._prepare_settings(self.session, {
+                "model_type": "example", "advanced_overrides": {"mask_mode": "Enabled (Transparent PNG Cutout)"},
+            })

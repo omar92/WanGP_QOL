@@ -4,6 +4,19 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.8.1 (2026-12-14)
+
+**Review fixes: queue races, input bounds, and safety hardening** (see `REVIEW-2026-12-14.md`)
+
+- **Cancel/progress races fixed** (`plugins/studio/service.py`): cancelling before the queue handle exists is now honoured when the handle arrives; progress callbacks can no longer overwrite `cancelling`/terminal states; cancelling a finished job no longer pokes its handle. Job IDs are full UUIDs and the registry prunes terminal jobs beyond the newest 100.
+- **Partial batches report honestly**: if a later batch item fails to queue, `POST /api/generate` returns the jobs that did queue with `partial: true` and an `error` message (shown as a toast) instead of an error that hid running jobs and invited duplicate retries.
+- **Input bounds**: uploads stream with a 512 MB cap and images are decode-checked with a pixel ceiling; prompt/duration/frame/resolution/LoRA/override values are validated against field specs and hard limits; malformed payloads return 400 instead of 500.
+- **Safety**: ffmpeg frame extraction has hard timeouts; deleted media in `.studio-trash` (and other hidden Studio folders) is no longer downloadable by path; image loading applies EXIF orientation for crop/outpaint/mask/enhance.
+- **Integration hygiene**: `plugin.py` reads its version from `plugin_info.json` (no more 0.1.0 vs 0.8.x drift) and requests only the globals the service uses.
+- **Tests**: 4 new regression tests (cancel-before-handle + monotonic progress + partial batch, upload/override bounds + trash exclusion, version consistency, (label, value) choice validation) — 23 total.
+
+---
+
 ## v0.8.0 (2026-12-14)
 
 **Categorized Model Selection Panel**

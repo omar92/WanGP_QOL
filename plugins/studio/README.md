@@ -96,7 +96,7 @@ Quick workflows are grouped under consistent action bars in both the main Previe
 | [`web/index.html`](web/index.html) | Workspace shell, composer panels, preview/lightbox bars, Crop & Mask Painter & Upscale/Preset dialogs |
 | [`web/js/app.js`](web/js/app.js) | Client state, draft persistence, task compatibility, live framing previews, cropper, mask painter |
 | [`web/css/studio.css`](web/css/studio.css) | Responsive light/dark studio styling |
-| [`tests/test_studio.py`](tests/test_studio.py) | Unit & API regression suite (19 tests) |
+| [`tests/test_studio.py`](tests/test_studio.py) | Unit & API regression suite (23 tests) |
 | [`AGENTS.md`](AGENTS.md) | AI agent rules requiring doc updates, version bumps, tests, and clean git scoping |
 | [`README.md`](README.md) / [`CHANGELOG.md`](CHANGELOG.md) | User/developer documentation and commit-by-commit version notes |
 
@@ -107,8 +107,8 @@ Quick workflows are grouped under consistent action bars in both the main Previe
 | `GET /` & `GET /assets/{name}` | Serves Studio UI HTML and cache-busted JS/CSS assets |
 | `GET /api/catalog` | Lists models, media types, capabilities, edit modes, `max_pixels`, `vae_block_size` |
 | `GET /api/models/{model_type}` | Returns model defaults, presets, installed LoRAs, and Tier 3 field schema |
-| `POST /api/upload` | Uploads reference/guide media into `outputs/studio_uploads/` |
-| `POST /api/generate` | Validates inputs and queues generation batch jobs |
+| `POST /api/upload` | Uploads reference/guide media into `outputs/studio_uploads/` (512 MB cap; images are decode-checked) |
+| `POST /api/generate` | Validates inputs and queues generation batch jobs; a partial batch returns the queued jobs plus `partial`/`error` instead of failing the whole request |
 | `POST /api/enhance` | Runs Wan2GP's native prompt enhancer on the current prompt and attachments |
 | `GET /api/jobs` / `POST /api/jobs/{job_id}/cancel` | Lists active/recent jobs or cancels a running job |
 | `GET /api/gallery` / `GET /api/reference-uploads` | Lists outputs with metadata or uploaded reference images |

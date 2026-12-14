@@ -2,7 +2,9 @@
 """WanGP Studio: task-first modern media generator web app (/studio/)."""
 from __future__ import annotations
 
+import json
 import threading
+from pathlib import Path
 
 import gradio as gr
 
@@ -17,21 +19,21 @@ class StudioPlugin(WAN2GPPlugin):
     def __init__(self):
         super().__init__()
         self.name = PlugIn_Name
-        self.version = "0.1.0"
+        # Single source of truth: plugin_info.json (bumped per AGENTS.md).
+        try:
+            self.version = str(json.loads(Path(__file__).with_name("plugin_info.json").read_text(encoding="utf-8"))["version"])
+        except Exception:
+            self.version = "0.0.0"
         self.description = "Task-first media generator for video, image, audio, speech, and 3D."
         self._service = None
         self._lock = threading.Lock()
 
     def setup_ui(self):
+        # Only the globals service.py actually uses. (plugin.deepy is a
+        # property on the WAN2GPPlugin base class, not a requested global.)
         for name in (
             "server_config",
-            "args",
             "get_model_def",
-            "get_model_handler",
-            "get_base_model_type",
-            "list_model_defs",
-            "get_factory_settings",
-            "get_lora_dir",
             "enhance_prompt",
             "get_prompt_enhancer_choices",
         ):

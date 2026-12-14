@@ -21,22 +21,22 @@ ASSET = re.compile(r"(?:js|css)/[\w.-]+\.(?:js|css)|[\w.-]+\.(?:svg|png|webp|ico
 
 
 class GenerateRequest(BaseModel):
-    model_type: str
-    prompt: str = ""
-    negative_prompt: str = ""
+    model_type: str = Field(max_length=200)
+    prompt: str = Field(default="", max_length=20_000)
+    negative_prompt: str = Field(default="", max_length=5_000)
     aspect: str = "16:9"
-    resolution_tier: str = "720p"
-    duration_s: float = 5.0
-    video_length: int | None = Field(default=None, ge=1)
+    resolution_tier: str = Field(default="720p", max_length=32)
+    duration_s: float = Field(default=5.0, gt=0, le=600)
+    video_length: int | None = Field(default=None, ge=1, le=20_000)
     quality: str = "balanced"
-    seed: int = -1
+    seed: int = Field(default=-1, ge=-1, le=2**63 - 1)
     batch_size: int = Field(default=1, ge=1, le=4)
-    preset_id: str | None = None
-    preset_revision: str | None = None
-    attachments: dict[str, Any] = Field(default_factory=dict)
-    loras: list[Any] = Field(default_factory=list)
-    advanced_overrides: dict[str, Any] = Field(default_factory=dict)
-    image_controls: dict[str, Any] = Field(default_factory=dict)
+    preset_id: str | None = Field(default=None, max_length=500)
+    preset_revision: str | None = Field(default=None, max_length=200)
+    attachments: dict[str, Any] = Field(default_factory=dict, max_length=32)
+    loras: list[Any] = Field(default_factory=list, max_length=32)
+    advanced_overrides: dict[str, Any] = Field(default_factory=dict, max_length=128)
+    image_controls: dict[str, Any] = Field(default_factory=dict, max_length=64)
     reference_mode: str = ""
     task_name: str = ""
     video_edit_mode: str = ""
@@ -107,7 +107,15 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
 
     @app.post("/api/upload")
     async def upload(file: UploadFile = File(...)):
-        data = await file.read()
+        # Stream with a hard cap instead of reading an unbounded upload.
+        from .service import MAX_UPLOAD_BYTES
+
+        chunks = bytearray()
+        while chunk := await file.read(1024 * 1024):
+            chunks.extend(chunk)
+            if len(chunks) > MAX_UPLOAD_BYTES:
+                raise HTTPException(413, f"File is too large (limit {MAX_UPLOAD_BYTES // (1024 * 1024)} MB).")
+        data = bytes(chunks)
         if not data:
             raise HTTPException(400, "Uploaded file is empty.")
         try:
@@ -130,7 +138,7 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
             raise HTTPException(404, str(error)) from None
         except PermissionError as error:
             raise HTTPException(403, str(error)) from None
-        except ValueError as error:
+        except (ValueError, TypeError) as error:
             raise HTTPException(400, str(error)) from None
 
     @app.get("/api/jobs")
@@ -146,6 +154,7 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
 
     @app.get("/api/gallery")
     async def gallery(limit: int = 60):
+        limit = max(1, min(int(limit), 200))
         return {"items": await run_in_threadpool(service.list_gallery, limit)}
 
     @app.get("/api/reference-uploads")

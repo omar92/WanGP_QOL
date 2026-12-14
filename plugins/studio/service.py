@@ -31,6 +31,17 @@ AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac"}
 MESH_EXTS = {".glb", ".gltf", ".obj", ".ply"}
 EXCLUDED_DIRS = {"studio_uploads", "mcp_uploads", "mcp_workspaces"}
 
+# Safety bounds for user-supplied inputs (see REVIEW-2026-12-14.md).
+MAX_UPLOAD_BYTES = 512 * 1024 * 1024
+MAX_IMAGE_PIXELS = 100_000_000
+MAX_CUSTOM_RESOLUTION_PIXELS = 4096 * 4096
+MAX_DURATION_S = 600.0
+MAX_VIDEO_LENGTH = 20_000
+MAX_REFERENCE_IMAGES = 16
+MAX_LORAS = 32
+TERMINAL_JOB_STATES = ("done", "error", "cancelled")
+MAX_RETAINED_TERMINAL_JOBS = 100
+
 # Preserve image controls that do not have a dedicated Studio widget. Never
 # replay routing, output paths, URLs or client identifiers from media metadata.
 IMAGE_CONTROLS = {
@@ -101,6 +112,65 @@ CURATED_FIELD_SPECS: tuple[dict[str, Any], ...] = (
     {"key": "cfg_star_switch", "label": "CFG-Zero* Switch", "type": "integer", "min": 0, "max": 1, "step": 1},
 )
 
+
+def _validate_override_value(key: str, field: dict[str, Any], value: Any) -> Any:
+    """Validate an advanced-override value against its field spec.
+
+    The UI only sends in-range values, but the API must not trust that:
+    an out-of-range steps/CFG/window value goes straight to the GPU queue.
+    """
+    field_type = str(field.get("type") or "string")
+    if field_type == "boolean":
+        if not isinstance(value, bool):
+            raise ValueError(f"{key} must be true or false.")
+    elif field_type in ("integer", "number"):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{key} must be a number.")
+        if not math.isfinite(float(value)):
+            raise ValueError(f"{key} must be a finite number.")
+        if field_type == "integer":
+            if int(value) != value:
+                raise ValueError(f"{key} must be a whole number.")
+            value = int(value)
+        else:
+            value = float(value)
+        if field.get("min") is not None and value < field["min"]:
+            raise ValueError(f"{key} must be at least {field['min']}.")
+        if field.get("max") is not None and value > field["max"]:
+            raise ValueError(f"{key} must be at most {field['max']}.")
+    elif not isinstance(value, str):
+        raise ValueError(f"{key} must be text.")
+    choices = field.get("choices")
+    if choices:
+        # WanGP choice tuples are (label, value) pairs and the UI sends the
+        # value (app.js choice[1]), so validate against c[1], not the label.
+        allowed = [c[1] if isinstance(c, (list, tuple)) and len(c) >= 2
+                   else (c[0] if isinstance(c, (list, tuple)) and c else c) for c in choices]
+        if value not in allowed:
+            raise ValueError(f"{key} must be one of: {', '.join(str(c) for c in allowed)}.")
+    return value
+
+
+def _load_image(path: str | Path):
+    """Open an image with a pixel cap and EXIF orientation applied.
+
+    Returns a detached copy the caller owns. Browsers apply EXIF rotation
+    when displaying, so crop/mask coordinates only line up if we do too.
+    """
+    from PIL import Image, ImageOps
+
+    with Image.open(path) as img:
+        if img.width * img.height > MAX_IMAGE_PIXELS:
+            raise ValueError("Image dimensions are too large.")
+        return ImageOps.exif_transpose(img).copy()
+
+
+def _exif_orientation(path: str | Path) -> int:
+    """EXIF orientation tag (1 = already upright)."""
+    from PIL import Image
+
+    with Image.open(path) as img:
+        return int(img.getexif().get(274) or 1)
 
 class _JobCallbacks:
     def __init__(self, on_progress_cb: Callable[[Any], None], on_preview_cb: Callable[[Any], None]):
@@ -441,6 +511,7 @@ class StudioService:
         self._enhance_lock = threading.Lock()
         self._jobs: dict[str, dict[str, Any]] = {}
         self._job_handles: dict[str, Any] = {}
+        self._cancel_requested: set[str] = set()
         self._previews: dict[str, str] = {}
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
 
@@ -450,7 +521,7 @@ class StudioService:
         if self.plugin is not None:
             try:
                 return self.plugin.deepy.web_session()
-            except RuntimeError as error:
+            except (RuntimeError, AttributeError) as error:
                 raise SessionUnavailable("WanGP is not ready yet. Try again in a moment.") from error
         with self._lock:
             if self._standalone_session is None:
@@ -671,8 +742,24 @@ class StudioService:
     # Uploads & Safe File Access ---------------------------------------------------------------------------------------------
     def upload_attachment(self, filename: str, data: bytes) -> dict[str, Any]:
         safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(filename or "upload.bin").name).strip("._") or "upload.bin"
-        if not _kind_from_suffix(Path(safe_name)):
+        kind = _kind_from_suffix(Path(safe_name))
+        if not kind:
             raise ValueError("Choose an image, video, audio or mesh file.")
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise ValueError(f"File is too large (limit {MAX_UPLOAD_BYTES // (1024 * 1024)} MB).")
+        if kind == "image":
+            # Extension alone is not proof: decode-check images and cap pixels
+            # so a mislabelled or decompression-bomb file cannot reach PIL later.
+            from PIL import Image
+            try:
+                with Image.open(io.BytesIO(data)) as probe:
+                    if probe.width * probe.height > MAX_IMAGE_PIXELS:
+                        raise ValueError("Image dimensions are too large.")
+                    probe.verify()
+            except ValueError:
+                raise
+            except Exception as error:
+                raise ValueError("That file is not a readable image.") from error
         dest = self.uploads_dir() / f"{uuid.uuid4().hex[:8]}-{safe_name}"
         dest.write_bytes(data)
         rel = dest.relative_to(self.outputs_dir()).as_posix()
@@ -686,6 +773,10 @@ class StudioService:
         resolved = candidate.resolve() if candidate.is_absolute() else (out_root / candidate).resolve()
         if not resolved.is_relative_to(out_root):
             raise PermissionError("File path is outside the WanGP outputs directory.")
+        if any(part.startswith(".") for part in resolved.relative_to(out_root).parts):
+            # Deleted media (.studio-trash) and Studio internals
+            # (.studio-sources) must not be downloadable by path.
+            raise PermissionError("File path is inside a hidden Studio folder.")
         if not resolved.is_file() or not _kind_from_suffix(resolved):
             raise FileNotFoundError("File not found.")
         return resolved
@@ -730,14 +821,21 @@ class StudioService:
             settings["resolution"] = self.resolve_resolution(aspect, tier, model_def)
             if re.fullmatch(r"\d{2,5}x\d{2,5}", tier):
                 width, height = map(int, tier.split("x"))
-                if min(width, height) < 16 or max(width, height) > 16384:
+                if min(width, height) < 16 or max(width, height) > 8192 or width * height > MAX_CUSTOM_RESOLUTION_PIXELS:
                     raise ValueError("Invalid saved image dimensions.")
                 settings["resolution"] = tier
 
         if media_type == "video":
             duration_s = float(payload.get("duration_s") or 5.0)
+            if not math.isfinite(duration_s) or not 0 < duration_s <= MAX_DURATION_S:
+                raise ValueError(f"Duration must be between 0 and {MAX_DURATION_S:g} seconds.")
             # Preserve the original integer count until the duration is edited.
-            settings["video_length"] = payload.get("video_length") or self.resolve_video_length(duration_s, model_def)
+            video_length = payload.get("video_length")
+            if video_length is not None:
+                video_length = int(video_length)
+                if not 1 <= video_length <= MAX_VIDEO_LENGTH:
+                    raise ValueError(f"Video length must be between 1 and {MAX_VIDEO_LENGTH} frames.")
+            settings["video_length"] = video_length or self.resolve_video_length(duration_s, model_def)
 
         advanced = dict(payload.get("advanced_overrides") or {})
         quality = str(payload.get("quality") or "balanced").lower()
@@ -937,7 +1035,10 @@ class StudioService:
                 unsupported_attachments.append("video_source")
         if attachments.get("image_refs"):
             if caps["ref_images"]:
-                settings["image_refs"] = [attachment_path("image_refs", p) for p in attachments["image_refs"] if p]
+                refs = attachments["image_refs"]
+                if not isinstance(refs, (list, tuple)) or len(refs) > MAX_REFERENCE_IMAGES or not all(isinstance(p, str) for p in refs):
+                    raise ValueError(f"Reference images must be a list of at most {MAX_REFERENCE_IMAGES} files.")
+                settings["image_refs"] = [attachment_path("image_refs", p) for p in refs if p]
                 ref_mode = payload.get("reference_mode")
                 if media_type == "image" and ref_mode in _declared_choice_values(model_def.get("image_ref_choices")):
                     settings["video_prompt_type"] = ref_mode
@@ -958,6 +1059,8 @@ class StudioService:
 
         # LoRAs
         loras = payload.get("loras") or []
+        if not isinstance(loras, (list, tuple)) or len(loras) > MAX_LORAS:
+            raise ValueError(f"Choose at most {MAX_LORAS} LoRAs.")
         if caps["loras"] and loras:
             installed = set(session.list_loras(model_type).get("loras") or [])
             files = [item.get("file") if isinstance(item, dict) else item for item in loras]
@@ -970,7 +1073,14 @@ class StudioService:
                 if _lora_name(file) in used:
                     continue
                 used.add(_lora_name(file))
-                additions.append((file, str(item.get("multiplier", 1.0) if isinstance(item, dict) else 1.0)))
+                raw_multiplier = item.get("multiplier", 1.0) if isinstance(item, dict) else 1.0
+                try:
+                    multiplier = float(raw_multiplier)
+                except (TypeError, ValueError) as error:
+                    raise ValueError("LoRA multiplier must be a number.") from error
+                if not math.isfinite(multiplier) or not -5.0 <= multiplier <= 5.0:
+                    raise ValueError("LoRA multiplier must be between -5 and 5.")
+                additions.append((file, str(multiplier)))
             if additions:
                 if inherited and "|" in str(settings.get("loras_multipliers", "")):
                     raise ValueError("This profile uses grouped LoRA weights. Remove additional creative LoRAs.")
@@ -985,6 +1095,7 @@ class StudioService:
             field = fields.get(key)
             if field is None:
                 raise ValueError(f"Unsupported setting: {key}")
+            value = _validate_override_value(key, field, value)
             if field["custom"]:
                 custom_overrides[key] = value
             else:
@@ -1003,7 +1114,7 @@ class StudioService:
         from shared.prompt_enhancer import chaining
         from shared.utils import prompt_parser
 
-        prompt = payload["prompt"].strip()
+        prompt = str(payload.get("prompt") or "").strip()
         if not prompt:
             raise ValueError("Enter a prompt to enhance.")
         session = self._session()
@@ -1023,9 +1134,7 @@ class StudioService:
         for key in ("image_guide", "video_source", "video_guide", "audio_guide"):
             inputs[key] = settings.get(key)
         if inputs["image_guide"]:
-            from PIL import Image
-            with Image.open(inputs["image_guide"]) as image:
-                inputs["image_guide"] = image.convert("RGB")
+            inputs["image_guide"] = _load_image(inputs["image_guide"]).convert("RGB")
         choices, default, _ = host.get_prompt_enhancer_choices(
             model_def, model_def.get("audio_only", False), inputs["image_mode"],
             include_disabled=False, video_prompt_type=inputs["video_prompt_type"], inputs=inputs,
@@ -1038,7 +1147,8 @@ class StudioService:
         preferred = [mode for mode in modes if ("I" in mode) == visual] or modes
         mode = chaining.normalize_choice(inputs.get("prompt_enhancer") or "", preferred, default, require_choice=True)
         # Share WanGP's GPU coordination while keeping Studio's form isolated.
-        state = dict(session._state, active_form="add", model_type=model_type, all_settings={model_type: inputs})
+        # Deep-copy: nested dicts must not be shared with the live WanGP form.
+        state = dict(copy.deepcopy(session._state), active_form="add", model_type=model_type, all_settings={model_type: inputs})
         if not self._enhance_lock.acquire(blocking=False):
             raise ValueError("Studio is already enhancing a prompt.")
         try:
@@ -1071,7 +1181,7 @@ class StudioService:
             merged = session.merge_settings_with_defaults(item_settings)
             # Studio already creates one queue entry per batch item, even for restored presets.
             merged.update(batch_size=1, repeat_generation=1)
-            job_id = uuid.uuid4().hex[:10]
+            job_id = uuid.uuid4().hex
             record = {
                 "id": job_id,
                 "model_type": model_type,
@@ -1088,17 +1198,30 @@ class StudioService:
             }
             with self._lock:
                 self._jobs[job_id] = record
+                self._prune_jobs_locked()
 
             try:
                 handle = session.submit_task(merged, callbacks=self._job_callbacks(job_id, media_type))
             except Exception as error:
                 with self._lock:
                     self._previews.pop(job_id, None)
+                    self._cancel_requested.discard(job_id)
                     record.update(status="error", status_text=str(error), error=str(error))
                 self.publish({"type": "job", "job": copy.deepcopy(record)})
-                raise ValueError(f"{len(created_jobs)} submitted before queue error: {error}") from error
+                if created_jobs:
+                    # Earlier batch items really are queued: report them
+                    # instead of raising, or a retry would duplicate work.
+                    return {"jobs": created_jobs, "partial": True,
+                            "error": f"{len(created_jobs)} of {batch_size} queued before error: {error}"}
+                raise ValueError(f"Queue error: {error}") from error
             with self._lock:
                 self._job_handles[job_id] = handle
+                cancel_now = job_id in self._cancel_requested
+                if cancel_now and record["status"] in ("queued", "running"):
+                    record.update(status="cancelling", status_text="Cancelling…")
+            if cancel_now:
+                # Cancel arrived before the handle existed; honour it now.
+                handle.cancel()
             created_jobs.append(copy.deepcopy(record))
             self.publish({"type": "job", "job": copy.deepcopy(record)})
 
@@ -1119,9 +1242,10 @@ class StudioService:
         def on_progress(update, jid=job_id):
             with self._lock:
                 cur = self._jobs.get(jid)
-                if cur is None:
+                if cur is None or cur["status"] in TERMINAL_JOB_STATES:
                     return
-                cur["status"] = "running"
+                if cur["status"] != "cancelling":
+                    cur["status"] = "running"
                 cur["phase"] = getattr(update, "phase", None) or "running"
                 cur["status_text"] = getattr(update, "status", None) or cur["phase"]
                 if getattr(update, "progress", None) is not None:
@@ -1153,6 +1277,7 @@ class StudioService:
         return _JobCallbacks(on_progress, on_preview)
 
     def _watch_job(self, job_id: str, handle: Any, sources: dict) -> None:
+        snap = None
         try:
             result = handle.result()
             success = bool(getattr(result, "success", False))
@@ -1170,6 +1295,7 @@ class StudioService:
             errors = [str(e) for e in (getattr(result, "errors", None) or [])]
             cancelled = bool(getattr(handle, "cancel_requested", False))
             with self._lock:
+                cancelled = cancelled or job_id in self._cancel_requested
                 cur = self._jobs.get(job_id)
                 if cur is not None:
                     cur["status"] = "cancelled" if cancelled and not success else "done" if success else "error"
@@ -1191,6 +1317,8 @@ class StudioService:
         with self._lock:
             self._job_handles.pop(job_id, None)
             self._previews.pop(job_id, None)
+            self._cancel_requested.discard(job_id)
+            self._prune_jobs_locked()
         if snap is not None:
             self.publish({"type": "job", "job": snap})
             if snap["status"] == "done":
@@ -1209,20 +1337,34 @@ class StudioService:
 
     def cancel_job(self, job_id: str) -> dict[str, Any]:
         with self._lock:
-            handle = self._job_handles.get(job_id)
             cur = self._jobs.get(job_id)
-        if cur is None:
-            raise KeyError(f"Unknown job: {job_id}")
-        if handle is not None:
-            handle.cancel()
-        with self._lock:
-            if cur["status"] not in ("running", "queued"):
+            if cur is None:
+                raise KeyError(f"Unknown job: {job_id}")
+            if cur["status"] in TERMINAL_JOB_STATES or cur["status"] == "cancelling":
                 return copy.deepcopy(cur)
+            # Record the request even if submit_task has not returned a
+            # handle yet; generate()/postprocess() honour it on arrival.
+            self._cancel_requested.add(job_id)
             cur["status"] = "cancelling"
             cur["status_text"] = "Cancelling…"
+            handle = self._job_handles.get(job_id)
             snap = copy.deepcopy(cur)
+        if handle is not None:
+            handle.cancel()
         self.publish({"type": "job", "job": snap})
         return snap
+
+    def _prune_jobs_locked(self) -> None:
+        """Bound the job registry; caller must hold self._lock."""
+        terminal = [job for job in self._jobs.values() if job["status"] in TERMINAL_JOB_STATES]
+        if len(terminal) <= MAX_RETAINED_TERMINAL_JOBS:
+            return
+        terminal.sort(key=lambda job: job["created_at"], reverse=True)
+        for job in terminal[MAX_RETAINED_TERMINAL_JOBS:]:
+            self._jobs.pop(job["id"], None)
+            self._job_handles.pop(job["id"], None)
+            self._previews.pop(job["id"], None)
+            self._cancel_requested.discard(job["id"])
 
     # Gallery ----------------------------------------------------------------------------------------------------------------
     @staticmethod
@@ -1259,10 +1401,16 @@ class StudioService:
 
     def reference_uploads(self) -> list[dict]:
         folder = self.uploads_dir()
-        paths = [p for p in folder.iterdir() if p.is_file() and not p.is_symlink()
-                 and _kind_from_suffix(p) == "image"]
+        stamped = []
+        for p in folder.iterdir():
+            try:
+                if p.is_file() and not p.is_symlink() and _kind_from_suffix(p) == "image":
+                    stamped.append((p.stat().st_mtime, p))
+            except OSError:
+                continue
+        stamped.sort(key=lambda item: item[0], reverse=True)
         return [{"path": p.relative_to(folder.parent).as_posix(), "name": p.name}
-                for p in sorted(paths, key=lambda p: p.stat().st_mtime, reverse=True)]
+                for _, p in stamped[:200]]
 
     def link_references(self, name: str, revision: str, references: list[str]) -> dict:
         with self._lock:
@@ -1481,6 +1629,14 @@ class StudioService:
     media_settings = image_settings
 
     @staticmethod
+    def _run_ffmpeg(args: list[str], timeout_s: float):
+        """Run ffmpeg with a hard timeout so a bad video cannot pin a thread."""
+        try:
+            return subprocess.run(args, capture_output=True, timeout=timeout_s)
+        except subprocess.TimeoutExpired as error:
+            raise ValueError("Timed out decoding this video.") from error
+
+    @staticmethod
     def _ffmpeg_bin() -> str:
         exe = shutil.which("ffmpeg")
         if exe:
@@ -1497,11 +1653,11 @@ class StudioService:
         out = self.uploads_dir() / f"{uuid.uuid4().hex[:8]}-{path.stem}-last.png"
         # Decode through EOF. The image2 muxer replaces the same PNG on each
         # frame, so the last decoded frame wins even for variable-rate video.
-        for seek in (["-sseof", "-1"], []):
-            result = subprocess.run(
+        for seek, timeout_s in ((["-sseof", "-1"], 120), ([], 600)):
+            result = self._run_ffmpeg(
                 [ffmpeg, "-nostdin", "-y", "-v", "error", *seek, "-i", str(path),
                  "-map", "0:V:0", "-an", "-fps_mode", "passthrough", "-update", "1", str(out)],
-                capture_output=True,
+                timeout_s,
             )
             if result.returncode == 0 and out.is_file() and out.stat().st_size:
                 break
@@ -1518,10 +1674,10 @@ class StudioService:
         ts = max(0.0, float(timestamp))
         ffmpeg = self._ffmpeg_bin()
         out = self.uploads_dir() / f"{uuid.uuid4().hex[:8]}-{path.stem}-frame.png"
-        result = subprocess.run(
+        result = self._run_ffmpeg(
             [ffmpeg, "-nostdin", "-y", "-v", "error", "-ss", f"{ts:.3f}", "-i", str(path),
              "-map", "0:V:0", "-an", "-frames:v", "1", str(out)],
-            capture_output=True,
+            120,
         )
         if result.returncode == 0 and out.is_file() and out.stat().st_size:
             rel = out.relative_to(self.outputs_dir()).as_posix()
@@ -1588,7 +1744,7 @@ class StudioService:
             "seed": normalized.get("seed", -1),
             **extra,
         }
-        job_id = uuid.uuid4().hex[:10]
+        job_id = uuid.uuid4().hex
         record = {
             "id": job_id,
             "model_type": process_id,
@@ -1605,15 +1761,22 @@ class StudioService:
         }
         with self._lock:
             self._jobs[job_id] = record
+            self._prune_jobs_locked()
         try:
             handle = session.submit_media_postprocessing(str(path), callbacks=self._job_callbacks(job_id, kind), **kwargs)
         except Exception as error:
             with self._lock:
+                self._cancel_requested.discard(job_id)
                 record.update(status="error", status_text=str(error), error=str(error))
             self.publish({"type": "job", "job": copy.deepcopy(record)})
             raise ValueError(f"Post-process failed to queue: {error}") from error
         with self._lock:
             self._job_handles[job_id] = handle
+            cancel_now = job_id in self._cancel_requested
+            if cancel_now and record["status"] in ("queued", "running"):
+                record.update(status="cancelling", status_text="Cancelling…")
+        if cancel_now:
+            handle.cancel()
         self.publish({"type": "job", "job": copy.deepcopy(record)})
         threading.Thread(target=self._watch_job, args=(job_id, handle, {}), name=f"StudioPP-{job_id}", daemon=True).start()
         return {"jobs": [copy.deepcopy(record)]}
@@ -1677,7 +1840,7 @@ class StudioService:
         from shared.utils.utils import resolve_outpainting_dims
 
         dims = [int(v) for v in margins.split()] if margins else [0, 0, 50, 50]
-        with Image.open(source_path) as src:
+        with _load_image(source_path) as src:
             w, h = src.size
             top_pct, bottom_pct, left_pct, right_pct = resolve_outpainting_dims(h, w, dims, ratio if mode == "ratio" else "")
             top_px = max(0, round(h * top_pct / 100.0))
@@ -1758,7 +1921,7 @@ class StudioService:
         from PIL import Image
 
         path, _ = self._gallery_media(name, revision, allowed_kinds=("image",))
-        with Image.open(path) as img:
+        with _load_image(path) as img:
             if img.width < 16 or img.height < 16:
                 raise ValueError("Image is too small to crop.")
             x0 = max(0, min(int(x), img.width - 16))
@@ -1790,8 +1953,8 @@ class StudioService:
         path = Path(raw_path)
         if _kind_from_suffix(path) != "image":
             return raw_path
-        with Image.open(path) as img:
-            if img.mode in ("L", "1", "RGB"):
+        with _load_image(path) as img:
+            if img.mode in ("L", "1", "RGB") and _exif_orientation(path) == 1:
                 return str(path)
             rgba = img.convert("RGBA")
             bg = Image.new("RGB", rgba.size, (0, 0, 0))
