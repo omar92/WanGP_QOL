@@ -471,11 +471,11 @@ class StudioTests(TestCase):
             })
             self.assertEqual(s_pad["image_mode"], 2)
             self.assertEqual(s_pad["video_prompt_type"], "VA")
-            self.assertEqual(s_pad["resolution"], "192x192")
+            self.assertEqual(s_pad["resolution"], "720x720")
             with Image.open(s_pad["image_mask"]) as mask_img:
-                self.assertEqual(mask_img.size, (192, 192))
+                self.assertEqual(mask_img.size, (720, 720))
                 self.assertEqual(mask_img.getpixel((0, 0)), 255)
-                self.assertEqual(mask_img.getpixel((96, 96)), 0)
+                self.assertEqual(mask_img.getpixel((360, 360)), 0)
 
             out = Path(directory) / "outpainted.png"
             out.touch()
@@ -576,3 +576,51 @@ class StudioTests(TestCase):
                         self.assertEqual(normalized.mode, "L")
                         self.assertEqual(normalized.getpixel((0, 0)), 0)
                         self.assertEqual(normalized.getpixel((15, 15)), 255)
+
+    def test_image_outpaint_resolution_tier_and_budget_cap(self):
+        from io import BytesIO
+        fibo_def = {
+            "metadata": {"main_output": ["image"]},
+            "image_outputs": True,
+            "inpaint_support": True,
+            "inpaint_video_prompt_type": "VA",
+            "resolution_budget": "1152x1024",
+            "vae_block_size": 16,
+        }
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            buf = BytesIO()
+            Image.new("RGB", (720, 1280), (40, 80, 120)).save(buf, format="PNG")
+            src = service.upload_attachment("portrait.png", buf.getvalue())
+            self.session.get_model_def.return_value = fibo_def
+            self.session.get_default_settings.return_value = {"image_mode": 1}
+
+            for tier, expected_res in (("480p", "720x720"), ("720p", "1024x1024"), ("1080p", "1072x1072")):
+                with self.subTest(tier=tier):
+                    s, _, _ = service._prepare_settings(self.session, {
+                        "model_type": "fibo2_edit_turbo", "task_name": "Outpaint image",
+                        "resolution_tier": tier,
+                        "video_outpaint_mode": "ratio", "video_outpaint_ratio": "1:1", "video_outpaint_margins": "0 0 50 50",
+                        "attachments": {"image_guide": src["path"]},
+                    })
+                    self.assertEqual(s["resolution"], expected_res)
+                    w, h = map(int, s["resolution"].split("x"))
+                    self.assertLessEqual(w * h, 1152 * 1024)
+                    self.assertEqual((w % 16, h % 16), (0, 0))
+                    with Image.open(s["image_mask"]) as mask_img, Image.open(s["image_guide"]) as guide_img:
+                        self.assertEqual(mask_img.size, (w, h))
+                        self.assertEqual(guide_img.size, (w, h))
+                        self.assertEqual(mask_img.getpixel((w // 2, h // 2)), 0)
+                        self.assertEqual(mask_img.getpixel((0, h // 2)), 255)
+                        self.assertEqual(mask_img.getpixel((w - 1, h // 2)), 255)
+
+            s_margin, _, _ = service._prepare_settings(self.session, {
+                "model_type": "fibo2_edit_turbo", "task_name": "Outpaint image",
+                "resolution_tier": "480p",
+                "video_outpaint_mode": "margins", "video_outpaint_margins": "25 25 25 25",
+                "attachments": {"image_guide": src["path"]},
+            })
+            mw, mh = map(int, s_margin["resolution"].split("x"))
+            self.assertEqual(mw, 480)
+            self.assertLessEqual(mw * mh, 1152 * 1024)
+            self.assertEqual((mw % 16, mh % 16), (0, 0))

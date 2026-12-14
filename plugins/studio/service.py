@@ -226,6 +226,46 @@ def _default_edit_video_prompt_type(model_def: dict[str, Any]) -> str:
     return ""
 
 
+def _model_max_pixels(model_def: dict[str, Any]) -> int | None:
+    budget_val = model_def.get("resolution_budget")
+    if not budget_val:
+        return None
+    from shared.resolutions import resolution_pixels
+    px = resolution_pixels(budget_val)
+    return int(px) if px and px > 0 else None
+
+
+def _fit_dimensions_to_budget(w: int, h: int, model_def: dict[str, Any] | None) -> tuple[int, int]:
+    md = model_def or {}
+    block = max(16, int(md.get("vae_block_size") or 16))
+    budget = _model_max_pixels(md)
+    max_w = int(md.get("max_width") or 0)
+    max_h = int(md.get("max_height") or 0)
+    scale = 1.0
+    if budget and w * h > budget:
+        scale = min(scale, math.sqrt(budget / max(1, w * h)))
+    if max_w > 0 and w * scale > max_w:
+        scale = min(scale, max_w / max(1, w))
+    if max_h > 0 and h * scale > max_h:
+        scale = min(scale, max_h / max(1, h))
+    if scale < 1.0:
+        out_w = max(block, int((w * scale) // block) * block)
+        out_h = max(block, int((h * scale) // block) * block)
+    else:
+        out_w = max(block, int(round(w / block)) * block)
+        out_h = max(block, int(round(h / block)) * block)
+    if max_w > 0:
+        out_w = min(out_w, max(block, (max_w // block) * block))
+    if max_h > 0:
+        out_h = min(out_h, max(block, (max_h // block) * block))
+    while budget and out_w * out_h > budget and max(out_w, out_h) > block:
+        if out_w >= out_h:
+            out_w = max(block, out_w - block)
+        else:
+            out_h = max(block, out_h - block)
+    return out_w, out_h
+
+
 def _normalize_outpaint_margins(raw: Any) -> str:
     text = str(raw or "").strip()
     if not text:
@@ -483,6 +523,8 @@ class StudioService:
                     "capabilities": _capabilities_for(model_def, meta),
                     "video_edit_modes": _video_edit_choices(model_def),
                     "image_edit_modes": _image_edit_choices(model_def),
+                    "max_pixels": _model_max_pixels(model_def),
+                    "vae_block_size": max(16, int(model_def.get("vae_block_size") or 16)),
                     "fps": model_def.get("fps", 16),
                     "frames_minimum": model_def.get("frames_minimum", 17),
                     "frames_steps": model_def.get("frames_steps", 4),
@@ -768,8 +810,15 @@ class StudioService:
                 settings["video_prompt_type"] = _default_image_edit_mode(model_def) or "V"
                 settings["video_guide_outpainting"] = margins
                 settings["video_guide_outpainting_ratio"] = ratio
+                if mode == "ratio" and not re.fullmatch(r"\d{2,5}x\d{2,5}", tier):
+                    res = self.resolve_resolution(ratio, tier, model_def)
+                    rw, rh = map(int, res.split("x"))
+                    fw, fh = _fit_dimensions_to_budget(rw, rh, model_def)
+                    settings["resolution"] = f"{fw}x{fh}"
             else:
-                padded_path, mask_path, padded_res = self._build_padded_outpaint_inputs(Path(src_path), mode, ratio, margins)
+                padded_path, mask_path, padded_res = self._build_padded_outpaint_inputs(
+                    Path(src_path), mode, ratio, margins, model_def=model_def, resolution_tier=tier,
+                )
                 settings["image_mode"] = 2
                 settings["video_prompt_type"] = model_def.get("inpaint_video_prompt_type", "VAG")
                 settings["image_guide"] = padded_path
@@ -1615,7 +1664,15 @@ class StudioService:
             )
         return items
 
-    def _build_padded_outpaint_inputs(self, source_path: Path, mode: str, ratio: str, margins: str) -> tuple[str, str, str]:
+    def _build_padded_outpaint_inputs(
+        self,
+        source_path: Path,
+        mode: str,
+        ratio: str,
+        margins: str,
+        model_def: dict[str, Any] | None = None,
+        resolution_tier: str = "720p",
+    ) -> tuple[str, str, str]:
         from PIL import Image, ImageFilter
         from shared.utils.utils import resolve_outpainting_dims
 
@@ -1631,12 +1688,63 @@ class StudioService:
                 raise ValueError("The source image already matches this aspect ratio. Choose another aspect ratio or use Custom margins.")
             new_w = max(16, w + left_px + right_px)
             new_h = max(16, h + top_px + bottom_px)
-            rgb = src.convert("RGB")
-            canvas = rgb.resize((new_w, new_h), Image.Resampling.BILINEAR).filter(ImageFilter.GaussianBlur(radius=24))
-            canvas.paste(rgb, (left_px, top_px))
 
-            mask = Image.new("L", (new_w, new_h), 255)
-            mask.paste(Image.new("L", (w, h), 0), (left_px, top_px))
+            tier_str = str(resolution_tier or "720p").strip()
+            if mode == "ratio" and ratio in STANDARD_RESOLUTIONS and tier_str in STANDARD_RESOLUTIONS[ratio]:
+                target_w, target_h = map(int, STANDARD_RESOLUTIONS[ratio][tier_str].split("x"))
+            elif re.fullmatch(r"\d{2,5}x\d{2,5}", tier_str):
+                tw, th = map(int, tier_str.split("x"))
+                if mode == "ratio":
+                    target_w, target_h = tw, th
+                else:
+                    short_target = min(tw, th)
+                    if new_w <= new_h:
+                        target_w = short_target
+                        target_h = max(16, round(short_target * (new_h / max(1, new_w))))
+                    else:
+                        target_h = short_target
+                        target_w = max(16, round(short_target * (new_w / max(1, new_h))))
+            elif tier_str in TIER_SHORT_SIDE:
+                short_target = TIER_SHORT_SIDE[tier_str]
+                if mode == "ratio" and ratio in ASPECT_RATIOS:
+                    wr, hr = ASPECT_RATIOS[ratio]
+                    if wr >= hr:
+                        target_h = short_target
+                        target_w = max(16, round(short_target * (wr / hr)))
+                    else:
+                        target_w = short_target
+                        target_h = max(16, round(short_target * (hr / wr)))
+                elif new_w <= new_h:
+                    target_w = short_target
+                    target_h = max(16, round(short_target * (new_h / max(1, new_w))))
+                else:
+                    target_h = short_target
+                    target_w = max(16, round(short_target * (new_w / max(1, new_h))))
+            else:
+                target_w, target_h = new_w, new_h
+
+            out_w, out_h = _fit_dimensions_to_budget(target_w, target_h, model_def)
+            uniform_s = min(out_w / max(1, new_w), out_h / max(1, new_h))
+            dst_w = max(1, min(out_w, round(w * uniform_s)))
+            dst_h = max(1, min(out_h, round(h * uniform_s)))
+
+            pad_x = max(0, out_w - dst_w)
+            pad_y = max(0, out_h - dst_h)
+            total_x_pad = left_px + right_px
+            total_y_pad = top_px + bottom_px
+            dst_x = (pad_x // 2 if total_x_pad == 0 else round(pad_x * left_px / total_x_pad)) if pad_x else 0
+            dst_y = (pad_y // 2 if total_y_pad == 0 else round(pad_y * top_px / total_y_pad)) if pad_y else 0
+            dst_x = max(0, min(out_w - dst_w, dst_x))
+            dst_y = max(0, min(out_h - dst_h, dst_y))
+
+            rgb = src.convert("RGB")
+            if (dst_w, dst_h) != (w, h):
+                rgb = rgb.resize((dst_w, dst_h), Image.Resampling.LANCZOS)
+            canvas = rgb.resize((out_w, out_h), Image.Resampling.BILINEAR).filter(ImageFilter.GaussianBlur(radius=24))
+            canvas.paste(rgb, (dst_x, dst_y))
+
+            mask = Image.new("L", (out_w, out_h), 255)
+            mask.paste(Image.new("L", (dst_w, dst_h), 0), (dst_x, dst_y))
 
             stem = source_path.stem
             tag = uuid.uuid4().hex[:8]
@@ -1644,8 +1752,7 @@ class StudioService:
             mask_out = self.uploads_dir() / f"{tag}-{stem}-outpaint-mask.png"
             canvas.save(padded_out, format="PNG")
             mask.save(mask_out, format="PNG")
-        res = f"{_snap16(new_w)}x{_snap16(new_h)}"
-        return str(padded_out), str(mask_out), res
+        return str(padded_out), str(mask_out), f"{out_w}x{out_h}"
 
     def crop_image(self, name: str, revision: str, x: int, y: int, width: int, height: int) -> dict[str, Any]:
         from PIL import Image

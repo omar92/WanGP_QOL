@@ -220,6 +220,13 @@ function isModelAvailable(model) {
   return model.availability?.status === 'available';
 }
 
+function isFastModel(model) {
+  return Boolean(
+    (model?.accelerated && model.accelerated !== 'none')
+    || /turbo|distill|fast|lightning|flash|schnell/i.test(`${model?.model_type || ''} ${model?.name || ''}`),
+  );
+}
+
 function modelsForMode(mode = state.mode) {
   return state.models.filter(m => m.media_type === mode);
 }
@@ -227,8 +234,8 @@ function modelsForMode(mode = state.mode) {
 function pickDefaultModel() {
   const candidates = modelsForMode().filter(m => modelCompatibility(m).compatible);
   const remembered = state.lastModelByMode[task[0]];
-  const score = m => 8 * (m.model_type === remembered) + 4 * isModelAvailable(m)
-    + 2 * favorites.has(m.model_type) + Number(m.availability?.status === 'partial');
+  const score = m => 16 * (m.model_type === remembered) + 8 * isModelAvailable(m)
+    + 4 * isFastModel(m) + 2 * favorites.has(m.model_type) + Number(m.availability?.status === 'partial');
   return candidates.sort((a, b) => score(b) - score(a))[0]?.model_type || null;
 }
 
@@ -359,25 +366,47 @@ function renderActiveModelBar() {
   $('active-model-meta').textContent = m ? (isModelAvailable(m) ? 'Installed' : 'Download needed') : '';
 }
 
+function fitResToBudget(res, model) {
+  if (!res || !/^\d+x\d+$/.test(res) || !model?.max_pixels) return res;
+  let [w, h] = res.split('x').map(Number);
+  const budget = Number(model.max_pixels);
+  const block = Math.max(16, Number(model.vae_block_size || 16));
+  if (w * h <= budget) return `${w}x${h}`;
+  const scale = Math.sqrt(budget / (w * h));
+  w = Math.max(block, Math.floor((w * scale) / block) * block);
+  h = Math.max(block, Math.floor((h * scale) / block) * block);
+  while (w * h > budget && Math.max(w, h) > block) {
+    if (w >= h) w = Math.max(block, w - block);
+    else h = Math.max(block, h - block);
+  }
+  return `${w}x${h}`;
+}
+
 function renderReadout() {
   const parts = [];
-  if (state.mode === 'video' || state.mode === 'image') {
-    const aspect = $('aspect-select').value;
-    const tier = $('res-tier-select').value;
-    let res = STANDARD_RES[aspect]?.[tier] || tier;
-    const sizes = (getActiveModelRecord()?.resolutions || [])
-      .map(row => Array.isArray(row) ? row[1] : row).filter(size => /^\d+x\d+$/.test(size));
-    if (sizes.length && STANDARD_RES[aspect]?.[tier]) {
-      const [w, h] = res.split('x').map(Number);
-      const score = size => {
-        const [x, y] = size.split('x').map(Number);
-        return 2 * Math.abs(x / y - w / h) + Math.abs(Math.log(x * y / (w * h)));
-      };
-      res = sizes.sort((a, b) => score(a) - score(b))[0];
-    }
-    if (res) parts.push(res);
-  }
   const m = getActiveModelRecord();
+  const isOutpaint = task && (task[0] === 'Outpaint a video' || task[0] === 'Outpaint image');
+  if (state.mode === 'video' || state.mode === 'image') {
+    const aspect = (isOutpaint && outpaintMode === 'ratio') ? $('outpaint-ratio').value : $('aspect-select').value;
+    const tier = $('res-tier-select').value;
+    if (isOutpaint && outpaintMode === 'margins') {
+      parts.push(`${tier} · scaled from margins`);
+    } else {
+      let res = STANDARD_RES[aspect]?.[tier] || tier;
+      const sizes = (m?.resolutions || [])
+        .map(row => Array.isArray(row) ? row[1] : row).filter(size => /^\d+x\d+$/.test(size));
+      if (sizes.length && STANDARD_RES[aspect]?.[tier]) {
+        const [w, h] = res.split('x').map(Number);
+        const score = size => {
+          const [x, y] = size.split('x').map(Number);
+          return 2 * Math.abs(x / y - w / h) + Math.abs(Math.log(x * y / (w * h)));
+        };
+        res = sizes.sort((a, b) => score(a) - score(b))[0];
+      }
+      res = fitResToBudget(res, m);
+      if (res) parts.push(res);
+    }
+  }
   if (state.mode === 'video' && m) {
     const fps = Number(m.fps || 16);
     const minF = Number(m.frames_minimum || 17);
@@ -642,6 +671,8 @@ function renderModelPickerList() {
     .sort((a, b) => {
       if (a.compatible !== b.compatible) return a.compatible ? -1 : 1;
       if (a.available !== b.available) return a.available ? -1 : 1;
+      const fa = isFastModel(a.model), fb = isFastModel(b.model);
+      if (fa !== fb) return fa ? -1 : 1;
       return String(a.model.name).localeCompare(String(b.model.name));
     });
 
@@ -2443,6 +2474,7 @@ function renderTaskControls() {
   $('extend-controls').classList.toggle('hidden', name !== 'Extend a video');
   $('video-edit-controls').classList.toggle('hidden', !isEditTask);
   $('video-outpaint-controls').classList.toggle('hidden', !isOutpaintTask);
+  $('aspect-select').closest('.chip-control')?.classList.toggle('hidden', isOutpaintTask);
 
   if (isEditTask) {
     const sel = $('video-edit-mode');
@@ -2472,6 +2504,7 @@ function renderTaskControls() {
     $('outpaint-margin-fields').classList.toggle('hidden', outpaintMode !== 'margins');
     renderOutpaintPreview();
   }
+  renderReadout();
 }
 
 function renderOutpaintPreview() {
@@ -2523,7 +2556,7 @@ function setupTaskControls() {
     });
   }
   for (const id of ['outpaint-ratio', 'outpaint-anchor', 'outpaint-top', 'outpaint-bottom', 'outpaint-left', 'outpaint-right']) {
-    $(id).addEventListener('input', () => { renderOutpaintPreview(); saveDraft(); });
+    $(id).addEventListener('input', () => { renderOutpaintPreview(); renderReadout(); saveDraft(); });
   }
   for (const btn of document.querySelectorAll('[data-outpaint-preset]')) {
     btn.addEventListener('click', () => {

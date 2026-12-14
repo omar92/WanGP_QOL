@@ -1,0 +1,125 @@
+# WanGP Studio
+
+**WanGP Studio** is a task-first creative workspace plugin for Wan2GP mounted at `/studio` (and embedded as the **Studio** tab inside Wan2GP). Instead of choosing an internal model architecture first and hunting through its settings, you start by choosing what you want to create (**Video**, **Image**, **Audio**, **Speech**, or **3D**) and what task you want to perform — Studio automatically matches compatible installed models (prioritizing fast/accelerated models) and adapts your aspect ratio, resolution, duration, and inputs cleanly.
+
+All Studio code lives strictly inside [`plugins/studio/`](.) with **zero changes to core Wan2GP** (`wgp.py`, `models/`, `shared/`).
+
+---
+
+## Workspace Layout
+
+Studio is organized as a focused 3-column workspace (with collapsible sidebars and draggable split grips):
+
+- **Top Bar**: Media mode tabs (**Video**, **Image**, **Audio**, **Speech**, **3D**), **Create** panel toggle, live **Queue** pill, **Settings** inspector toggle, and **Light / Dark** theme toggle.
+- **Left — Composer Dock**:
+  - **Task selector** & dynamic **Attachment slots** (drag-and-drop from gallery cards, drag from disk, paste from clipboard, or click to upload).
+  - **Contextual task subpanels** (appear only when relevant: *Overlap frames* for Extend, *Edit mode & Strength* for Video Edit / Image-to-Image, *Outpaint framing* for Image / Video Outpaint).
+  - **Prompt** & collapsible **Negative prompt**, **✦ Enhance prompt** (with **Undo**), **Model picker**, **Generation preset** bar, universal **Size / Quality / Batch / Seed** controls, and live **Computed resolution / frame readout**.
+- **Center — Preview Stage & History Strip**:
+  - Live preview during generation (`Follow generation` toggle + clickable mini preview if browsing history while generating).
+  - Interactive image **zoom / pan**, `100%` / `Fit`, **Focus mode** (`Space` / `Esc`), **Compare** mode (side-by-side or draggable wipe **Slider**), and **Full size** lightbox (`Enter`).
+  - Clean unified action bars under Preview & inside Lightbox (`Extend`/`Animate`, `Edit ▾`, `Tools ▾`, `Restore settings`, `Compare`, `Full size`, `Delete`).
+  - Filterable horizontal **History** strip (`☆` Favorites only, search by prompt/model/filename, filter by media type).
+- **Right — Inspector**:
+  - **Settings** tab: Active preset summary, **Creative LoRAs** (with per-LoRA strength sliders), and **Model settings** (curated + model custom settings with per-model overrides memory).
+  - **Queue** tab: Real-time job status, progress bars, and job cancellation via WebSocket (`/api/events`).
+
+---
+
+## Media Modes & Tasks
+
+### 1. Video Mode
+- **Text to video**: Generate from prompt (optional audio guide if supported).
+- **Animate an image**: Start frame (`image_start`), optional end frame, reference images, or audio drive.
+- **First and last frame**: Interpolate motion between `image_start` and `image_end`.
+- **Reference to video**: Condition video generation on one or more `image_refs`.
+- **Edit a video** (*Video-to-Video / Control*): Guided video editing via `video_guide`. Exposes model-specific **Edit mode** options (e.g., *Denoise Control Video*, *In-Context Guide*, *Transfer Human Motion / Depth / Canny*) and **Strength** (`denoising_strength`), with optional image/video masks and references.
+- **Outpaint a video**: Expand a video canvas using Wan2GP's native spatial outpainting (`video_guide_outpainting` / `video_guide_outpainting_ratio`) across supported models (`LTX-2.3 / 2.5`, `MiniMax H3`, `Wan VACE`; excludes `FastH3`).
+  - **Target aspect mode**: Choose output aspect (`16:9`, `9:16`, `1:1`, `4:3`, `2.39:1`) and video placement anchor (`Center`, `Left`, `Right`, `Top`, `Bottom`).
+  - **Custom margins mode**: Fine-tune `Top %`, `Bottom %`, `Left %`, `Right %` with `+25% all` / `+50% all` presets and a live canvas framing preview.
+- **Extend a video**: Continue an existing video (`video_source`) with an optional **Overlap frames** (`keep_frames_video_source`) setting.
+- **Audio-driven video**: Drive generation from an `audio_guide` (with optional start frame or references).
+- **Remake a video**: Viggle Remake workflow requiring source video + painted reference frames.
+
+### 2. Image Mode
+- **Text to image**: Generate images from prompt.
+- **Edit with references**: Multi-reference editing (`image_refs`) with reference drag-reordering, **Reference sets** (save/load sets in browser storage), and **Previous uploads** picker.
+- **Image to image**: Guided `image_guide` control / restyling with model-aware **Edit mode** and **Strength** (`denoising_strength`).
+- **Inpaint**: Interactive **Mask Painter** (`Paint mask`) supporting brush/eraser, size slider, pointer-down single-click dabs, undo, clear, invert, mask persistence when reopening, and automatic server-side RGBA-to-grayscale normalization (`_normalize_mask_image`).
+- **Outpaint image**: Expand an image canvas cleanly to your selected **Size** tier (`480p` / `720p` / `1080p`) using **Outpaint framing** (Target aspect + anchor, or Custom margins):
+  - Uses native `video_guide_outpainting` on models that support it (`Flux`, `Flux 2`, `Krea 2`, etc.).
+  - Automatically builds a blurred-border padded canvas and grayscale border mask (`_build_padded_outpaint_inputs`) for inpaint-capable models (`Fibo 2.0 Dev`, `Fibo 2.0 Edit Turbo`), scaling the source image proportionally (`LANCZOS`) and capping output dimensions to the model's `resolution_budget`, `max_width`/`max_height`, and `vae_block_size`.
+
+### 3. Audio, Speech & 3D Modes
+- **Audio**: `Text to audio`, `Audio variation` (`audio_guide`).
+- **Speech**: `Text to speech`, `Voice reference` (`audio_guide`).
+- **3D**: `Image to 3D` (`image_refs`), `Text to 3D`.
+
+---
+
+## Preview & Lightbox Action Bars
+
+Quick workflows are grouped under consistent action bars in both the main Preview Stage and the Lightbox:
+
+- **For Videos** — `[ Extend ]  [ Edit ▾ ]  [ Tools ▾ ]`:
+  - **Extend**: Sends video straight to `Extend a video`.
+  - **Edit ▾**: *Edit / Restyle video*, *Outpaint canvas*, *Grab current frame* (extracts the exact frame at the player's current timestamp as `Start Frame`), *Use last frame* (decodes the true terminal frame via FFmpeg).
+  - **Tools ▾**: *Upscale / Interpolate* (opens the dynamic post-processing modal).
+- **For Images** — `[ Animate ]  [ Edit ▾ ]  [ Tools ▾ ]`:
+  - **Animate**: Sends image straight to `Video → Animate an image`.
+  - **Edit ▾**: *Edit with references*, *Inpaint (paint mask)*, *Outpaint canvas*, *Image to image / Control*, *Turn into 3D*.
+  - **Tools ▾**: *Variations* (restores settings with `-1` seed), *Upscale / Face Refine*, *Crop & Resize* (interactive cropper with `Free`, `16:9`, `9:16`, `1:1`, `4:3`, `2.39:1` aspect locks, **Save copy**, and **Crop & Animate**).
+- **Universal Actions**: **Restore settings** (loads model, task, prompt, resolution, exact video frame count, LoRAs, outpaint/edit settings, and attached or missing-recoverable inputs across all media types), **Compare**, **Full size**, and **Delete** (safely moves media + `.json` / `.studio-sources` sidecars into `outputs/.studio-trash`).
+
+---
+
+## Smart Model Selection, Presets & 3-Tier Engine
+
+1. **Tier 1 (Universal Controls)**: Media type, task, attachments, prompt, aspect/outpaint framing, size tier (`480p`/`720p`/`1080p`), duration, quality preset (`Fast`/`Balanced`/`High`), batch size (`1×`–`4×`), seed.
+2. **Tier 2 (Presets & Creative LoRAs)**:
+   - Full **Generation Presets** browser (`Accelerators`, `Built-in presets`, `WanGP user settings`, `My presets`, `Favorites`, `Recent`, `Changed`), search, comparison diff view, and JSON import/export.
+   - **Personal presets** save deltas/links in browser storage cleanly.
+   - **Creative LoRAs** merge safely with accelerator/preset LoRAs and automatically filter out non-setting preset directives (such as `merge_loras`).
+3. **Tier 3 (Model Settings)**: Curated model fields and dynamic `custom_settings` persisted per model/preset in `localStorage`.
+4. **Fast-Model Preference**: When auto-selecting a model for any task (`pickDefaultModel()`), Studio scores compatible installed models and prefers accelerated/fast variants (e.g., `Fibo 2.0 Edit Turbo`, `LTX-2.5 Distilled`) ahead of slower base models unless you explicitly chose another model for that task.
+
+---
+
+## Architecture & File Map
+
+| File | Purpose |
+|---|---|
+| [`plugin.py`](plugin.py) | WanGP plugin registration (`WEB_PATH = "/studio"`, embedded Gradio tab) |
+| [`plugin_info.json`](plugin_info.json) | Plugin metadata & current Studio version |
+| [`api.py`](api.py) | FastAPI routes, Pydantic request schemas, WebSocket `/api/events` |
+| [`service.py`](service.py) | Catalog/capability discovery, settings resolution, mask/outpaint/crop/frame helpers, generation queue, trash/restore |
+| [`web/index.html`](web/index.html) | Workspace shell, composer panels, preview/lightbox bars, Crop & Mask Painter & Upscale/Preset dialogs |
+| [`web/js/app.js`](web/js/app.js) | Client state, draft persistence, task compatibility, live framing previews, cropper, mask painter |
+| [`web/css/studio.css`](web/css/studio.css) | Responsive light/dark studio styling |
+| [`tests/test_studio.py`](tests/test_studio.py) | Unit & API regression suite (19 tests) |
+
+### REST & WebSocket Endpoints (`api.py`)
+
+| Method & Path | Description |
+|---|---|
+| `GET /` & `GET /assets/{name}` | Serves Studio UI HTML and cache-busted JS/CSS assets |
+| `GET /api/catalog` | Lists models, media types, capabilities, edit modes, `max_pixels`, `vae_block_size` |
+| `GET /api/models/{model_type}` | Returns model defaults, presets, installed LoRAs, and Tier 3 field schema |
+| `POST /api/upload` | Uploads reference/guide media into `outputs/studio_uploads/` |
+| `POST /api/generate` | Validates inputs and queues generation batch jobs |
+| `POST /api/enhance` | Runs Wan2GP's native prompt enhancer on the current prompt and attachments |
+| `GET /api/jobs` / `POST /api/jobs/{job_id}/cancel` | Lists active/recent jobs or cancels a running job |
+| `GET /api/gallery` / `GET /api/reference-uploads` | Lists outputs with metadata or uploaded reference images |
+| `POST /api/gallery/crop` | Crops an image in `outputs/` and saves a new copy to the gallery |
+| `POST /api/gallery/{action}` | `settings` (restore), `delete` (trash), `link` (relink refs), `last-frame`, `frame` (timestamped frame extraction) |
+| `GET /api/postprocess/catalog` / `POST /api/postprocess` | Lists and submits spatial/temporal upscalers & refiners |
+| `GET /api/file` | Safely serves media/download files within `outputs/` |
+| `WS /api/events` | Streams real-time `job`, `preview`, `gallery`, and `deleted` events |
+
+---
+
+## Running Tests
+
+```powershell
+env\Scripts\python.exe -m unittest plugins.studio.tests.test_studio
+```

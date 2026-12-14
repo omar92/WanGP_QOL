@@ -1,0 +1,97 @@
+# Version Notes & Changelog
+
+Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked commit by commit.
+
+---
+
+## v0.7.0 (2026-12-14)
+
+**Outpaint Resolution Control, Budget Capping & Fast-Model Priority**
+
+- **Outpaint Size Control & Auto-Downscaling** (`plugins/studio/service.py`):
+  - `_build_padded_outpaint_inputs` now respects the user's selected **Size** tier (`480p` / `720p` / `1080p`) for both Target Aspect and Custom Margins outpainting, proportionally scaling down large source images (`LANCZOS`) to fit clean outputs (e.g. creating a small `720×720` square from a tall portrait).
+  - Added `_model_max_pixels()` and `_fit_dimensions_to_budget()` using each model's `resolution_budget`, `max_width`/`max_height`, and `vae_block_size` so outpaint never triggers `"Resolution ... is outside the accepted range"` errors (e.g. automatically capping `1080p` square on Fibo 2.0's `1.18 MP` budget to `1072×1072`).
+- **Cleaner Outpaint UI & Readout** (`plugins/studio/web/js/app.js`, `plugins/studio/service.py`):
+  - Exposed `max_pixels` and `vae_block_size` in `/api/catalog`.
+  - Hid the redundant top `Aspect` dropdown when `Outpaint image` or `Outpaint a video` is active so **Outpaint framing** is the single place controlling shape.
+  - Updated `renderReadout()` (`fitResToBudget`) to reflect outpaint ratio and model pixel budget accurately before generation.
+- **Prefer Fast Models by Default** (`plugins/studio/web/js/app.js`):
+  - Added `isFastModel()` detection (`accelerated !== 'none'` or turbo/distilled/fast/lightning/flash/schnell variants) and prioritized fast compatible installed models in both `pickDefaultModel()` and `renderModelPickerList()`.
+- **Documentation & Version Notes** (`plugins/studio/README.md`, `plugins/studio/CHANGELOG.md`, `plugins/studio/plugin_info.json`):
+  - Added full Studio documentation, updated plugin version to `0.7.0`, and recorded commit-by-commit release notes.
+- **Tests** (`plugins/studio/tests/test_studio.py`):
+  - Added `test_image_outpaint_resolution_tier_and_budget_cap` (19 tests total passing).
+
+---
+
+## v0.6.0 — `fe330ad` (2026-12-14)
+
+**Video & Image Editing Suite + Unified Action Bars + Mask Normalization** (`fe330ad`: *image settings toolbar*)
+
+- **Video Editing Suite** (`plugins/studio/`):
+  - Added **Extend a video** quick action and contextual **Overlap frames** (`keep_frames_video_source`) control.
+  - Added **Outpaint a video** (`video_guide_outpainting` / `video_guide_outpainting_ratio` with Target Aspect + Anchor placement and Custom Margins + live framing preview) supporting `LTX-2.3/2.5`, `MiniMax H3` (forcing `h3_mask_mode="grouped_rows"`), and `Wan VACE`, while excluding `FastH3`.
+  - Added **Edit a video** (`video_edit` capability + model-aware `video_edit_modes` selector + `denoising_strength` slider), lifting the Viggle-only restriction on `video_guide` without breaking `Remake a video`.
+  - Added **Grab current frame** (`POST /api/gallery/frame`) to extract the video frame at `<video>.currentTime` directly into `Start Frame`.
+- **Image Editing Suite** (`plugins/studio/`):
+  - Added **Outpaint image** (native `video_guide_outpainting` support + blurred-border padded inpaint fallback for inpaint-capable models like Fibo 2.0, with `.studio-sources` restore parity).
+  - Added **Image to image / Control** (`image_edit` + `image_edit_modes` + `denoising_strength`).
+  - Added interactive **Crop & Resize** modal (`POST /api/gallery/crop`) with `Free`, `16:9`, `9:16`, `1:1`, `4:3`, and `2.39:1` aspect presets, **Save copy**, and **Crop & Animate**.
+  - Added **Turn into 3D** 1-click shortcut to `3D → Image to 3D`.
+- **Organized Action Bars**:
+  - Grouped preview and lightbox actions into `[ Extend ] [ Edit ▾ ] [ Tools ▾ ]` (videos) and `[ Animate ] [ Edit ▾ ] [ Tools ▾ ]` (images).
+- **RGBA Inpaint Mask Fix**:
+  - Added `_normalize_mask_image()` in `plugins/studio/service.py` to convert 4-channel RGBA masks exported by browser `<canvas>` into single-channel grayscale (`"L"`) PNGs, fixing `(H, W, 4, 1)` vs `(H, W, 3)` numpy broadcast errors in Wan2GP.
+- **Tests**:
+  - Added regression coverage for Extend, Video Outpaint, Video Edit, timestamped frame extraction, Image Outpaint (native + padded), Image-to-Image, Crop endpoint, and RGBA mask normalization (expanded suite from 10 to 18 tests).
+
+---
+
+## v0.5.0 — `1a3cddd` (2026-12-14)
+
+**Inpaint Mask Painter, Media Parity, Post-Processing & Preset Directive Filtering** (`1a3cddd`: *Add Studio mask painter, media parity, postprocess, and preset directive filtering*)
+
+- **Inpaint Mask Painter**: Added built-in canvas mask painter dialog with brush/eraser tools, single-click dab painting, bounded memory/undo history, invert, clear, mask re-edit persistence, and PNG export (`plugins/studio/web/`).
+- **Video / Audio / 3D Parity**: Generalized `media_settings()`, `delete_media()`, and `.studio-sources` reference linking across video, audio, and 3D outputs, preserving exact video dimensions and exact integer `video_length` frame counts on restore.
+- **Use Last Frame**: Added `POST /api/gallery/last-frame` using FFmpeg EOF decoding (`-update 1`) so variable-framerate clips extract the true terminal frame.
+- **1-Click Upscale & Post-Process**: Added `GET /api/postprocess/catalog` and `POST /api/postprocess` backed by `postprocessing.catalog`, including reference-image parameter uploads (`h3facerefine`, `taomatefvsr`).
+- **Preset Directive Filtering**: Used `split_settings()` when applying presets in `_prepare_settings` to strip non-setting preset directives such as `merge_loras`.
+- **Tests**: Added tests for terminal frame extraction, exact video restore, multi-media reference relinking, postprocess reference parameters, and `merge_loras` filtering (10 tests passing).
+
+---
+
+## v0.4.0 — `4c46747` (2026-12-14)
+
+**Studio Preset Browser, Linked Personal Presets & Accelerator-Safe LoRA Merging** (`4c46747`: *Add Studio preset browser, linked personal presets and accelerator-safe LoRA merging*)
+
+- Added full **Generation Presets** browser (`Accelerators`, `Built-in presets`, `WanGP user settings`, `My presets`, `Favorites`, `Recent`, `Changed`), search, and side-by-side comparison diff view.
+- Added browser-saved **Personal presets** with import/export JSON support and selective section saving (`fields`, `loras`, `size`, `duration`, `prompt`, `seed`, `refs`).
+- Implemented accelerator-safe LoRA merging in `service.py` preventing duplicate/conflicting LoRAs when layering Creative LoRAs on top of preset/accelerator LoRAs (1637-line diff across 6 Studio files; added LoRA & profile refresh unit tests).
+
+---
+
+## v0.3.0 — `586ea22` (2026-12-14)
+
+**Expanded Preview Stage, Creative Actions & Reference Sets** (`586ea22`: *Expand Studio preview, add creative actions and organize reference sets*)
+
+- Added **Focus mode** (`Space` / `Esc`), interactive image **zoom / pan**, `100%` / `Fit`, **Compare** mode with draggable comparison **Slider**, and output **lightbox**.
+- Added one-click creative action buttons (**Variations**, **Edit**, **Animate**, **Inpaint**) and prompt enhancement (`POST /api/enhance`) with **Undo**.
+- Added gallery **favorites** (`☆`/`★`), search/media-type filters, saved browser **Reference sets**, **Previous uploads** browser, and missing-reference recovery/relinking (`POST /api/gallery/link`).
+
+---
+
+## v0.2.0 — `bf78b51` (2026-12-14)
+
+**Initial Standalone Task-First Studio Workspace** (`bf78b51`: *Add standalone task-first Studio workspace, generation previews and image restore*)
+
+- Introduced [`plugins/studio/`](.) mounted at `/studio` and added as the **Studio** tab in Wan2GP.
+- Implemented task-first UI across **Video**, **Image**, **Audio**, **Speech**, and **3D** modes with Smart Model Picker compatibility filtering.
+- Built the **3-tier settings engine** (Universal → Presets/LoRAs → Model-specific overrides), universal resolution/duration adaptation, live JPEG generation previews, WebSocket queue events (`/api/events`), and gallery restore / `.studio-trash` deletion.
+
+---
+
+## v0.1.0 — `f3ae81f` (2026-12-14)
+
+**Showrunner MCP Support & Cross-Process UI Sync** (`f3ae81f`: *Add full Showrunner MCP support and cross-process UI sync*)
+
+- Added MCP toolbox support for **Showrunner** (`plugins/showrunner/toolbox.py`) and cross-process store/API synchronization (`plugins/showrunner/store.py`, `plugins/showrunner/api.py`, `shared/mcp/`) so edits pushed via MCP stay synced with the Web UI without stale cached views.
