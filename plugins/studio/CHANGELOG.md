@@ -4,6 +4,16 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.14.0 (2026-12-15)
+
+**Publish blockers + CSRF + first-run (review batch 1)**
+
+- Plugin metadata completed in the dev tree (date, WanGP version, catalog screenshot), overclaim softened, plugin is uninstallable; README install section and LICENSE.txt synced in.
+- CSRF guard: mutating routes and the events WebSocket refuse cross-origin browser requests; FastAPI docs/openapi endpoints disabled.
+- First-run: text tasks require a prompt before Generate enables; model picker empty states explain whether no model exists, none is installed, or filters hide them; load failures show a persistent error with Retry instead of a dead UI.
+
+---
+
 ## v0.13.1 (2026-12-15)
 
 **Outpaint parity with Media Flow (`GV` on MiniMax H3, denoising strength, source FPS/length/audio, neutral prompt)**

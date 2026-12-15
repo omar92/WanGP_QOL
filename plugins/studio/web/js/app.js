@@ -50,6 +50,7 @@ const state = {
   gallery: [],
   lightboxItem: null,
   pendingAttachSlot: 'image_start',
+  schemaError: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -358,10 +359,24 @@ function renderActiveModelBar() {
   const lost = missingMask || state.attachments.image_refs.some(item => item.missing);
   renderProfileBar();
   const issue = state.loadingProfiles ? 'Reading presets…' : currentSchema() ? profileFailure(activeProfile()) || (missingLora(activeProfile()) ? 'Remove or replace missing LoRAs in Settings.' : '') : '';
-  const message = issue || (missingMask ? 'Missing video mask · Replace or remove it.' : lost ? 'Missing reference · Select a replacement or remove the missing slot.' :
+  const schemaErr = state.schemaError && state.schemaError.model === state.activeModel ? state.schemaError.message : '';
+  const needsPrompt = task && !task[1].length && !$('prompt-input').value.trim() && !patch.prompts.prompt?.trim();
+  const message = issue || schemaErr || (missingMask ? 'Missing video mask · Replace or remove it.' : lost ? 'Missing reference · Select a replacement or remove the missing slot.' :
     !m ? 'No matching model' : conflict || (missing.length
-    ? 'Add ' + missing.map(row => row[2].toLowerCase()).join(' and ') : ''));
-  $('attention').textContent = uploading ? 'Uploading…' : message;
+    ? 'Add ' + missing.map(row => row[2].toLowerCase()).join(' and ')
+    : needsPrompt ? 'Write a prompt first' : ''));
+  const attention = $('attention');
+  if (!uploading && schemaErr && !issue) {
+    attention.textContent = '';
+    const span = document.createElement('span');
+    span.textContent = 'Could not load model settings: ' + schemaErr + ' ';
+    const retry = document.createElement('button');
+    retry.type = 'button'; retry.className = 'small-btn'; retry.textContent = 'Retry';
+    retry.onclick = () => loadSchema(state.activeModel);
+    attention.append(span, retry);
+  } else {
+    attention.textContent = uploading ? 'Uploading…' : message;
+  }
   $('enhance-btn').disabled = enhancing || uploading > 0 || !!issue || lost || !state.schemas.has(state.activeModel);
   $('generate-btn').disabled = Boolean(enhancing || submitting || uploading || message || !state.schemas.has(state.activeModel));
   $('model-picker-btn').title = m?.description || 'Choose a model';
@@ -785,7 +800,15 @@ function renderModelPickerList() {
     details.append(summary, grid);
     list.appendChild(details);
   }
-  if (!groups.length) list.textContent = 'No matching models. Try clearing a filter.';
+  if (!groups.length) {
+    const anyForMode = modelsForMode(state.mode).length;
+    const anyInstalled = modelsForMode(state.mode).some(isModelAvailable);
+    list.textContent = !anyForMode
+      ? 'No ' + state.mode + ' models in your WanGP install yet. Add one from WanGP model download / finetune settings, then reopen Studio.'
+      : !anyInstalled
+        ? 'No installed ' + state.mode + ' model yet — uncheck "Installed" to see downloadable models. Pick one and Studio will warn you before downloading.'
+        : 'No matching models. Try clearing a filter.';
+  }
 }
 
 // Gallery & Lightbox
@@ -1538,6 +1561,7 @@ function bindEvents() {
   };
   $('prompt-input').addEventListener('input', () => {
     $('undo-enhance').classList.toggle('hidden', $('prompt-input').value !== undoEnhancement?.enhanced);
+    renderActiveModelBar();
   });
   $('generate-btn').addEventListener('click', submitGeneration);
   $('prompt-input').addEventListener('keydown', (e) => {
@@ -2551,6 +2575,7 @@ async function importPersonal(file) {
 async function loadSchema(model, refresh = false) {
   const request = ++schemaRequest;
   state.loadingProfiles = true;
+  state.schemaError = null;
   renderActiveModelBar();
   $('profile-refresh').disabled = $('apply-profile').disabled = true;
   try {
@@ -2573,7 +2598,10 @@ async function loadSchema(model, refresh = false) {
   } catch (error) {
     if (request !== schemaRequest) return;
     if (refresh) alert('Could not refresh presets. ' + error.message);
-    else toast(error.message, 'error');
+    else {
+      state.schemaError = { model, message: error.message };
+      toast(error.message, 'error');
+    }
   } finally {
     if (request === schemaRequest) {
       state.loadingProfiles = false;
@@ -3414,6 +3442,14 @@ async function init() {
     setMode(drafts.last?.mode || 'video', drafts.last?.name);
     connectEvents();
   } catch (err) {
+    const attention = $('attention');
+    attention.textContent = '';
+    const span = document.createElement('span');
+    span.textContent = `Studio failed to load: ${err.message} `;
+    const retry = document.createElement('button');
+    retry.type = 'button'; retry.className = 'small-btn'; retry.textContent = 'Retry';
+    retry.onclick = () => location.reload();
+    attention.append(span, retry);
     toast(`Studio failed to load: ${err.message}`, 'error');
   }
 }

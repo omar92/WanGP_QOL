@@ -9,7 +9,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -72,8 +72,28 @@ class PostprocessRequest(BaseModel):
     parameters: dict[str, Any] = Field(default_factory=dict)
 
 
+def _same_origin(headers) -> bool:
+    """CSRF guard: a browser Origin, when present, must match the Host.
+
+    Requests without an Origin (curl, MCP, same-origin GETs) are allowed;
+    cross-site form/fetch posts always carry a foreign Origin and are refused.
+    """
+    origin = headers.get("origin")
+    if not origin:
+        return True
+    from urllib.parse import urlsplit
+    host = (headers.get("host") or "").strip().lower()
+    return bool(host) and urlsplit(origin).netloc.lower() == host
+
+
 def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
-    app = FastAPI(title=title)
+    app = FastAPI(title=title, docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.middleware("http")
+    async def csrf_guard(request: Request, call_next):
+        if request.method not in ("GET", "HEAD", "OPTIONS") and not _same_origin(request.headers):
+            return JSONResponse({"detail": "Cross-origin request refused."}, status_code=403)
+        return await call_next(request)
 
     @app.exception_handler(SessionUnavailable)
     async def unavailable(request, error):
@@ -222,6 +242,9 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
 
     @app.websocket("/api/events")
     async def events(socket: WebSocket):
+        if not _same_origin(getattr(socket, "headers", {})):
+            await socket.close(code=1008)
+            return
         await socket.accept()
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue(maxsize=256)

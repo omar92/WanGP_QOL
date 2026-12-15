@@ -10,9 +10,9 @@ import gradio as gr
 
 from shared.utils.plugins import WAN2GPPlugin
 
-PlugIn_Name = "Studio"
-PlugIn_Id = "Studio"
-WEB_PATH = "/studio"
+PlugIn_Name = "Studio Dev"
+PlugIn_Id = "StudioDev"
+WEB_PATH = "/studio-dev"
 
 
 class StudioPlugin(WAN2GPPlugin):

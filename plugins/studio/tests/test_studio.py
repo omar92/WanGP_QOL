@@ -735,6 +735,30 @@ class StudioTests(TestCase):
                 "model_type": "example", "advanced_overrides": {"style": 3},
             })
 
+    def test_csrf_origin_guard_and_no_docs(self):
+        from plugins.studio.api import _same_origin
+
+        self.assertFalse(_same_origin({"origin": "null"}))
+        self.assertFalse(_same_origin({"origin": "null", "host": ""}))
+        client = TestClient(create_app(self.service))
+        # Cross-site POST (foreign or null Origin) is refused before reaching the route.
+        res = client.post("/api/jobs/nope/cancel", headers={"Origin": "https://evil.example"})
+        self.assertEqual(res.status_code, 403)
+        res = client.post("/api/jobs/nope/cancel", headers={"Origin": "null"})
+        self.assertEqual(res.status_code, 403)
+        # Same-origin and Origin-less requests pass the guard (route may 404).
+        res = client.post("/api/jobs/nope/cancel", headers={"Origin": "http://testserver"})
+        self.assertNotEqual(res.status_code, 403)
+        res = client.post("/api/jobs/nope/cancel")
+        self.assertNotEqual(res.status_code, 403)
+        # Cross-origin WebSocket connections are refused.
+        with self.assertRaises(Exception):
+            with client.websocket_connect("/api/events", headers={"Origin": "https://evil.example"}):
+                pass
+        # FastAPI docs/openapi are not exposed.
+        self.assertEqual(client.get("/docs").status_code, 404)
+        self.assertEqual(client.get("/openapi.json").status_code, 404)
+
     def test_plugin_version_matches_plugin_info(self):
         from plugins.studio.plugin import StudioPlugin
         info = json.loads((Path(__file__).parents[1] / "plugin_info.json").read_text(encoding="utf-8"))
