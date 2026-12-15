@@ -168,6 +168,17 @@
           <span class="readout muted" id="computed-readout"></span>
         </div>
 
+        <div id="image-workflow" class="task-subpanel hidden">
+          <strong id="image-workflow-title"></strong>
+          <span id="image-workflow-help" class="muted"></span>
+          <label id="image-frame-row" class="chip-control">Framing
+            <select id="image-framing">
+              <option value="source">Match original</option>
+              <option value="model">Original aspect · model budget</option>
+              <option value="manual">Custom aspect and size</option>
+            </select>
+          </label>
+        </div>
         <div id="upscale-controls" class="task-subpanel hidden">
           <div class="upscale-row">
             <label class="chip-control">Scale
@@ -320,7 +331,7 @@
             <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Tools ▾</button>
             <div class="menu-popover hidden" role="menu">
               <button type="button" role="menuitem" data-image-action="variation">Variations</button>
-              <button type="button" role="menuitem" data-image-action="upscale">Upscale / Face Refine</button>
+              <button type="button" role="menuitem" data-image-action="upscale">Upscale &amp; Post-Process</button>
               <button type="button" role="menuitem" data-image-action="ai-upscale">AI Upscale</button>
               <button type="button" role="menuitem" data-image-action="crop">Crop &amp; Resize</button>
             </div>
@@ -533,7 +544,7 @@
             <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Tools ▾</button>
             <div class="menu-popover hidden" role="menu">
               <button type="button" role="menuitem" data-image-action="variation">Variations</button>
-              <button type="button" role="menuitem" data-image-action="upscale">Upscale / Face Refine</button>
+              <button type="button" role="menuitem" data-image-action="upscale">Upscale &amp; Post-Process</button>
               <button type="button" role="menuitem" data-image-action="ai-upscale">AI Upscale</button>
               <button type="button" role="menuitem" data-image-action="crop">Crop &amp; Resize</button>
             </div>
@@ -571,12 +582,14 @@
         <button type="button" id="mask-brush-btn" class="small-btn active" aria-pressed="true">Brush</button>
         <button type="button" id="mask-eraser-btn" class="small-btn" aria-pressed="false">Eraser</button>
         <label class="chip-control">
-          <span>Size</span>
+          <span id="brush-size-label">44 px</span>
           <input type="range" id="mask-size" min="8" max="140" value="44">
         </label>
       </div>
       <div class="mask-tools-group">
         <button type="button" id="mask-undo-btn" class="small-btn">Undo</button>
+        <button type="button" id="mask-redo-btn" class="small-btn">Redo</button>
+        <label class="chip-control">Overlay <input id="mask-opacity" type="range" min="10" max="100" value="72"></label>
         <button type="button" id="mask-invert-btn" class="small-btn">Invert</button>
         <button type="button" id="mask-clear-btn" class="small-btn">Clear</button>
       </div>
@@ -588,7 +601,7 @@
       </div>
     </div>
     <div class="dialog-head profile-footer">
-      <span class="muted">Paint over areas to regenerate. The red overlay becomes white in the saved mask.</span>
+      <span class="muted">Paint the area to replace. Ctrl+Z undoes a stroke. Ctrl+Y redoes it.</span>
       <div class="mask-tools-group">
         <button type="button" class="small-btn" data-close-dialog="mask-painter">Cancel</button>
         <button type="button" id="mask-apply-btn" class="primary-btn">Apply Mask</button>
@@ -606,11 +619,16 @@
       <button type="button" class="icon-btn" data-close-dialog="upscale-dialog" aria-label="Close upscale dialog">Close</button>
     </div>
     <form id="upscale-form" class="upscale-body">
+      <div class="upscale-row">
+        <input type="search" id="processor-search" aria-label="Filter processors" placeholder="Search processors">
+        <label><input id="processor-installed" type="checkbox"> Installed only</label>
+      </div>
       <div class="field-stack">
-        <span class="field-label">Processor</span>
+        <span class="field-label" id="processor-count">Processor</span>
         <select id="upscale-process" class="hidden" aria-hidden="true" tabindex="-1"></select>
         <div id="upscale-cards" class="upscale-cards" role="listbox" aria-label="Choose upscaler"></div>
       </div>
+      <strong id="processor-output" aria-live="polite"></strong>
       <p class="muted" id="upscale-desc"></p>
       <div id="upscale-params" class="tier3-fields"></div>
       <div class="section-head">
@@ -636,6 +654,8 @@
         <button type="button" class="small-btn" data-crop-aspect="9:16" aria-pressed="false">9:16</button>
         <button type="button" class="small-btn" data-crop-aspect="1:1" aria-pressed="false">1:1</button>
         <button type="button" class="small-btn" data-crop-aspect="4:3" aria-pressed="false">4:3</button>
+        <button type="button" class="small-btn" data-crop-aspect="4:5" aria-pressed="false">4:5</button>
+        <button type="button" class="small-btn" data-crop-aspect="3:2" aria-pressed="false">3:2</button>
         <button type="button" class="small-btn" data-crop-aspect="2.39:1" aria-pressed="false">2.39:1</button>
       </div>
       <span class="muted" id="crop-size-readout"></span>
@@ -644,11 +664,18 @@
       <canvas id="crop-canvas"></canvas>
     </div>
     <div class="dialog-head profile-footer">
-      <span class="muted">Drag to move or drag corners to resize crop box.</span>
+      <div class="crop-output">
+        <label>Width <input id="crop-width" type="number" min="1" step="1"></label>
+        <label>Height <input id="crop-height" type="number" min="1" step="1"></label>
+        <label><input id="crop-lock" type="checkbox" checked> Keep ratio</label>
+        <button type="button" id="crop-reset" class="small-btn">Reset</button>
+        <span class="muted" id="crop-note" role="status"></span>
+      </div>
       <div class="mask-tools-group">
         <button type="button" class="small-btn" data-close-dialog="crop-dialog">Cancel</button>
+        <button type="button" id="crop-edit-btn" class="small-btn" data-mode-required="image" data-cap-required="ai_edit">Crop &amp; AI Edit</button>
         <button type="button" id="crop-save-btn" class="small-btn">Save copy</button>
-        <button type="button" id="crop-animate-btn" class="primary-btn">Crop &amp; Animate</button>
+        <button type="button" id="crop-animate-btn" data-mode-required="video" data-cap-required="start_frame" class="primary-btn">Crop &amp; Animate</button>
       </div>
     </div>
   </dialog>

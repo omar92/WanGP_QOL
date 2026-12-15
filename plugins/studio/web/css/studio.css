@@ -1349,3 +1349,27 @@ dialog.crop-dialog { width: min(880px, 95vw); }
 .editor-role small { display: block; color: var(--warn); }
 .menu-popover:has([data-image-action="AI Edit"]) { max-height: min(55vh, 420px); overflow-y: auto; min-width: 224px; }
 .menu-popover [data-image-action="Character Swap"] { color: var(--accent); }
+
+#image-workflow { font-size: 12px; line-height: 1.5; }
+#image-workflow-title { color: var(--accent); }
+#image-frame-row { flex-wrap: wrap; gap: 6px; }
+#image-frame-row select { max-width: 100%; }
+#outpaint-preview-inner { background-size: 100% 100%; }
+#mask-opacity { width: 76px; }
+#processor-search { flex: 1; min-width: 120px; padding: 8px; }
+#upscale-form .upscale-row { align-items: center; font-size: 12px; }
+#upscale-form .field-stack:has(#upscale-cards) { min-height: 150px; }
+#crop-dialog .profile-footer, .crop-output, .crop-toolbar, #crop-aspect-btns { flex-wrap: wrap; gap: 8px; }
+.crop-output { display: flex; align-items: center; font-size: 12px; }
+.crop-output input[type=number] { width: 84px; padding: 6px; }
+#crop-note { flex-basis: 100%; }
+#crop-dialog { overflow-y: auto; }
+#crop-dialog .mask-stage { min-height: 140px; }
+#crop-dialog #crop-canvas { max-height: min(48vh, 460px); }
+#mask-painter .dialog-toolbar { flex-wrap: wrap; gap: 6px; }
+#mask-painter { overflow-y: auto; }
+
+#processor-output { color: var(--accent); font-size: 13px; }
+#processor-output:empty { display: none; }
+#mask-painter #mask-base-canvas { max-height: min(55vh, 640px); }
+#mask-painter .mask-stage { align-items: safe center; }

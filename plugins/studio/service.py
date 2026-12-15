@@ -722,6 +722,7 @@ class StudioService:
                     "video_edit_modes": _video_edit_choices(model_def),
                     "image_edit_modes": _image_edit_choices(model_def),
                     "editor": _editor(model_def, meta),
+                    "image_reference_modes": _declared_choice_values(model_def.get("image_ref_choices")),
                     "upscale_route": _upscale_route(model_def, meta),
                     "max_width": model_def.get("max_width"),
                     "max_height": model_def.get("max_height"),
@@ -1057,13 +1058,25 @@ class StudioService:
         return dict(resolution=f"{width}x{height}", edit_route=editor["route"], source=f"{w}x{h}")
 
     def _resolve_output(self, payload, model_def, media_type):
+        """Resolve output geometry without generating media or writing masks."""
         if payload.get("task_name") in EDIT_TASKS:
             return self._edit_plan(payload, model_def)
         if payload.get("task_name") == "AI Upscale":
             return self._upscale_plan(payload, model_def)
-        """Resolve output geometry and timing without materializing masks or submitting jobs."""
         if media_type not in ("image", "video"):
             return {}
+        framing = payload.get("image_framing")
+        if (media_type == "image" and framing in ("source", "model")
+                and payload.get("task_name") in ("Edit with references", "Image to image", "Inpaint")):
+            attachments = payload.get("attachments") or {}
+            refs = attachments.get("image_refs") or []
+            source = refs[0] if payload["task_name"] == "Edit with references" and isinstance(refs, list) and refs else attachments.get("image_guide")
+            if not isinstance(source, str) or not source:
+                raise ValueError("Add a source image to calculate framing.")
+            w, h = self._guide_size({"attachments": {"image_guide": source}}, "image")
+            ratio = math.sqrt(_upscale_limits(model_def)["pixels"] / (w * h)) if framing == "model" else 1
+            tw, th = _fit_dimensions_to_budget(round(w*ratio), round(h*ratio), model_def, upscale=True)
+            return {"source": f"{w}x{h}", "resolution": f"{tw}x{th}"}
         settings = {}
         tier = str(payload.get("resolution_tier") or "720p")
         aspect = str(payload.get("aspect") or "16:9")
@@ -1406,6 +1419,8 @@ class StudioService:
                     raise ValueError(f"Reference images must be a list of at most {MAX_REFERENCE_IMAGES} files.")
                 settings["image_refs"] = [attachment_path("image_refs", p) for p in refs if p]
                 ref_mode = payload.get("reference_mode")
+                if task_name == "Edit with references" and not ref_mode:
+                    ref_mode = "KI" if payload.get("image_framing") in ("source", "model") else ""
                 if media_type == "image" and ref_mode in _declared_choice_values(model_def.get("image_ref_choices")):
                     settings["video_prompt_type"] = ref_mode
             else:
@@ -1593,6 +1608,9 @@ class StudioService:
             }
             if payload.get("task_name") in EDIT_TASKS:
                 record["edit_source"] = payload["attachments"]["image_refs"][0]
+            elif media_type == "image" and payload.get("task_name") in ("Edit with references", "Image to image", "Inpaint"):
+                inputs = payload.get("attachments") or {}
+                record["edit_source"] = inputs.get("image_guide") or (inputs.get("image_refs") or [None])[0]
             if upscale:
                 record.update(upscale_source=payload["attachments"]["image_guide"], upscale_target=settings["resolution"])
             with self._lock:
@@ -2141,17 +2159,28 @@ class StudioService:
                 fn = getattr(module, "upsampler_handlers", None)
                 if fn:
                     handlers += list(fn(getattr(module, "UPSAMPLER_TYPE_POSTPROCESSING", kind), True))
-            wanted = label.casefold()
+            wanted = label.strip().casefold()
+            if wanted == "lanczos":
+                return False
+            if not wanted:
+                return None
+            # A processor may offer several checkpoint variants (e.g. BF16 and INT8).
+            matched = False
             for handler in handlers:
                 inventory_fn = getattr(handler, "query_checkpoint_inventory", None)
                 if not inventory_fn:
                     continue
                 for entry in inventory_fn() or []:
-                    name = str(entry.get("name", ""))
-                    variant = str(entry.get("variant", ""))
-                    if name.casefold() not in wanted and wanted not in name.casefold():
+                    name = str(entry.get("name") or "").strip().casefold()
+                    variant = str(entry.get("variant") or "").casefold()
+                    if not name:
                         continue
-                    if variant and variant.casefold() not in wanted and "seedvr2" in wanted:
+                    if "pid upsampler" in name:
+                        if not variant or variant not in wanted or name != wanted.replace(variant, "").replace("  ", " "):
+                            continue
+                    elif name not in wanted:
+                        continue
+                    if variant and variant not in wanted and "seedvr2" in wanted:
                         continue
                     files = []
                     for download_def in entry.get("download_defs", []):
@@ -2160,12 +2189,11 @@ class StudioService:
                     if not files:
                         continue
                     root = Path(__file__).resolve().parents[2]
-                    search_dirs = [root / "ckpts", root / "models", root]
-                    for filename in files:
-                        found = any((d / filename).is_file() or any(d.rglob(filename)) for d in search_dirs[:2] if d.is_dir())
-                        if not found:
-                            return True
-                    return False
+                    matched = True
+                    search_dirs = [root / "ckpts", root / "models"]
+                    if all(any((d / f).is_file() or any(d.rglob(f)) for d in search_dirs if d.is_dir()) for f in files):
+                        return False
+            return True if matched else None
         except Exception:
             return None
         return None
@@ -2236,6 +2264,7 @@ class StudioService:
         record = {
             "id": job_id,
             "model_type": process_id,
+            "edit_source": name if kind == "image" else None,
             "model_name": process.get("label") or process_id,
             "media_type": kind,
             "prompt": f"{process.get('label') or process_id}: {path.name}"[:160],
@@ -2310,6 +2339,14 @@ class StudioService:
                         }
                 except Exception:
                     meta = {}
+                if kind == "image":
+                    from PIL import Image
+                    try:
+                        with Image.open(path) as img:
+                            w, h = img.size[::-1] if img.getexif().get(274) in (5, 6, 7, 8) else img.size
+                            meta["dimensions"] = f"{w}x{h}"
+                    except (OSError, ValueError, Image.DecompressionBombError):
+                        pass
                 with self._lock:
                     if len(self._gallery_meta_cache) >= 1000:
                         self._gallery_meta_cache.pop(next(iter(self._gallery_meta_cache)))
@@ -2323,6 +2360,7 @@ class StudioService:
                     "size": size,
                     "revision": str(mtime_ns),
                     "mtime": mtime,
+                    "dimensions": meta.pop("dimensions", None),
                     "settings": meta,
                 }
             )
@@ -2382,7 +2420,8 @@ class StudioService:
             mask.save(mask_out, format="PNG")
         return str(padded_out), str(mask_out)
 
-    def crop_image(self, name: str, revision: str, x: int, y: int, width: int, height: int) -> dict[str, Any]:
+    def crop_image(self, name: str, revision: str, x: int, y: int, width: int, height: int,
+                   output_width: int | None = None, output_height: int | None = None) -> dict[str, Any]:
         from PIL import Image
 
         path, _ = self._gallery_media(name, revision, allowed_kinds=("image",))
@@ -2395,8 +2434,14 @@ class StudioService:
             h = max(16, min(int(height), img.height - y0))
             cropped = img.crop((x0, y0, x0 + w, y0 + h))
             if cropped.mode not in ("RGB", "RGBA", "L"):
-                cropped = cropped.convert("RGB")
-            out = self.outputs_dir() / f"{path.stem}-crop-{uuid.uuid4().hex[:6]}.png"
+                cropped = cropped.convert("RGBA" if "transparency" in cropped.info or "A" in cropped.getbands() else "RGB")
+            if output_width is not None or output_height is not None:
+                ow = output_width if output_width is not None else max(1, round(w * output_height / h))
+                oh = output_height if output_height is not None else max(1, round(h * output_width / w))
+                if min(ow, oh) < 1 or ow * oh > MAX_IMAGE_PIXELS:
+                    raise ValueError("Choose positive output dimensions up to 100 megapixels.")
+                cropped = cropped.resize((ow, oh), Image.Resampling.LANCZOS)
+            out = self.outputs_dir() / f"{path.stem[:90]}-crop-{uuid.uuid4().hex[:8]}.png"
             cropped.save(out, format="PNG")
         stat = out.stat()
         rel = out.relative_to(self.outputs_dir()).as_posix()
@@ -2409,6 +2454,7 @@ class StudioService:
             "size": stat.st_size,
             "revision": str(stat.st_mtime_ns),
             "mtime": stat.st_mtime,
+            "dimensions": f"{cropped.width}x{cropped.height}",
             "settings": {},
         }
 

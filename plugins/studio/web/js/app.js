@@ -172,7 +172,7 @@ const tasks = {
   speech: [['Text to speech', [], []], ['Voice reference', ['audio_guide'], []]],
   '3d': [['Image to 3D', ['image_refs'], []], ['Text to 3D', [], []]],
 };
-const draftFields = ['editor-size','editor-strength','prompt-input', 'neg-prompt-input', 'aspect-select', 'res-tier-select',
+const draftFields = ['image-framing','editor-size','editor-strength','prompt-input', 'neg-prompt-input', 'aspect-select', 'res-tier-select',
   'duration-select', 'quality-select', 'seed-input', 'batch-select',
   'extend-keep-frames', 'video-edit-mode', 'video-edit-strength',
   'outpaint-ratio', 'outpaint-anchor', 'outpaint-top', 'outpaint-bottom', 'outpaint-left', 'outpaint-right'];
@@ -411,6 +411,10 @@ function outputRequest() {
     video_length: restoredFrames(),
     duration_s: parseFloat($('duration-select').value || '5'),
   };
+  if (sourceFraming()) {
+    payload.image_framing = $('image-framing').value;
+    payload.attachments = {image_refs:state.attachments.image_refs.map(r => r.path), image_guide:state.attachments.image_guide?.path};
+  }
   if (editKind()) {
     payload.attachments = {image_refs:state.attachments.image_refs.map(ref => ref.path)};
     payload.edit_size = $('editor-size').value;
@@ -490,6 +494,7 @@ function renderReadout() {
   $('computed-readout').textContent = '';
   if (!model || !['image','video'].includes(state.mode)) return;
   if (editKind() && !hasInput('image_refs')) return;
+  if (sourceFraming() && !hasInput(task[1][0])) return;
   const request = outputRequest();
   if (request.video_outpaint_mode === 'margins') {
     const key = state.mode + '_guide';
@@ -837,6 +842,15 @@ function renderModelPickerList() {
       card.className = `model-card ${model.model_type === state.activeModel ? 'selected' : ''} ${compatible ? '' : 'incompatible'}`;
       const caps = model.capabilities || {};
       const badges = [];
+      if (!editKind() && !isUpscale() && state.mode === 'image') {
+        if (available) badges.push('<span class="badge ok">Installed</span>');
+        if (model.availability?.status === 'partial') badges.push('<span class="badge warn">Partially installed</span>');
+        const limits = model.upscale_limits;
+        if (limits) badges.push('<span class="badge">' + (limits.pixels / 1e6).toFixed(2) + (limits.fallback ? ' MP default' : ' MP recommended') + '</span>');
+        if (task[0] === 'Outpaint image' && compatible)
+          badges.push('<span class="badge">' + (caps.image_outpaint_native ? 'Native extension' : 'Padded inpaint') + '</span>');
+        if (caps.single_reference && caps.ref_images) badges.push('<span class="badge">One reference</span>');
+      }
       if (editKind()) {
         card.disabled = !compatible;
         if (available) badges.push('<span class="badge ok">Installed</span>');
@@ -881,7 +895,7 @@ function renderModelPickerList() {
       if (caps.video_outpaint || caps.image_outpaint) badges.push('<span class="badge">Outpaint</span>');
       if (caps.loras) badges.push('<span class="badge">LoRA</span>');
       if (model.accelerated && model.accelerated !== 'none') badges.push('<span class="badge ok">Fast</span>');
-      if (!available && !(editKind() && model.availability?.status === 'partial')) badges.push('<span class="badge warn">Download needed</span>');
+      if (!available && !(state.mode === 'image' && !isUpscale() && model.availability?.status === 'partial')) badges.push('<span class="badge warn">Download needed</span>');
       if (!compatible) badges.push(`<span class="badge warn">${escapeHtml(missing.join(', '))}</span>`);
       card.innerHTML = `
         <div class="media-title">${escapeHtml(model.name || model.model_type)}</div>
@@ -959,6 +973,7 @@ function renderLivePreview() {
   });
   for (const id of ['star-result', 'download-result']) $(id).classList.toggle('hidden', !!job || !previewItem);
   if (previewItem) {
+    updateImageActions(document.querySelector('.image-actions'), previewItem);
     $('download-result').href = 'api/file?download=true&path=' + encodeURIComponent(previewItem.path);
     $('star-result').textContent = starred.has(previewItem.path) ? '★' : '☆';
   }
@@ -1114,7 +1129,18 @@ function renderGallery() {
   } else preview(selected || items[0]);
 }
 
+function updateImageActions(container, item) {
+  const missing = item.kind === 'image' && !item.settings?.model_type;
+  for (const button of container.querySelectorAll('.restore-image,[data-image-action="variation"]')) {
+    button.disabled = missing;
+    button.title = missing ? 'No generation settings in this image. Use AI Edit instead.' :
+      button.classList.contains('restore-image') ? 'Load model, prompt and settings' : 'Reuse settings with a random seed';
+  }
+}
+
 function openLightbox(item) {
+  updateImageActions($('lightbox'), item);
+  $('lb-remix-btn').disabled = !item.settings?.prompt && item.settings?.seed == null;
   state.lightboxItem = item;
   const url = `api/file?path=${encodeURIComponent(item.path)}`;
   $('lightbox-title').textContent = item.name;
@@ -1144,7 +1170,7 @@ function openLightbox(item) {
   const s = item.settings || {};
   $('lightbox-details').innerHTML = `
     <div><strong>Model:</strong> ${escapeHtml(s.model_type || 'Unknown')}</div>
-    ${s.resolution ? `<div><strong>Resolution:</strong> ${escapeHtml(s.resolution)}</div>` : ''}
+    ${(item.dimensions || s.resolution) ? `<div><strong>Resolution:</strong> ${escapeHtml(item.dimensions || s.resolution)}</div>` : ''}
     ${s.seed != null ? `<div><strong>Seed:</strong> ${escapeHtml(String(s.seed))}</div>` : ''}
     ${s.prompt ? `<div><strong>Prompt:</strong><p class="muted">${escapeHtml(s.prompt)}</p></div>` : ''}
   `;
@@ -1294,9 +1320,12 @@ function generationPayload() {
   } else if (taskName === 'Edit a video') {
     if ($('video-edit-mode').value) payload.video_edit_mode = $('video-edit-mode').value;
     payload.denoising_strength = parseFloat($('video-edit-strength').value || '0.75');
+  } else if (taskName === 'Edit with references' && !payload.reference_mode) {
+    const mode = $('image-framing').value === 'manual' ? 'I' : 'KI';
+    if (getActiveModelRecord().image_reference_modes?.includes(mode)) payload.reference_mode = mode;
   } else if (taskName === 'Image to image') {
     if ($('video-edit-mode').value) payload.image_edit_mode = $('video-edit-mode').value;
-    payload.denoising_strength = parseFloat($('video-edit-strength').value || '0.75');
+    if (payload.image_edit_mode?.includes('G')) payload.denoising_strength = parseFloat($('video-edit-strength').value || '0.75');
   }
   return payload;
 }
@@ -1545,6 +1574,7 @@ async function restoreSettings(saved, item) {
   const tier = Object.keys(STANDARD_RES[aspect]).find(key => STANDARD_RES[aspect][key] === resolution);
   const values = {
     ...initial,
+    'image-framing': 'manual',
     'editor-size': saved.edit_size || 'source',
     'prompt-input': saved.prompt || '',
     'neg-prompt-input': saved.negative_prompt || '',
@@ -1671,6 +1701,12 @@ function bindEvents() {
     if (['upscale-tiled','upscale-scale','upscale-custom'].includes(event.target.id)) renderReadout();
   };
   $('editor-size').onchange = renderReadout;
+  $('image-framing').onchange = () => {
+    state.referenceMode = '';
+    if (state.restored) delete state.restored.referenceMode;
+    renderTaskControls();
+    saveDraft();
+  };
   $('build-edit').onclick = () => {
     $('prompt-input').value = buildEditPrompt();
     $('prompt-input').dataset.built = $('prompt-input').value;
@@ -1848,19 +1884,20 @@ function bindEvents() {
   });
 
   // Lightbox actions
-  $('lb-remix-btn').addEventListener('click', () => {
+  $('lb-remix-btn').addEventListener('click', async () => {
     const s = state.lightboxItem?.settings;
     if (!s?.prompt && s?.seed == null) return toast('No saved prompt or seed.');
     const found = state.models.find(m => m.model_type === s.model_type);
-    if (found && found.media_type !== state.mode) setMode(found.media_type);
-    if (found && modelCompatibility(found).compatible) selectModel(found.model_type);
+    if (found && found.media_type !== state.mode) await setMode(found.media_type);
+    if (found && modelCompatibility(found).compatible) await selectModel(found.model_type);
     $('prompt-input').value = s.prompt || '';
     $('neg-prompt-input').value = s.negative_prompt || '';
     $('neg-prompt-input').classList.toggle('hidden', !s.negative_prompt);
     $('seed-input').value = String(s.seed ?? -1);
     saveDraft();
     $('lightbox').close();
-    toast('Loaded prompt & settings into Studio.');
+    renderActiveModelBar();
+    toast('Loaded prompt and seed.');
   });
 }
 
@@ -2818,6 +2855,7 @@ const maskState = { mode: 'brush', history: [], pointer: null, baseline: documen
 
 // Work in strips to avoid allocating full-size pixel buffers for large images.
 function maskPixels(ctx, operation) {
+  let painted = false;
   const {width, height} = ctx.canvas;
   for (let y = 0; y < height; y += 128) {
     const pixels = ctx.getImageData(0, y, width, Math.min(128, height - y));
@@ -2825,6 +2863,7 @@ function maskPixels(ctx, operation) {
     for (let i = 0; i < d.length; i += 4) {
       if (operation === 'export') {
         d[i] = d[i+1] = d[i+2] = d[i+3] > 20 ? 255 : 0;
+        painted ||= d[i] === 255;
         d[i+3] = 255;
       } else {
         const selected = operation === 'invert' ? d[i+3] <= 20 :
@@ -2836,6 +2875,7 @@ function maskPixels(ctx, operation) {
     }
     ctx.putImageData(pixels, 0, y);
   }
+  return painted;
 }
 
 async function openMaskPainter() {
@@ -2865,6 +2905,8 @@ async function openMaskPainter() {
     }
     maskState.history = [];
     maskState.pointer = null;
+    maskState.redo = [];
+    $('mask-undo-btn').disabled = $('mask-redo-btn').disabled = true;
     $('mask-brush-btn').click();
     $('mask-painter').showModal();
   } catch {
@@ -2879,6 +2921,7 @@ function setupMaskPainter() {
   const dialog = $('mask-painter');
   dialog.onclose = () => {
     maskState.history = [];
+    maskState.redo = [];
     maskState.pointer = null;
     draw.width = maskState.baseline.width = $('mask-base-canvas').width = 0;
   };
@@ -2917,12 +2960,25 @@ function setupMaskPainter() {
     context.restore();
   }
 
+  $('mask-size').oninput = e => { $('brush-size-label').textContent = e.target.value + ' px'; };
+  $('mask-opacity').oninput = e => { draw.style.opacity = e.target.value / 100; };
+  dialog.addEventListener('keydown', e => {
+    if (!(e.ctrlKey || e.metaKey) || !['z','y'].includes(e.key.toLowerCase())) return;
+    e.preventDefault();
+    $(e.key.toLowerCase() === 'y' || e.shiftKey ? 'mask-redo-btn' : 'mask-undo-btn').click();
+  });
+  function historyButtons() {
+    $('mask-undo-btn').disabled = !maskState.history.length;
+    $('mask-redo-btn').disabled = !maskState.redo.length;
+  }
   function record(action) {
+    maskState.redo = [];
     const history = maskState.history;
     // Fold old operations into one baseline, regardless of the source resolution.
     while (history.length >= 25 || history.reduce((n,a) => n + (a.points?.length || 0), 0) > 200000)
       paint(baseline, history.shift());
     history.push(action);
+    historyButtons();
     paint(ctx, action);
   }
   const point = e => {
@@ -2946,10 +3002,19 @@ function setupMaskPainter() {
     if (maskState.pointer === e.pointerId) maskState.pointer = null;
   };
   $('mask-undo-btn').onclick = () => {
-    if (maskState.pointer != null || !maskState.history.pop()) return;
+    if (maskState.pointer != null || !maskState.history.length) return;
+    maskState.redo.push(maskState.history.pop());
+    historyButtons();
     ctx.clearRect(0,0,draw.width,draw.height);
     ctx.drawImage(maskState.baseline,0,0);
     for (const action of maskState.history) paint(ctx,action);
+  };
+  $('mask-redo-btn').onclick = () => {
+    if (maskState.pointer != null || !maskState.redo.length) return;
+    const action = maskState.redo.pop();
+    maskState.history.push(action);
+    paint(ctx, action);
+    historyButtons();
   };
   for (const mode of ['clear','invert']) {
     $('mask-' + mode + '-btn').onclick = () => {
@@ -2965,7 +3030,7 @@ function setupMaskPainter() {
       out.height = draw.height;
       const output = out.getContext('2d', {willReadFrequently:true});
       output.drawImage(draw,0,0);
-      maskPixels(output,'export');
+      if (!maskPixels(output,'export')) throw Error('Paint an area to regenerate before applying the mask.');
       const blob = await new Promise(resolve => out.toBlob(resolve,'image/png'));
       if (!blob) throw Error('Failed to encode mask PNG.');
       await uploadFileForSlot(new File([blob], 'inpaint-mask.png', {type:'image/png'}), 'image_mask');
@@ -2976,6 +3041,7 @@ function setupMaskPainter() {
     } finally {
       out.width = 0;
       controls.forEach(b => b.disabled = false);
+      historyButtons();
     }
   };
 }
@@ -3199,6 +3265,36 @@ function renderEditor() {
   }
 }
 
+function sourceFraming() {
+  return ['Inpaint','Image to image','Edit with references'].includes(task?.[0]);
+}
+
+function renderImageWorkflow() {
+  const name = task?.[0];
+  const model = getActiveModelRecord();
+  const caps = model?.capabilities || {};
+  const strength = $('video-edit-mode').value.includes('G');
+  $('video-edit-strength').closest('label').classList.toggle('hidden', name === 'Image to image' && !strength);
+  const guide = {
+    'Text to image':'Describe the subject, scene and lighting. Use the generation preset to change speed or quality.',
+    'Edit with references':'Add the main image first. Drag the remaining images into prompt order. Some models keep the first image’s proportions.',
+    'Image to image':strength ? 'Lower strength preserves more of the input. Higher strength gives the model more freedom.' :
+      'This control mode does not use adjustable denoising. Choose a mode that supports it to change strength.',
+    'Inpaint':'Paint the region to replace, then describe what should appear there. Reopen Paint mask to refine it.',
+    'Outpaint image':(caps.image_outpaint_native ? 'Native canvas extension. ' : 'Studio pads the image and masks the new area. ') +
+      'Choose a wider or taller canvas, or set each margin as a percentage of the original.',
+    'Image to 3D':'Use a clear subject with a simple background. Include the full silhouette and avoid cropped edges.',
+    'Animate an image':'The picture becomes the first frame. Describe subject motion, camera movement and timing.',
+  }[name];
+  $('image-workflow').classList.toggle('hidden', !guide);
+  if (!guide) return;
+  const limits = model?.upscale_limits;
+  $('image-workflow-title').textContent = [name, limits && (limits.pixels / 1e6).toFixed(2) +
+    (limits.fallback ? ' MP default' : ' MP recommended'), caps.single_reference && name === 'Edit with references' && 'One image only'].filter(Boolean).join(' · ');
+  $('image-workflow-help').textContent = guide;
+  $('image-frame-row').classList.toggle('hidden', !sourceFraming());
+}
+
 function renderTaskControls() {
   const name = task?.[0] || '';
   const isEditTask = name === 'Edit a video' || name === 'Image to image';
@@ -3206,8 +3302,9 @@ function renderTaskControls() {
   $('extend-controls').classList.toggle('hidden', name !== 'Extend a video');
   $('video-edit-controls').classList.toggle('hidden', !isEditTask);
   $('video-outpaint-controls').classList.toggle('hidden', !isOutpaintTask);
-  $('aspect-select').closest('.chip-control')?.classList.toggle('hidden', isOutpaintTask || isUpscale() || !!editKind() || !['video','image'].includes(state.mode));
-  $('res-tier-select').closest('.chip-control').classList.toggle('hidden', isUpscale() || !!editKind() || !['video','image'].includes(state.mode));
+  const automatic = sourceFraming() && $('image-framing').value !== 'manual';
+  $('aspect-select').closest('.chip-control')?.classList.toggle('hidden', automatic || isOutpaintTask || isUpscale() || !!editKind() || !['video','image'].includes(state.mode));
+  $('res-tier-select').closest('.chip-control').classList.toggle('hidden', automatic || isUpscale() || !!editKind() || !['video','image'].includes(state.mode));
   $('upscale-controls').classList.toggle('hidden', !isUpscale());
   $('upscale-size').classList.toggle('hidden', !isUpscale());
   $('computed-readout').classList.toggle('hidden', isUpscale());
@@ -3233,6 +3330,7 @@ function renderTaskControls() {
     }
     $('video-edit-strength-val').textContent = Number($('video-edit-strength').value || 0.75).toFixed(2);
   }
+  renderImageWorkflow();
   if (isOutpaintTask) {
     $('outpaint-mode-ratio').classList.toggle('active', outpaintMode === 'ratio');
     $('outpaint-mode-ratio').setAttribute('aria-pressed', String(outpaintMode === 'ratio'));
@@ -3249,8 +3347,8 @@ const outpaintSourceAspects = new Map();
 function outpaintSourceAspect() {
   const slot = task?.[0] === 'Outpaint image' ? 'image_guide' : 'video_guide';
   const path = state.attachments[slot]?.path;
-  if (path && outpaintSourceAspects.has(path)) return outpaintSourceAspects.get(path);
-  if (path) {
+  if (path && outpaintSourceAspects.get(path)) return outpaintSourceAspects.get(path);
+  if (path && !outpaintSourceAspects.has(path)) {
     outpaintSourceAspects.set(path, null);
     const done = (w, h) => {
       if (w > 0 && h > 0) { outpaintSourceAspects.set(path, w / h); renderOutpaintPreview(); }
@@ -3274,7 +3372,10 @@ function outpaintSourceAspect() {
 function renderOutpaintPreview() {
   const canvas = $('outpaint-preview');
   const inner = $('outpaint-preview-inner');
-  inner.textContent = task?.[0] === 'Outpaint image' ? 'Image' : 'Video';
+  const image = task?.[0] === 'Outpaint image';
+  const path = image && state.attachments.image_guide?.path;
+  inner.textContent = path ? '' : image ? 'Image' : 'Video';
+  inner.style.backgroundImage = path ? 'url("api/file?path=' + encodeURIComponent(path) + '")' : '';
   const src = outpaintSourceAspect(); // source width/height
   const fit = (outerW, outerH) => {
     const scale = Math.min(82 / outerW, 72 / outerH);
@@ -3319,6 +3420,7 @@ function clearExactSize() {
 function setupTaskControls() {
   $('video-edit-mode').addEventListener('change', () => {
     delete $('video-edit-mode').dataset.pending;
+    renderImageWorkflow();
     saveDraft();
   });
   $('video-edit-strength').addEventListener('input', () => {
@@ -3424,7 +3526,10 @@ async function sendImageToTask(item, mode, taskName, slot, openMask = false, cle
   showComposer(true);
   await setMode(mode, taskName);
   if (task?.[0] !== taskName) return;
-  if (clearOthers) {
+  const priorSource = slot === 'image_refs' ? state.attachments.image_refs[0] : state.attachments[slot];
+  if (clearOthers || priorSource?.path !== item.path) {
+    if (sourceFraming()) $('image-framing').value = 'source';
+    if (sourceFraming() || taskName === 'Outpaint image') clearExactSize();
     // A fresh setup for this picture: stale inputs from the task draft
     // (an old mask, guide or references) must not hijack the generation.
     state.attachments = { image_refs: [] };
@@ -3432,8 +3537,9 @@ async function sendImageToTask(item, mode, taskName, slot, openMask = false, cle
     state.referenceMode = '';
   }
   const file = { path: item.path, name: item.name };
-  if (slot === 'image_refs') state.attachments.image_refs = [file];
+  if (slot === 'image_refs') state.attachments.image_refs.splice(0, 1, file);
   else setAttachment(state.attachments, slot, file);
+  renderTaskControls();
   inputsChanged();
   if ($('lightbox').open) $('lightbox').close();
   if (openMask) openMaskPainter();
@@ -3498,12 +3604,34 @@ function drawCropCanvas() {
     ctx.fillRect(hx - 4, hy - 4, 8, 8);
     ctx.strokeRect(hx - 4, hy - 4, 8, 8);
   }
-  $('crop-size-readout').textContent = `${Math.round(rect.w)} × ${Math.round(rect.h)} px`;
+  $('crop-size-readout').textContent = `${cropState.natW} × ${cropState.natH} → ${Math.round(rect.w)} × ${Math.round(rect.h)} px`;
+  if (!cropState.custom) {
+    $('crop-width').value = Math.round(rect.w);
+    $('crop-height').value = Math.round(rect.h);
+  }
+  updateCropOutput();
+}
+
+function updateCropOutput() {
+  const w = $('crop-width'), h = $('crop-height');
+  const rect = cropState.rect;
+  if ($('crop-lock').checked && cropState.custom) {
+    if (cropState.custom === 'height') w.value = Math.max(1, Math.round(+h.value * Math.round(rect.w) / Math.round(rect.h)));
+    else h.value = Math.max(1, Math.round(+w.value * Math.round(rect.h) / Math.round(rect.w)));
+  }
+  const valid = w.value && h.value && w.validity.valid && h.validity.valid && w.value*h.value <= 100000000;
+  $('crop-note').textContent = !valid ? 'Enter whole pixel sizes up to 100 MP.' :
+    !$('crop-lock').checked ? 'Unlocked dimensions can stretch the image.' :
+    w.value > Math.round(rect.w) ? 'Standard resize. Use AI Upscale for new detail.' : 'Drag corners to crop. Saves a new PNG.';
+  return valid;
 }
 
 function openCropDialog(item) {
   if (!item || item.kind !== 'image') return;
   cropState.item = item;
+  cropState.custom = null;
+  cropState.drag = null;
+  $('crop-lock').checked = true;
   cropState.aspect = null;
   for (const btn of document.querySelectorAll('#crop-aspect-btns button')) {
     const active = btn.dataset.cropAspect === '';
@@ -3531,6 +3659,16 @@ function openCropDialog(item) {
 
 function setupCropDialog() {
   const canvas = $('crop-canvas');
+  for (const axis of ['width','height']) $('crop-' + axis).oninput = () => {
+    cropState.custom = axis;
+    updateCropOutput();
+  };
+  $('crop-lock').onchange = updateCropOutput;
+  $('crop-reset').onclick = () => {
+    cropState.custom = null;
+    $('crop-lock').checked = true;
+    document.querySelector('[data-crop-aspect=""]').click();
+  };
   const toNat = (e) => {
     const box = canvas.getBoundingClientRect();
     return {
@@ -3612,11 +3750,12 @@ function setupCropDialog() {
   canvas.addEventListener('pointerup', endDrag);
   canvas.addEventListener('pointercancel', endDrag);
 
-  async function runCrop(animateAfter) {
+  async function runCrop(next) {
     const item = cropState.item;
     if (!item) return;
-    const saveBtn = $('crop-save-btn'), animBtn = $('crop-animate-btn');
-    saveBtn.disabled = animBtn.disabled = true;
+    if (!updateCropOutput()) return;
+    const buttons = [...$('crop-dialog').querySelectorAll('button:not(:disabled)')];
+    buttons.forEach(b => b.disabled = true);
     try {
       const { x, y, w, h } = cropState.rect;
       const cropped = await api('api/gallery/crop', {
@@ -3629,25 +3768,29 @@ function setupCropDialog() {
           y: Math.round(y),
           width: Math.round(w),
           height: Math.round(h),
+          output_width: +$('crop-width').value,
+          output_height: +$('crop-height').value,
         }),
       });
       $('crop-dialog').close();
       if ($('lightbox').open) $('lightbox').close();
       await refreshGallery(cropped.name);
-      if (animateAfter) {
+      if (next === 'edit') await openEditor(cropped, 'AI Edit');
+      else if (next === 'animate') {
         await sendImageToTask(cropped, 'video', 'Animate an image', 'image_start');
         toast('Cropped image set as Start Frame.');
       } else {
         toast('Saved cropped image.');
       }
     } catch (err) {
-      toast(err.message, 'error');
+      $('crop-note').textContent = err.message;
     } finally {
-      saveBtn.disabled = animBtn.disabled = false;
+      buttons.forEach(b => b.disabled = false);
     }
   }
   $('crop-save-btn').onclick = () => runCrop(false);
-  $('crop-animate-btn').onclick = () => runCrop(true);
+  $('crop-edit-btn').onclick = () => runCrop('edit');
+  $('crop-animate-btn').onclick = () => runCrop('animate');
 }
 
 async function sendVideoToTask(item, taskName, slot) {
@@ -3804,8 +3947,9 @@ function renderUpscaleOptions(list) {
       cards.appendChild(card);
     }
   }
-  const first = cards.querySelector('.upscale-card');
-  if (first) first.click();
+  const installed = upscaleTarget?.kind === 'image' && cards.querySelector('.upscale-installed')?.closest('.upscale-card');
+  (installed || cards.querySelector('.upscale-card'))?.click();
+  cards.scrollTop = 0;
 }
 let upscaleTarget = null;
 let postprocessCatalog = null;
@@ -3819,9 +3963,11 @@ async function openUpscaleDialog(item) {
     postprocessCatalog = catalog;
     const list = postprocessCatalog[item.kind] || [];
     if (!list.length) return toast(`No enabled upscalers found for ${item.kind}.`, 'error');
-    $('upscale-target-name').textContent = item.name;
+    $('processor-search').value = '';
+    $('processor-installed').checked = false;
+    $('upscale-target-name').textContent = [item.dimensions, item.name].filter(Boolean).join(' · ');
     renderUpscaleOptions(list);
-    renderUpscaleParams(list);
+    filterProcessors();
     $('upscale-dialog').showModal();
   } catch (err) {
     toast(err.message, 'error');
@@ -3834,6 +3980,7 @@ function renderUpscaleParams(list) {
   const qualityLine = guide?.quality
     ? 'Quality ' + '★'.repeat(guide.quality) + '☆'.repeat(5 - guide.quality) + (guide.quality === 5 ? ' — among the best quality available. ' : '. ')
     : '';
+  $('upscale-run-btn').textContent = proc?.download_needed ? 'Download & run' : 'Run';
   $('upscale-desc').textContent = qualityLine + [guide?.best, proc?.description].filter(Boolean).join(' ');
   const box = $('upscale-params');
   box.innerHTML = '';
@@ -3872,6 +4019,8 @@ function renderUpscaleParams(list) {
       input.type = 'text';
       if (param.default != null) input.value = String(param.default);
     }
+    if (param.name === 'multiplier' && upscaleTarget?.kind === 'image' && param.default == null && param.enum?.includes(2))
+      input.value = '2';
     if (param.description) input.title = param.description;
     if (param.required !== false && input.type !== 'checkbox') input.required = true;
     input.dataset.paramName = param.name;
@@ -3879,16 +4028,51 @@ function renderUpscaleParams(list) {
     wrap.append(title, input);
     box.appendChild(wrap);
   }
+  updateProcessorOutput();
+}
+
+function updateProcessorOutput() {
+  const output = $('processor-output');
+  const scale = Number($('upscale-params').querySelector('[data-param-name="multiplier"]')?.value);
+  const dims = upscaleTarget?.dimensions?.split('x').map(Number);
+  output.textContent = '';
+  if (scale && dims && upscaleTarget.kind === 'image') {
+    output.textContent = dims.join(' × ') + ' → ≈ ' + dims.map(d => Math.round(d * scale)).join(' × ') +
+      (scale === 1 ? ' · No enlargement' : ' px');
+  }
+}
+
+function filterProcessors() {
+  const query = $('processor-search').value.trim().toLowerCase();
+  const cards = [...$('upscale-cards').querySelectorAll('.upscale-card')];
+  let visible = 0;
+  for (const card of cards) {
+    const show = (!$('processor-installed').checked || card.querySelector('.upscale-installed')) &&
+      card.textContent.toLowerCase().includes(query);
+    card.classList.toggle('hidden', !show);
+    if (show) visible++;
+  }
+  for (const head of $('upscale-cards').querySelectorAll('.upscale-group-head')) {
+    let card = head.nextElementSibling;
+    while (card?.matches('.upscale-card.hidden')) card = card.nextElementSibling;
+    head.classList.toggle('hidden', !card?.matches('.upscale-card'));
+  }
+  if (!cards.some(card => card.matches('.selected:not(.hidden)'))) cards.find(card => !card.classList.contains('hidden'))?.click();
+  $('processor-count').textContent = visible ? visible + ' of ' + cards.length + ' processors' : 'No matches. Clear search or Installed only.';
+  $('upscale-run-btn').disabled = !visible;
+  for (const id of ['upscale-params','upscale-desc','processor-output']) $(id).classList.toggle('hidden', !visible);
 }
 
 function setupUpscaleDialog() {
+  $('upscale-params').oninput = updateProcessorOutput;
+  $('processor-search').oninput = $('processor-installed').onchange = filterProcessors;
   $('upscale-process').onchange = () => {
     if (!upscaleTarget || !postprocessCatalog) return;
     renderUpscaleParams(postprocessCatalog[upscaleTarget.kind] || []);
   };
   $('upscale-form').onsubmit = async (e) => {
     e.preventDefault();
-    if (!upscaleTarget) return;
+    if (!upscaleTarget || $('upscale-run-btn').disabled) return;
     const target = upscaleTarget;
     const processId = $('upscale-process').value;
     const files = [];
@@ -3909,6 +4093,7 @@ function setupUpscaleDialog() {
     const btn = $('upscale-run-btn');
     btn.disabled = true;
     $('upscale-process').disabled = true;
+    $('upscale-cards').inert = $('processor-search').disabled = $('processor-installed').disabled = true;
     try {
       for (const {name,file} of files) {
         if (uploadKind(file) !== 'image') throw Error('Choose a supported reference image.');
@@ -3937,6 +4122,7 @@ function setupUpscaleDialog() {
       else toast(err.message, 'error');
     } finally {
       $('upscale-process').disabled = false;
+      $('upscale-cards').inert = $('processor-search').disabled = $('processor-installed').disabled = false;
       btn.disabled = false;
     }
   };
@@ -3960,6 +4146,14 @@ async function init() {
         button.disabled = true;
         button.title = state.models.some(m => Object.hasOwn(m, 'upscale_route'))
           ? 'No compatible image editor found' : 'Restart WanGP to load AI Upscale support';
+      }
+    }
+    const actionCaps = {'edit-refs':'ref_images',inpaint:'inpaint',outpaint:'image_outpaint',img2img:'image_edit','to-3d':'ref_images'};
+    for (const button of document.querySelectorAll('[data-image-action]')) {
+      const action = button.dataset.imageAction;
+      if (actionCaps[action]) {
+        button.dataset.capRequired = actionCaps[action];
+        button.dataset.modeRequired = action === 'to-3d' ? '3d' : 'image';
       }
     }
     for (const button of document.querySelectorAll('[data-cap-required]')) {

@@ -40,6 +40,7 @@ class GenerateRequest(BaseModel):
     image_controls: dict[str, Any] = Field(default_factory=dict, max_length=64)
     reference_mode: str = ""
     task_name: str = ""
+    image_framing: str = Field(default="manual", pattern="^(manual|source|model)$")
     edit_size: str = Field(default="source", pattern="^(source|model)$")
     upscale_scale: float = Field(default=2, gt=1, allow_inf_nan=False)
     upscale_tiled: bool = False
@@ -61,6 +62,8 @@ class CropImageRequest(BaseModel):
     y: int = Field(ge=0)
     width: int = Field(ge=16)
     height: int = Field(ge=16)
+    output_width: int | None = Field(default=None, ge=1)
+    output_height: int | None = Field(default=None, ge=1)
 
 
 class GalleryImage(BaseModel):
@@ -194,7 +197,7 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
     @app.post("/api/gallery/crop")
     def crop_gallery_image(request: CropImageRequest):
         try:
-            return service.crop_image(request.path, request.revision, request.x, request.y, request.width, request.height)
+            return service.crop_image(request.path, request.revision, request.x, request.y, request.width, request.height, request.output_width, request.output_height)
         except FileNotFoundError:
             raise HTTPException(404, "This item is no longer in the gallery.") from None
         except PermissionError as error:

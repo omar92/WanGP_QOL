@@ -1429,3 +1429,65 @@ class StudioTests(TestCase):
             self.assertNotIn("image_refs", layers)
             md.pop("specialities")
             self.assertEqual(settings("AI Edit")["video_prompt_type"], "V")
+
+    def test_source_framing_and_manual_override(self):
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            md = self.session.get_model_def.return_value
+            md.update(resolution_budget="2048x2048", inpaint_support=True,
+                      guide_preprocessing={"selection": ["V"]},
+                      image_ref_choices={"choices": [["Selected", "I"], ["Original", "KI"]]})
+            md["metadata"]["media_inputs"] = {"image": {"reference": True}}
+            guide = service.upload_attachment("portrait.png", _png_bytes((512, 768)))["path"]
+            for task in ("Image to image", "Inpaint", "Edit with references"):
+                refs = {"image_refs": [guide]} if task == "Edit with references" else {"image_guide": guide}
+                if task == "Inpaint":
+                    refs["image_mask"] = guide
+                data = dict(model_type="model", task_name=task, image_framing="source", attachments=refs)
+                preview = service.preview_output(data)
+                settings, _, _ = service._prepare_settings(self.session, data)
+                self.assertEqual(preview["resolution"], "512x768")
+                self.assertEqual(settings["resolution"], preview["resolution"])
+                if task == "Edit with references":
+                    self.assertEqual(settings["video_prompt_type"], "KI")
+                model_size = service.preview_output(dict(data, image_framing="model"))["resolution"]
+                w, h = map(int, model_size.split("x"))
+                self.assertLess(w, h)
+                self.assertGreater(w, 512)
+                self.assertLessEqual(w * h, 2048**2)
+                manual = service.preview_output(dict(data, image_framing="manual", resolution_tier="800x400"))
+                self.assertEqual(manual["resolution"], "800x400")
+                with self.assertRaisesRegex(ValueError, "source image"):
+                    service.preview_output(dict(data, attachments={}))
+
+    def test_crop_resize_preserves_alpha_and_reports_dimensions(self):
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            src = Path(directory) / "transparent.png"
+            Image.new("RGBA", (96, 64), (150, 0, 30, 120)).save(src)
+            client = TestClient(create_app(service))
+            params = dict(path=src.name, revision=str(src.stat().st_mtime_ns), x=0, y=0, width=90, height=60)
+            for dims, expected in ((dict(output_width=45), (45, 30)), (dict(output_height=120), (180, 120)),
+                                   (dict(output_width=60, output_height=60), (60, 60))):
+                res = client.post("/api/gallery/crop", json={**params, **dims})
+                self.assertEqual(res.status_code, 200, res.text)
+                with Image.open(service.resolve_safe_file(res.json()["path"])) as saved:
+                    self.assertEqual(saved.size, expected)
+                    self.assertEqual(saved.getpixel((0, 0))[3], 120)
+            self.assertEqual(client.post("/api/gallery/crop", json=dict(params, output_width=100000)).status_code, 400)
+            items = {item["name"]: item for item in service.list_gallery()}
+            self.assertEqual(items[src.name]["dimensions"], "96x64")
+            self.assertEqual(items[res.json()["name"]]["dimensions"], "60x60")
+
+    def test_processor_download_indicators(self):
+        from postprocessing import spatial_upsamplers, temporal_upsamplers
+        inventory = Mock()
+        inventory.query_checkpoint_inventory.return_value = [
+            {"download_defs": [{"fileList": [["unrelated-studio-test.safetensors"]]}]},
+            {"name": "Test Processor", "download_defs": [{"fileList": [["missing-studio-test.safetensors"]]}]},
+        ]
+        with patch.object(spatial_upsamplers, "upsampler_handlers", return_value=[inventory]), \
+             patch.object(temporal_upsamplers, "upsampler_handlers", return_value=[], create=True):
+            self.assertFalse(self.service._download_needed("Lanczos"))
+            self.assertIsNone(self.service._download_needed("Unknown processor"))
+            self.assertTrue(self.service._download_needed("Test Processor"))

@@ -4,7 +4,18 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
-## v0.20.0 (2026-12-15)
+## v0.21.0 (2026-12-15)
+
+**Image tool review and improvements**
+
+- Added source-aware framing and model recommendations for reference editing, control images and inpainting. Show adjustable control strength only in supported image modes. Added prompts for animation and 3D, original-image placement in outpainting, and capability checks for both action menus.
+- Added mask redo, keyboard shortcuts, adjustable overlay opacity, pixel-size feedback and empty selection validation. Switching pictures clears stale inputs.
+- Added actual Lanczos resizing to Crop & Resize, locked and independent pixel dimensions, reset, 4:5 and 3:2 framing, alpha preservation and Crop & AI Edit.
+- Added processor search, installed filtering, explicit download actions, 2× image defaults where available, estimated size and automatic comparison. Corrected built-in Lanczos status and unrelated checkpoint matches.
+- Report actual image dimensions in the gallery API and lightbox. Disable unavailable history actions, refresh reused prompts and extend comparison to inpainting, references and image control.
+- Added regression tests for frame selection, crop resizing, alpha, gallery dimensions and checkpoint indicators.
+
+## v0.20.0 (2026-12-15) · `d2436a1`
 
 **Image editing and Viggle shortcuts**
 
