@@ -1844,6 +1844,49 @@ class StudioService:
         out.unlink(missing_ok=True)
         return self.extract_last_frame(name, revision)
 
+    def _download_needed(self, label: str) -> bool | None:
+        """Best-effort: does this processor's model still need downloading?
+
+        Matches the processor label against handler checkpoint inventories
+        and checks whether the listed files exist under the WanGP root.
+        Returns None when it cannot tell (UI then shows no badge).
+        """
+        try:
+            from postprocessing import spatial_upsamplers, temporal_upsamplers
+            handlers = []
+            for module, kind in ((spatial_upsamplers, "spatial"), (temporal_upsamplers, "temporal")):
+                fn = getattr(module, "upsampler_handlers", None)
+                if fn:
+                    handlers += list(fn(getattr(module, "UPSAMPLER_TYPE_POSTPROCESSING", kind), True))
+            wanted = label.casefold()
+            for handler in handlers:
+                inventory_fn = getattr(handler, "query_checkpoint_inventory", None)
+                if not inventory_fn:
+                    continue
+                for entry in inventory_fn() or []:
+                    name = str(entry.get("name", ""))
+                    variant = str(entry.get("variant", ""))
+                    if name.casefold() not in wanted and wanted not in name.casefold():
+                        continue
+                    if variant and variant.casefold() not in wanted and "seedvr2" in wanted:
+                        continue
+                    files = []
+                    for download_def in entry.get("download_defs", []):
+                        for group in download_def.get("fileList", []):
+                            files += [str(f) for f in (group if isinstance(group, (list, tuple)) else [group])]
+                    if not files:
+                        continue
+                    root = Path(__file__).resolve().parents[2]
+                    search_dirs = [root / "ckpts", root / "models", root]
+                    for filename in files:
+                        found = any((d / filename).is_file() or any(d.rglob(filename)) for d in search_dirs[:2] if d.is_dir())
+                        if not found:
+                            return True
+                    return False
+        except Exception:
+            return None
+        return None
+
     def list_postprocesses(self) -> dict[str, list[dict[str, Any]]]:
         try:
             from postprocessing import catalog as pp_catalog
@@ -1853,7 +1896,10 @@ class StudioService:
         result: dict[str, list[dict[str, Any]]] = {}
         for kind in ("image", "video"):
             processes = [p for p in pp_catalog.query_processes(kind, enabled_only=True) if p.get("type") in allowed_types]
-            result[kind] = pp_catalog.call_processes(processes)
+            processes = pp_catalog.call_processes(processes)
+            for process in processes:
+                process["download_needed"] = self._download_needed(str(process.get("label") or process.get("id") or ""))
+            result[kind] = processes
         return result
 
     def postprocess(self, payload: dict[str, Any]) -> dict[str, Any]:

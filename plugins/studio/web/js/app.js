@@ -3316,6 +3316,97 @@ async function useLastFrame(item) {
   }
 }
 
+
+// Curated guidance for known WanGP upscalers: what each is good for, speed,
+// quality and generation. Unknown processors fall back to their catalog
+// description and land in "Other" so new WanGP additions still appear.
+const UPSCALER_GUIDE = [
+  { match: /seedvr2 7b/i, group: 'quality', rank: 1, tags: 'high quality · slow', quality: 5, best: 'Best detail recovery for degraded/compressed images and video. The quality pick when time does not matter.' },
+  { match: /seedvr2/i, group: 'recommended', rank: 1, tags: 'balanced · medium speed', quality: 4, best: 'Great all-rounder: restores detail and removes compression artifacts. Start here for most images.' },
+  { match: /flashvsr.*two pass/i, group: 'quality', rank: 3, tags: 'high quality · slow', quality: 5, best: 'FlashVSR with a second pass to reduce banding. For final renders.' },
+  { match: /flashvsr/i, group: 'recommended', rank: 2, tags: 'balanced · modest VRAM', quality: 4, best: 'Learned detail recovery optimized for modest VRAM. Reliable for video and images.' },
+  { match: /relayvsr/i, group: 'fast', rank: 1, tags: 'very fast · new', quality: 4, best: 'Fast generative video upscaling, several times faster than FlashVSR Turbo. Best speed/quality for video.' },
+  { match: /dlss 5|dlss.*neural/i, group: 'fast', rank: 2, tags: 'very fast · RTX · new', quality: 3, best: 'NVIDIA neural refine + upscale, near real-time on RTX. Windows + RTX GPU required.' },
+  { match: /pid/i, group: 'quality', rank: 2, tags: 'x4 diffusion · slow', quality: 5, best: 'Dedicated x4 diffusion upsampler, strong detail recovery. Slow, high quality.' },
+  { match: /chain-of-zoom/i, group: 'quality', rank: 4, tags: 'x2–x16 · slowest', quality: 4, best: 'Extreme zoom up to x16 with tiled diffusion. Slowest option; may invent detail at high magnification.' },
+  { match: /ltx/i, group: 'recommended', rank: 3, tags: 'video x2 · motion-safe', quality: 4, best: 'LTX video x2 that preserves motion and conditions on source audio. For LTX-generated clips.' },
+  { match: /kandinsky/i, group: 'classic', rank: 2, tags: 'older · video', quality: 2, best: 'Older latent video super-resolution. Mostly superseded by FlashVSR/SeedVR2.' },
+  { match: /lanczos/i, group: 'fast', rank: 3, tags: 'instant · CPU · classic', quality: 1, best: 'Instant CPU resize, no AI detail recovery. Quick previews and plain resizing only.' },
+  { match: /face refiner|taomate/i, group: 'face', rank: 1, tags: 'faces only', quality: 4, best: 'Restores faces (lips, teeth, detail) without changing resolution. For close-ups and talking heads.' },
+  { match: /rife/i, group: 'fps', rank: 1, tags: 'fast · more FPS', quality: 4, best: 'Frame interpolation: smoother motion at x2–x4 FPS. Does not change resolution.' },
+  { match: /frame generation/i, group: 'fps', rank: 2, tags: 'RTX · more FPS', quality: 4, best: 'DLSS frame generation for smoother video. RTX GPU required; resolution unchanged.' },
+];
+const UPSCALER_GROUPS = [
+  ['recommended', 'Recommended — start here'],
+  ['fast', 'Fast & light'],
+  ['quality', 'Maximum quality (slow)'],
+  ['face', 'Face refinement'],
+  ['fps', 'Frame interpolation (more FPS, same resolution)'],
+  ['classic', 'Classic / older'],
+  ['other', 'Other processors'],
+];
+function upscalerGuide(proc) {
+  const label = proc.label || proc.id || '';
+  const known = UPSCALER_GUIDE.find(g => g.match.test(label));
+  if (known) return known;
+  if (proc.type === 'temporal_upsampling') return { group: 'fps', rank: 9, tags: 'more FPS', best: '' };
+  if (/refiner/i.test(proc.category || label)) return { group: 'face', rank: 9, tags: 'refine', best: '' };
+  return { group: 'other', rank: 9, tags: '', best: '' };
+}
+function renderUpscaleOptions(list) {
+  const select = $('upscale-process');
+  const cards = $('upscale-cards');
+  select.replaceChildren(...list.map(proc => new Option(proc.label || proc.id, proc.id)));
+  cards.replaceChildren();
+  const byGroup = new Map(UPSCALER_GROUPS.map(([key]) => [key, []]));
+  for (const proc of list) byGroup.get(upscalerGuide(proc).group).push(proc);
+  const choose = (proc, card) => {
+    select.value = proc.id;
+    for (const el of cards.querySelectorAll('.upscale-card')) {
+      el.classList.toggle('selected', el === card);
+      el.setAttribute('aria-selected', String(el === card));
+    }
+    renderUpscaleParams(list);
+  };
+  for (const [key, title] of UPSCALER_GROUPS) {
+    const items = byGroup.get(key).sort((a, b) =>
+      (upscalerGuide(b).quality || 0) - (upscalerGuide(a).quality || 0) ||
+      upscalerGuide(a).rank - upscalerGuide(b).rank ||
+      (a.label || a.id).localeCompare(b.label || b.id));
+    if (!items.length) continue;
+    const head = document.createElement('div');
+    head.className = 'upscale-group-head';
+    head.textContent = title;
+    cards.appendChild(head);
+    for (const proc of items) {
+      const guide = upscalerGuide(proc);
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'upscale-card';
+      card.setAttribute('role', 'option');
+      card.setAttribute('aria-selected', 'false');
+      const qualityWords = {5:'Best output quality',4:'High output quality',3:'Good output quality',2:'Basic output quality',1:'No detail recovery'};
+      const stars = guide.quality
+        ? '<span class="upscale-stars" title="Output quality ' + guide.quality + ' of 5">' +
+          '★'.repeat(guide.quality) + '<span class="upscale-stars-off">' + '☆'.repeat(5 - guide.quality) + '</span></span>' +
+          '<span class="upscale-quality-word">' + qualityWords[guide.quality] + '</span>'
+        : '';
+      const best = guide.quality === 5 ? '<span class="upscale-best">BEST QUALITY</span>' : '';
+      const download = proc.download_needed === true
+        ? '<span class="upscale-download">⬇ Download needed</span>'
+        : proc.download_needed === false ? '<span class="upscale-installed">Installed</span>' : '';
+      const tags = guide.tags ? '<span class="upscale-tags">' + escapeHtml(guide.tags) + '</span>' : '';
+      card.innerHTML =
+        '<span class="upscale-card-top"><span class="upscale-name">' + escapeHtml(proc.label || proc.id) + '</span>' + best + download + '</span>' +
+        '<span class="upscale-card-meta">' + stars + tags + '</span>' +
+        (guide.best ? '<span class="upscale-best-for">' + escapeHtml(guide.best) + '</span>' : '');
+      card.onclick = () => choose(proc, card);
+      cards.appendChild(card);
+    }
+  }
+  const first = cards.querySelector('.upscale-card');
+  if (first) first.click();
+}
 let upscaleTarget = null;
 let postprocessCatalog = null;
 
@@ -3329,8 +3420,7 @@ async function openUpscaleDialog(item) {
     const list = postprocessCatalog[item.kind] || [];
     if (!list.length) return toast(`No enabled upscalers found for ${item.kind}.`, 'error');
     $('upscale-target-name').textContent = item.name;
-    const select = $('upscale-process');
-    select.replaceChildren(...list.map(p => new Option(p.label || p.id, p.id)));
+    renderUpscaleOptions(list);
     renderUpscaleParams(list);
     $('upscale-dialog').showModal();
   } catch (err) {
@@ -3340,7 +3430,11 @@ async function openUpscaleDialog(item) {
 
 function renderUpscaleParams(list) {
   const proc = list.find(p => p.id === $('upscale-process').value) || list[0];
-  $('upscale-desc').textContent = proc?.description || '';
+  const guide = proc ? upscalerGuide(proc) : null;
+  const qualityLine = guide?.quality
+    ? 'Quality ' + '★'.repeat(guide.quality) + '☆'.repeat(5 - guide.quality) + (guide.quality === 5 ? ' — among the best quality available. ' : '. ')
+    : '';
+  $('upscale-desc').textContent = qualityLine + [guide?.best, proc?.description].filter(Boolean).join(' ');
   const box = $('upscale-params');
   box.innerHTML = '';
   for (const param of proc?.parameters || []) {

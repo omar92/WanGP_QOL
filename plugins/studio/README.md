@@ -92,7 +92,7 @@ Quick workflows are grouped under consistent action bars in both the main Previe
 - **For Videos** — `[ Extend ]  [ Edit ▾ ]  [ Tools ▾ ]`:
   - **Extend**: Sends video straight to `Extend a video`.
   - **Edit ▾**: *Edit / Restyle video*, *Outpaint canvas*, *Grab current frame* (extracts the exact frame at the player's current timestamp as `Start Frame`), *Use last frame* (decodes the true terminal frame via FFmpeg).
-  - **Tools ▾**: *Upscale / Interpolate* (opens the dynamic post-processing modal).
+  - **Tools ▾**: *Upscale / Interpolate* (grouped upscaler cards with output-quality stars, speed tags, best-for guidance, and Installed/Download-needed badges).
 - **For Images** — `[ Animate ]  [ Edit ▾ ]  [ Tools ▾ ]`:
   - **Animate**: Sends image straight to `Video → Animate an image`.
   - **Edit ▾**: *Edit with references*, *Inpaint (paint mask)*, *Outpaint canvas*, *Image to image / Control*, *Turn into 3D*.

@@ -1309,3 +1309,23 @@ dialog.crop-dialog { width: min(880px, 95vw); }
 .strength-controls input[type=number] { width:78px; }
 .field-undo, #profile-state.notice { color:var(--warn); }
 .preset-changed { outline:1px solid var(--warn); }
+
+/* Upscaler picker cards */
+.upscale-cards { display: flex; flex-direction: column; gap: 6px; max-height: 46vh; overflow-y: auto; padding-right: 2px; }
+.upscale-group-head { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); margin-top: 8px; }
+.upscale-group-head:first-child { margin-top: 0; }
+.upscale-card { display: flex; flex-direction: column; gap: 3px; text-align: left; padding: 9px 11px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); color: var(--text); cursor: pointer; }
+.upscale-card:hover { border-color: var(--accent); }
+.upscale-card.selected { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
+.upscale-card-top { display: flex; align-items: center; gap: 8px; }
+.upscale-name { font-weight: 650; }
+.upscale-best { font-size: 9px; font-weight: 800; letter-spacing: .06em; padding: 2px 6px; border-radius: 999px; background: var(--accent); color: #06110d; }
+.upscale-card-meta { display: flex; align-items: center; gap: 8px; }
+.upscale-stars { color: #f5b301; letter-spacing: 1px; font-size: 12px; }
+.upscale-stars-off { color: var(--muted); opacity: .55; }
+.upscale-tags { font-size: 11px; color: var(--muted); }
+.upscale-best-for { font-size: 12px; color: var(--muted); line-height: 1.35; }
+.upscale-download { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: color-mix(in srgb, #f59e0b 22%, transparent); color: #f59e0b; border: 1px solid color-mix(in srgb, #f59e0b 55%, transparent); }
+.upscale-installed { font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 999px; color: var(--muted); border: 1px solid var(--border); }
+
+.upscale-quality-word { font-size: 11px; font-weight: 650; color: var(--text); }

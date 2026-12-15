@@ -546,10 +546,11 @@
       <button type="button" class="icon-btn" data-close-dialog="upscale-dialog" aria-label="Close upscale dialog">Close</button>
     </div>
     <form id="upscale-form" class="upscale-body">
-      <label class="field-stack">
+      <div class="field-stack">
         <span class="field-label">Processor</span>
-        <select id="upscale-process"></select>
-      </label>
+        <select id="upscale-process" class="hidden" aria-hidden="true" tabindex="-1"></select>
+        <div id="upscale-cards" class="upscale-cards" role="listbox" aria-label="Choose upscaler"></div>
+      </div>
       <p class="muted" id="upscale-desc"></p>
       <div id="upscale-params" class="tier3-fields"></div>
       <div class="section-head">

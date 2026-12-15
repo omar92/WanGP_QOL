@@ -4,6 +4,17 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.15.0 (2026-12-15)
+
+**Upscaler picker: grouped cards with output quality and download badges**
+
+- The upscale/post-process dialog replaces the plain dropdown with grouped cards: Recommended, Fast & light, Maximum quality (slow), Face refinement, Frame interpolation, Classic/older, Other.
+- Every card shows output-quality stars with plain wording (Best/High/Good/Basic output quality, or No detail recovery), speed/age tags, a "best for" line, and a BEST QUALITY badge on the 5-star options (SeedVR2 7B, PiD, FlashVSR Two Pass). Recommended cards (SeedVR2 3B, FlashVSR, LTX) show their ★★★★☆ High output quality too.
+- Cards show Installed vs ⬇ Download needed, checked against each processor's own checkpoint list on disk.
+- Unknown/future WanGP processors still appear under Other with their catalog description.
+
+---
+
 ## v0.14.2 (2026-12-15)
 
 **"Restore settings" is now "Recreate this"**
