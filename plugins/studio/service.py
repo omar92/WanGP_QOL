@@ -490,11 +490,11 @@ VIDEO_SOURCE_FRAMING_TASKS = {
 VIDEO_MATCH_LENGTH_TASKS = {"Edit a video", "Remake a video", "Outpaint a video"}
 
 
-def _reference_limit(md, image, architecture, kind, route):
+def _reference_limit_info(md, image, architecture, kind, route) -> tuple[int, bool]:
     if (image.get("single_reference") or image.get("multiple_references") is False
             or md.get("one_image_ref_only") or md.get("one_image_ref_needed")
             or kind in ("layers", "matte") or "V" in route):
-        return 1
+        return 1, True
     limits = [MAX_REFERENCE_IMAGES]
     for declaration in (image, md, md.get("image_ref_choices") or {}):
         if isinstance(declaration, dict):
@@ -511,17 +511,21 @@ def _reference_limit(md, image, architecture, kind, route):
                 if match:
                     limits.append(int(match[1]))
     if len(limits) > 1:
-        return min(limits)
+        return min(limits), True
     # Handler checks for models without a numeric declaration. Kontext and
     # original Qwen Edit stitch the inputs and impose no smaller count.
     if kind == "swap":
-        return 10
+        return 10, True
     for prefix, count in (("fibo2", 4), ("qwen_image_21", 10), ("krea2", 2),
                           ("minimax_p_h3_image", 8), ("flux3_", 10), ("moss_image", 4),
                           ("flux_dev_uso", 3), ("ming_image_", 1)):
         if architecture.startswith(prefix):
-            return count
-    return MAX_REFERENCE_IMAGES
+            return count, True
+    return MAX_REFERENCE_IMAGES, False
+
+
+def _reference_limit(md, image, architecture, kind, route):
+    return _reference_limit_info(md, image, architecture, kind, route)[0]
 
 
 def _editor(md, meta):
@@ -544,8 +548,8 @@ def _editor(md, meta):
         route = "V"
     if not route:
         return {}
-    limit = _reference_limit(md, image, architecture, kind, route)
-    return dict(kind=kind, route=route, limit=limit, swap_prompt=md.get("character_swap_prompt"))
+    limit, verified = _reference_limit_info(md, image, architecture, kind, route)
+    return dict(kind=kind, route=route, limit=limit, limit_verified=verified, swap_prompt=md.get("character_swap_prompt"))
 
 
 def _capabilities_for(model_def: dict[str, Any], metadata: dict[str, Any]) -> dict[str, bool]:
@@ -795,6 +799,13 @@ class StudioService:
                 continue
             model_def = session.get_model_def(model_type) or {}
             media_type = _classify_media_type(model_def, meta)
+            caps = _capabilities_for(model_def, meta)
+            editor = _editor(model_def, meta)
+            image_input = (meta.get("media_inputs") or {}).get("image") or {}
+            ref_lim, ref_verified = _reference_limit_info(
+                model_def, image_input, str(model_def.get("architecture") or model_type),
+                editor.get("kind") or "general", editor.get("route") or "",
+            )
             models.append(
                 {
                     "model_type": model_type,
@@ -807,10 +818,11 @@ class StudioService:
                     "accelerated": meta.get("accelerated") or "none",
                     "specialities": meta.get("specialities") or [],
                     "availability": meta.get("availability") or {},
-                    "capabilities": _capabilities_for(model_def, meta),
+                    "capabilities": caps,
                     "video_edit_modes": _video_edit_choices(model_def),
                     "image_edit_modes": _image_edit_choices(model_def),
-                    "editor": _editor(model_def, meta),
+                    "editor": editor,
+                    "reference_limit": ref_lim if ref_verified else None,
                     "image_reference_modes": _declared_choice_values(model_def.get("image_ref_choices")),
                     "upscale_route": _upscale_route(model_def, meta),
                     "max_width": model_def.get("max_width"),
@@ -1971,6 +1983,18 @@ class StudioService:
                     "ratio": str(payload.get("video_outpaint_ratio") or ""),
                     "margins": str(payload.get("video_outpaint_margins") or ""),
                 }
+            raw_meta = payload.get("image_ref_meta") or []
+            if isinstance(raw_meta, list) and sources.get("image_refs"):
+                clean_meta = [
+                    {k: str(v)[:160] for k, v in item.items() if k in ("role", "who", "uid") and v}
+                    if isinstance(item, dict) else {}
+                    for item in raw_meta[:32]
+                ]
+                if any(clean_meta):
+                    sources["image_ref_meta"] = clean_meta
+            prompt_raw = payload.get("prompt_raw")
+            if isinstance(prompt_raw, str) and prompt_raw.strip() and not upscale and not editor_outpaint:
+                sources["prompt_raw"] = prompt_raw[:20_000]
             threading.Thread(target=self._watch_job, args=(job_id, handle, sources), name=f"StudioJob-{job_id}", daemon=True).start()
 
         return {"jobs": created_jobs}
@@ -2487,7 +2511,16 @@ class StudioService:
         controls = {key: saved[key] for key in IMAGE_CONTROLS if key in raw and key in saved}
         attachments: dict[str, Any] = {}
         if refs or task in ("Edit with references", "Reference to video", "Remake a video", "Image to 3D"):
-            attachments["image_refs"] = [self._restore_source(path, ref, "image") for ref in (refs or [None])]
+            restored_refs = [self._restore_source(path, ref, "image") for ref in (refs or [None])]
+            raw_meta = sources.get("image_ref_meta") if isinstance(sources.get("image_ref_meta"), list) else []
+            for idx, entry in enumerate(restored_refs):
+                meta_item = raw_meta[idx] if idx < len(raw_meta) and isinstance(raw_meta[idx], dict) else {}
+                for key in ("role", "who", "uid"):
+                    if isinstance(meta_item.get(key), str) and meta_item[key]:
+                        entry[key] = meta_item[key]
+            attachments["image_refs"] = restored_refs
+        if isinstance(sources.get("prompt_raw"), str) and sources["prompt_raw"].strip() and task != "AI Upscale":
+            values["prompt"] = sources["prompt_raw"]
         for slot, expected in (("image_guide", "image"), ("image_mask", "image"), ("image_start", "image"), ("image_end", "image"),
                                ("video_source", "video"), ("video_guide", "video"), ("video_mask", ("image", "video")), ("audio_guide", "audio")):
             if task != "AI Upscale" and task not in EDIT_TASKS and (has_src(slot) or (task == "Inpaint" and slot in ("image_guide", "image_mask"))):

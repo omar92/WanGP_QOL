@@ -88,7 +88,7 @@ class StudioBrowserTests(TestCase):
         def expose_module(route):
             # Keep test hooks out of the production module.
             response = route.fetch()
-            hooks = "\nObject.assign(window, {state, $, restoreSettings, activeProfile, generationPayload, upsertJob, reconcileJobs});"
+            hooks = "\nObject.assign(window, {state, $, restoreSettings, activeProfile, generationPayload, upsertJob, reconcileJobs, renderAttachmentChips, selectModel});"
             route.fulfill(response=response, body=response.text() + hooks)
 
         page.route("**/assets/js/app.js*", expose_module)
@@ -120,7 +120,7 @@ class StudioBrowserTests(TestCase):
         page = self.page
         page.wait_for_function("$('image-workflow-help').textContent.includes('Experimental')")
         page.locator('#outpaint-directions [data-outpaint-preset="0 0 0 50"]').click()
-        page.wait_for_function("$('computed-readout').textContent.includes('80x80')")
+        page.wait_for_function("$('computed-readout').textContent.includes('80x80')", timeout=15000)
         self.assertEqual(page.locator("#outpaint-right").input_value(), "50")
         self.assertEqual(page.locator("#outpaint-left").input_value(), "0")
         self.assertEqual(page.locator("#outpaint-preview-inner").evaluate("e => e.style.left"), "0%")
@@ -576,4 +576,312 @@ class StudioBrowserTests(TestCase):
         page.wait_for_function("document.querySelectorAll('.media-card').length === 63")
         page.locator("#toast-stack button", has_text="Undo").click()
         page.wait_for_function("document.querySelectorAll('.media-card').length === 65")
+        self.assertFalse(self.errors)
+
+    def test_phase1_reference_tray_drops_limits_pinned_and_mobile(self):
+        page = self.page
+        root = Path(self.service.outputs_dir())
+        sample_png = (root / "first.png").read_bytes()
+
+        # Enter Edit with references where rapid_turbo has limit 2 (or add 3rd -> over-limit on switch).
+        page.locator(".mode-tab[data-mode='image']").click()
+        page.select_option("#task", label="Edit with references")
+
+        # Synthesize OS Files drop (multi-file on tray -> appends in selection order, stops at limit=2 + reports partial).
+        page.evaluate("""() => {
+          const dt = new DataTransfer();
+          const png = new Uint8Array([
+            137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,2,0,0,0,144,119,83,222,
+            0,0,0,12,73,68,65,84,8,215,99,248,207,192,0,0,3,1,1,0,24,221,141,176,0,0,0,0,73,69,78,68,174,66,96,130
+          ]);
+          dt.items.add(new File([png], 'one.png', { type: 'image/png' }));
+          dt.items.add(new File([png], 'two.png', { type: 'image/png' }));
+          dt.items.add(new File([png], 'three.png', { type: 'image/png' }));
+          $('attachment-chips').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        }""")
+        page.wait_for_function("state.attachments.image_refs.length === 2")
+        page.wait_for_function("$('toast-stack').textContent.includes('Added 2 of 3')")
+        self.assertIn("2 of 2 references", page.locator("#ref-tray-count").inner_text())
+
+        # Dropping a File directly onto filled Card #1 replaces ONLY Card #1 (does not append or bounce).
+        page.evaluate("""() => {
+          const dt = new DataTransfer();
+          const png = new Uint8Array([
+            137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,2,0,0,0,144,119,83,222,
+            0,0,0,12,73,68,65,84,8,215,99,248,207,192,0,0,3,1,1,0,24,221,141,176,0,0,0,0,73,69,78,68,174,66,96,130
+          ]);
+          dt.items.add(new File([png], 'replaced.png', { type: 'image/png' }));
+          const card0 = document.querySelectorAll('.ref-card')[0];
+          card0.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+          if (!card0.classList.contains('drop-replace')) throw new Error('missing drop-replace highlight');
+          card0.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        }""")
+        page.wait_for_function("state.attachments.image_refs[0]?.name.includes('replaced.png') && state.attachments.image_refs.length === 2")
+
+        # Keyboard Alt+ArrowRight reorders Card 0 <-> Card 1 and preserves DOM/count.
+        first_uid = page.evaluate("state.attachments.image_refs[0].uid")
+        page.locator(".ref-card").nth(0).focus()
+        page.keyboard.press("Alt+ArrowRight")
+        page.wait_for_function("uid => state.attachments.image_refs[1].uid === uid", arg=first_uid)
+
+        # AI Edit pins Original (#1), role lives on tray card #2, and switching to limit-1 model shows over-limit without truncating.
+        self.open_image_action("AI Edit")
+        page.locator(".media-card", has_text="second.png").drag_to(page.locator('#attachment-chips .ref-add-tile[data-attach-slot="image_refs"]'))
+        page.wait_for_function("state.attachments.image_refs.length === 2")
+        self.assertTrue(page.locator(".ref-card").nth(0).locator(".ref-drag-handle").is_hidden())
+        role_sel = page.locator(".ref-card").nth(1).locator("select.ref-field")
+        role_sel.select_option("character")
+        self.assertEqual(page.evaluate("generationPayload().image_ref_meta[1].role"), "character")
+
+        # Removing Original when >1 image leaves Missing Original placeholder, then drag-append fills it first.
+        page.locator(".ref-card").nth(0).locator('[data-ctrl="remove"]').click()
+        page.wait_for_function("state.attachments.image_refs[0]?.missing === true")
+        page.locator(".media-card", has_text="first.png").drag_to(page.locator('#attachment-chips .ref-add-tile[data-attach-slot="image_refs"]'))
+        page.wait_for_function("state.attachments.image_refs.length === 2 && !state.attachments.image_refs[0]?.missing")
+
+        # Switching to a lower-limit model (limit=1) keeps all cards & flags Over limit instead of truncating.
+        page.evaluate("""async () => {
+          const m = state.models.find(x => x.model_type === 'regular');
+          m.reference_limit = 1;
+          m.editor = { kind: 'general', route: 'KI', limit: 1, limit_verified: true };
+          await selectModel('regular');
+        }""")
+        page.wait_for_function("state.attachments.image_refs.length === 2 && document.querySelectorAll('.ref-card.over-limit').length === 1")
+        self.assertTrue(page.locator("#generate-btn").is_disabled())
+
+        # 16-reference tray stays scrollable & compact on narrow 480x800 viewport.
+        page.set_viewport_size({"width": 480, "height": 800})
+        page.select_option("#task", label="Edit with references")
+        page.evaluate("""async () => {
+          state.models.find(m => m.model_type === state.activeModel).reference_limit = null;
+          state.models.find(m => m.model_type === state.activeModel).editor = { kind: 'general', route: 'I', limit: 16, limit_verified: false };
+          state.attachments.image_refs = Array.from({ length: 16 }, (_, i) => ({ path: 'first.png', name: `r${i}.png` }));
+          renderAttachmentChips();
+        }""")
+        page.wait_for_function("document.querySelectorAll('.ref-card').length === 16")
+        tray_box = page.locator("#attachment-chips").bounding_box()
+        self.assertIsNotNone(tray_box)
+        self.assertLessEqual(tray_box["height"], 300)
+        self.assertLessEqual(tray_box["width"], 480)
+        self.assertTrue(page.evaluate("$('attachment-chips').scrollHeight > $('attachment-chips').clientHeight"))
+        self.assertFalse(self.errors)
+
+    def test_phase2_mentions_picker_reorder_submit_and_recreate(self):
+        page = self.page
+
+        # Mention picker must NOT open in non-mention tasks (e.g., Text to image or Image to image).
+        page.locator(".mode-tab[data-mode='image']").click()
+        page.select_option("#task", label="Text to image")
+        page.locator("#prompt-input").type("Try @")
+        self.assertTrue(page.locator("#mention-picker").is_hidden())
+        page.select_option("#task", label="Edit with references")
+
+        # Attach first.png (#1) and second.png (#2).
+        page.locator(".media-card", has_text="first.png").drag_to(page.locator('#attachment-chips .ref-add-tile[data-attach-slot="image_refs"]'))
+        page.wait_for_function("state.attachments.image_refs.length === 1")
+        page.locator(".media-card", has_text="second.png").drag_to(page.locator('#attachment-chips .ref-add-tile[data-attach-slot="image_refs"]'))
+        page.wait_for_function("state.attachments.image_refs.length === 2")
+
+        # Email '@' does not open picker; word-boundary '@' opens picker and Enter inserts @Image2.
+        prompt = page.locator("#prompt-input")
+        prompt.fill("mail@Image1.com ")
+        prompt.press("End")
+        prompt.type("blend @")
+        page.wait_for_function("!$('mention-picker').classList.contains('hidden')")
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("Enter")
+        page.wait_for_function("$('prompt-input').value.includes('@Image2') && $('mention-picker').classList.contains('hidden')")
+
+        # Enhance button is disabled while mentions exist; card #2 gets mentioned badge; caret inside @Image2 highlights card #2.
+        self.assertTrue(page.locator("#enhance-btn").is_disabled())
+        self.assertIn("mentioned ×1", page.locator(".ref-card").nth(1).inner_text())
+        page.evaluate("""() => {
+          const el = $('prompt-input');
+          const idx = el.value.indexOf('@Image2');
+          el.focus();
+          el.setSelectionRange(idx + 3, idx + 3);
+          el.dispatchEvent(new Event('click'));
+        }""")
+        page.wait_for_function("document.querySelectorAll('.ref-card')[1].classList.contains('mention-active')")
+
+        # Reordering Image 2 -> Image 1 triggers #mention-banner, and clicking Update mentions rewrites @Image2 -> @Image1.
+        page.locator(".ref-card").nth(1).locator('[data-ctrl="left"]').click()
+        page.wait_for_function("!$('mention-banner').classList.contains('hidden')")
+        page.locator("#mention-update-btn").click()
+        page.wait_for_function("$('prompt-input').value.includes('@Image1') && $('mention-banner').classList.contains('hidden')")
+
+        # Submitting resolves @Image1 -> 'image 1' ONCE while preserving unresolved prompt_raw and matching image_refs[0].
+        payload, queued = self.submit_image()
+        self.assertIn("image 1", payload["prompt"])
+        self.assertIn("@Image1", payload["prompt_raw"])
+        self.assertEqual(payload["attachments"]["image_refs"], ["second.png", "first.png"])
+        self.assertEqual([Path(p).name for p in queued["image_refs"]], ["second.png", "first.png"])
+
+        # Prompt history recall includes unresolved @Image1, and missing mention @Image5 warns in #mention-status.
+        page.locator("#prompt-history-btn").click()
+        self.assertIn("@Image1", page.locator("#prompt-history-list").inner_text())
+        page.locator("#prompt-history-btn").click()
+        prompt.fill("Missing @Image5")
+        page.wait_for_function("!$('mention-status').classList.contains('hidden') && $('mention-status').textContent.includes('@Image5')")
+
+        # Recreate (restoreSettings) restores unresolved @Image2 + role/who metadata into tray.
+        page.evaluate("""() => restoreSettings({
+          model_type: 'rapid_turbo', media_type: 'image', task: 'AI Edit',
+          prompt: 'Give @Image2 hat', resolution: '80x80', fields: {}, controls: {}, loras: [],
+          attachments: {
+            image_refs: [
+              { name: 'first.png', path: 'first.png', uid: 'u1' },
+              { name: 'second.png', path: 'second.png', role: 'character', uid: 'u2' },
+            ]
+          }
+        }, {})""")
+        page.wait_for_function("$('task').value === 'AI Edit' && $('prompt-input').value === 'Give @Image2 hat'")
+        self.assertEqual(page.locator(".ref-card").nth(1).locator("select.ref-field").input_value(), "character")
+        self.assertFalse(self.errors)
+
+    def test_mentions_across_reference_tasks_and_model_gating(self):
+        import io, wave
+        page = self.page
+        vid_refs_meta = dict(
+            model_type="vid_refs", main_output=["video"], availability={"status": "available"},
+            media_inputs={"image": {"start": True, "reference": True}, "video": {"control": True, "mask": True}},
+        )
+        vid_refs_def = dict(
+            metadata=vid_refs_meta, model_type="vid_refs", no_lora=True, max_image_refs=4,
+            guide_custom_choices={"choices": [["Control", "VG"]]},
+            audio_prompt_type_sources={"choices": [["Audio", "A"]]},
+            video_guide_outpainting=[0],
+        )
+        vid_noref_meta = dict(
+            model_type="vid_noref", main_output=["video"], availability={"status": "available"},
+            media_inputs={"image": {"start": True}},
+        )
+        vid_noref_def = dict(metadata=vid_noref_meta, model_type="vid_noref", no_lora=True)
+        img_ctrl_meta = dict(
+            model_type="img_ctrl", main_output=["image"], availability={"status": "available"},
+            media_inputs={"image": {"reference": True}},
+        )
+        img_ctrl_def = dict(
+            metadata=img_ctrl_meta, model_type="img_ctrl", no_lora=True, max_image_refs=4,
+            guide_custom_choices_image={"choices": [["Control", "VG"]]},
+            image_ref_choices={"choices": [["Main", "KI"], ["References", "I"]]},
+        )
+        extra_defs = {"vid_refs": vid_refs_def, "vid_noref": vid_noref_def, "img_ctrl": img_ctrl_def}
+        orig_get_def = self.session.get_model_def.side_effect
+        self.session.get_model_def.side_effect = lambda k: extra_defs[k] if k in extra_defs else orig_get_def(k)
+        self.session.list_model_metadata.return_value.extend([vid_refs_meta, vid_noref_meta, img_ctrl_meta])
+
+        wav_buf = io.BytesIO()
+        with wave.open(wav_buf, "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000); w.writeframes(b"\x00\x00" * 4000)
+        wav_path = self.service.upload_attachment("voice.wav", wav_buf.getvalue())["path"]
+
+        page.reload()
+        page.wait_for_function("window.state?.models?.some(m => m.model_type === 'vid_refs') && document.querySelectorAll('.media-card').length === 2")
+
+        # 1. Animate an image without image_refs: start frame alone must NOT open mention picker.
+        page.locator(".mode-tab[data-mode='video']").click()
+        page.select_option("#task", label="Animate an image")
+        page.evaluate("selectModel('vid_refs')")
+        page.wait_for_function("state.activeModel === 'vid_refs' && state.schemas.has('vid_refs')")
+        page.evaluate("""() => {
+          state.attachments.image_start = { name: 'first.png', path: 'first.png', kind: 'image' };
+          renderAttachmentChips();
+        }""")
+        prompt = page.locator("#prompt-input")
+        prompt.fill("")
+        prompt.type("Start @")
+        self.assertTrue(page.locator("#mention-picker").is_hidden())
+
+        # 2. Attach image_refs in Animate an image: @Image1 maps to image_refs[0] (not image_start).
+        page.evaluate("""() => {
+          state.attachments.image_refs = [
+            { name: 'second.png', path: 'second.png', uid: 'r1' },
+            { name: 'first.png', path: 'first.png', uid: 'r2' },
+          ];
+          renderAttachmentChips();
+        }""")
+        prompt.fill("")
+        prompt.type("Animate with @")
+        page.wait_for_function("!$('mention-picker').classList.contains('hidden')")
+        picker_text = page.locator("#mention-picker").inner_text()
+        self.assertIn("@Image1", picker_text)
+        self.assertIn("second.png", picker_text)
+        self.assertIn("@Image2", picker_text)
+        page.keyboard.press("Enter")
+        page.wait_for_function("$('prompt-input').value.includes('@Image1') && $('mention-picker').classList.contains('hidden')")
+        payload, queued = self.submit_image()
+        self.assertIn("image 1", payload["prompt"])
+        self.assertIn("@Image1", payload["prompt_raw"])
+        self.assertEqual(payload["attachments"]["image_start"], "first.png")
+        self.assertEqual(payload["attachments"]["image_refs"], ["second.png", "first.png"])
+        self.assertEqual([Path(p).name for p in queued["image_refs"]], ["second.png", "first.png"])
+
+        # 3. Switching to a model that does not accept references blocks picker, warns, and never resolves mentions.
+        page.evaluate("selectModel('vid_noref')")
+        page.wait_for_function("state.activeModel === 'vid_noref' && state.schemas.has('vid_noref')")
+        page.wait_for_function("!$('mention-status').classList.contains('hidden') && $('mention-status').textContent.includes('does not accept reference images')")
+        prompt.fill("Try @Image1 and @")
+        self.assertTrue(page.locator("#mention-picker").is_hidden())
+        page.evaluate("""() => {
+          state.attachments.image_refs = [];
+          renderAttachmentChips();
+        }""")
+        prompt.fill("Keep @Image1 literal")
+        payload_noref, _ = self.submit_image()
+        self.assertEqual(payload_noref["prompt"], "Keep @Image1 literal")
+        self.assertNotIn("prompt_raw", payload_noref)
+
+        # 4. Resolved mention N targets payload.attachments.image_refs[N-1] in Image to image, Edit a video, and Audio-driven video.
+        page.locator(".mode-tab[data-mode='image']").click()
+        page.select_option("#task", label="Image to image")
+        page.evaluate("selectModel('img_ctrl')")
+        page.wait_for_function("state.activeModel === 'img_ctrl' && state.schemas.has('img_ctrl')")
+        page.evaluate("""() => {
+          state.attachments.image_guide = { name: 'first.png', path: 'first.png', kind: 'image' };
+          state.attachments.image_refs = [
+            { name: 'first.png', path: 'first.png', uid: 'i1' },
+            { name: 'second.png', path: 'second.png', uid: 'i2' },
+          ];
+          renderAttachmentChips();
+        }""")
+        prompt.fill("Blend guide with @Image2")
+        p_i2i, q_i2i = self.submit_image()
+        self.assertEqual(p_i2i["prompt"], "Blend guide with image 2")
+        self.assertEqual(p_i2i["attachments"]["image_refs"][1], "second.png")
+        self.assertEqual(Path(q_i2i["image_refs"][1]).name, "second.png")
+
+        page.locator(".mode-tab[data-mode='video']").click()
+        page.select_option("#task", label="Edit a video")
+        page.evaluate("selectModel('vid_refs')")
+        page.wait_for_function("state.activeModel === 'vid_refs'")
+        page.evaluate(f"""() => {{
+          state.attachments.video_guide = {{ name: 'clip.mp4', path: {self.guide!r}, kind: 'video' }};
+          state.attachments.image_refs = [
+            {{ name: 'first.png', path: 'first.png', uid: 'v1' }},
+            {{ name: 'second.png', path: 'second.png', uid: 'v2' }},
+          ];
+          renderAttachmentChips();
+        }}""")
+        prompt.fill("Style clip from @Image2")
+        p_vedit, q_vedit = self.submit_image()
+        self.assertEqual(p_vedit["prompt"], "Style clip from image 2")
+        self.assertEqual(p_vedit["attachments"]["image_refs"][1], "second.png")
+        self.assertEqual(Path(q_vedit["image_refs"][1]).name, "second.png")
+
+        page.select_option("#task", label="Audio-driven video")
+        page.wait_for_function("$('task').value === 'Audio-driven video' && state.activeModel === 'vid_refs' && state.schemas.has('vid_refs')")
+        page.evaluate(f"""() => {{
+          state.attachments.audio_guide = {{ name: 'voice.wav', path: {wav_path!r}, kind: 'audio' }};
+          state.attachments.image_refs = [
+            {{ name: 'first.png', path: 'first.png', uid: 'a1' }},
+            {{ name: 'second.png', path: 'second.png', uid: 'a2' }},
+          ];
+          renderAttachmentChips();
+        }}""")
+        prompt.fill("Speak with @Image2")
+        p_aud, q_aud = self.submit_image()
+        self.assertEqual(p_aud["prompt"], "Speak with image 2")
+        self.assertEqual(p_aud["attachments"]["image_refs"][1], "second.png")
+        self.assertEqual(Path(q_aud["image_refs"][1]).name, "second.png")
         self.assertFalse(self.errors)

@@ -41,21 +41,13 @@
         <select id="task" aria-label="Creation task"></select>
       </label>
       <div class="attachments-bar" id="attachments-bar">
-        <div class="attachment-triggers">
-          <button type="button" class="attach-btn" data-attach-slot="image_start">+ Start Frame</button>
-          <button type="button" class="attach-btn" data-attach-slot="image_end">+ End Frame</button>
-          <button type="button" class="attach-btn" data-attach-slot="image_refs">+ Reference</button>
-          <button type="button" class="attach-btn" data-attach-slot="video_source">+ Source Video</button>
-          <button type="button" class="attach-btn" data-attach-slot="audio_guide">+ Audio</button>
-          <button type="button" class="attach-btn" data-attach-slot="image_guide">+ Source image</button>
-          <button type="button" class="attach-btn" data-attach-slot="image_mask">+ Mask</button>
-          <button type="button" class="attach-btn hidden" id="paint-mask-btn">Paint mask</button>
-          <button type="button" class="attach-btn" data-attach-slot="video_guide">+ Original video</button>
-          <button type="button" class="attach-btn hidden" data-attach-slot="video_mask" title="Use an image or video as a mask">+ Video mask</button>
-          <input type="file" id="attach-file-input" class="sr-only">
+        <input type="file" id="attach-file-input" class="sr-only" multiple>
+        <div class="ref-tray-head hidden" id="ref-tray-head">
+          <span id="ref-tray-title">References</span>
+          <span id="ref-tray-count" class="muted"></span>
         </div>
-        <div class="attachment-chips" id="attachment-chips"></div>
-        <button type="button" class="attach-dropzone hidden" id="attach-dropzone">Drop or paste media here, or click to upload</button>
+        <div class="attachment-chips ref-tray-list" id="attachment-chips" role="list" aria-label="Attached media"></div>
+        <div id="tray-live" class="sr-only" aria-live="polite"></div>
         <div class="hidden" id="recover-references">
           <button type="button" class="small-btn" id="browse-uploads">Previous uploads</button>
           <button type="button" class="small-btn" id="save-references">Remember references</button>
@@ -69,7 +61,6 @@
       <div id="editor-panel" class="task-subpanel hidden">
         <strong id="editor-title"></strong>
         <div id="editor-help" class="muted"></div>
-        <div id="editor-inputs"></div>
         <button type="button" id="build-edit" class="small-btn">Build prompt</button>
         <div id="editor-model"></div>
         <label class="chip-control" id="editor-size-row">Canvas
@@ -83,7 +74,14 @@
       <div class="prompt-row">
         <div class="prompt-inputs">
           <label for="prompt-input">Prompt</label>
-          <textarea id="prompt-input" rows="2" placeholder="Describe what you want to create… (Ctrl+Enter to generate)"></textarea>
+          <textarea id="prompt-input" rows="2" aria-autocomplete="list" aria-expanded="false" aria-controls="mention-picker" placeholder="Describe what you want to create… (Ctrl+Enter to generate)"></textarea>
+          <div id="mention-picker" class="menu-popover mention-picker hidden" role="listbox" aria-label="Insert image reference"></div>
+          <div id="mention-banner" class="mention-banner hidden" role="status">
+            <span id="mention-banner-text"></span>
+            <button type="button" id="mention-update-btn" class="small-btn">Update mentions</button>
+            <button type="button" id="mention-dismiss-btn" class="small-btn">Dismiss</button>
+          </div>
+          <div id="mention-status" class="mention-status hidden" role="status"></div>
           <div id="preset-prompts"></div>
           <input type="text" id="neg-prompt-input" class="neg-input hidden" placeholder="Negative prompt (things to avoid)…">
         </div>

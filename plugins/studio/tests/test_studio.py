@@ -1848,3 +1848,142 @@ class StudioTests(TestCase):
             self.assertEqual(undo_res.json()["count"], 2)
             self.assertTrue((root / "old_castle.png").is_file())
             self.assertTrue((root / "mid_forest.png").is_file())
+
+    def test_reference_metadata_persistence_and_verified_limit(self):
+        from plugins.studio.service import _editor, _reference_limit_info
+
+        # Control-route V editor reports verified limit = 1; unverified defaults report limit_verified=False.
+        v_def = {
+            "metadata": {"main_output": ["image"], "media_inputs": {"image": {"control": True}}},
+            "image_prompt_types_allowed": "V",
+            "guide_custom_choices": {"choices": [["Control", "V"]]},
+        }
+        v_ed = _editor(v_def, v_def["metadata"])
+        self.assertEqual(v_ed["route"], "V")
+        self.assertEqual(v_ed["limit"], 1)
+        self.assertTrue(v_ed["limit_verified"])
+
+        unverified_def = {
+            "metadata": {"main_output": ["image"], "media_inputs": {"image": {"reference": True}}},
+            "image_ref_choices": {"choices": [["Refs", "I"]]},
+        }
+        lim, verified = _reference_limit_info(unverified_def, unverified_def["metadata"]["media_inputs"]["image"], "custom_arch", "general", "I")
+        self.assertEqual(lim, 16)
+        self.assertFalse(verified)
+
+        with TemporaryDirectory() as directory:
+            self.session.get_model_def.return_value = {
+                "metadata": {"main_output": ["image"], "media_inputs": {"image": {"reference": True}}},
+                "image_ref_choices": {"choices": [["Main", "KI"]]},
+                "max_image_refs": 4,
+            }
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            root = Path(directory)
+            (root / "a.png").write_bytes(_png_bytes())
+            (root / "b.png").write_bytes(_png_bytes())
+            out = root / "edited.png"
+            out.write_bytes(_png_bytes())
+            self.session.submit_task.return_value.result.return_value = SimpleNamespace(success=True, generated_files=[str(out)], errors=[])
+
+            with patch("plugins.studio.service.threading.Thread"):
+                res = service.generate({
+                    "model_type": "example",
+                    "task_name": "AI Edit",
+                    "prompt": "Apply image 2 costume to image 1",
+                    "prompt_raw": "Apply @Image2 costume to @Image1",
+                    "attachments": {"image_refs": ["a.png", "b.png"]},
+                    "image_ref_meta": [{"role": "", "uid": "u1"}, {"role": "character", "who": "hero", "uid": "u2"}],
+                })
+            # Persist sources cleanly and verify Recreate (image_settings) restores role/who/uid + unresolved prompt_raw.
+            sources_payload = {
+                "edit_task": "AI Edit",
+                "image_refs": ["a.png", "b.png"],
+                "image_ref_meta": [{"uid": "u1"}, {"role": "character", "who": "hero", "uid": "u2"}],
+                "prompt_raw": "Apply @Image2 costume to @Image1",
+            }
+            service._save_sources(out, sources_payload)
+            (root / "edited.json").write_text(json.dumps({
+                "type": "WanGP", "model_type": "example", "prompt": res["jobs"][0]["prompt"],
+                "video_prompt_type": "KI", "image_mode": 1,
+            }), encoding="utf-8")
+            with patch("plugins.studio.service.read_media_settings", return_value={
+                "type": "WanGP", "model_type": "example", "prompt": "Apply image 2 costume to image 1",
+                "video_prompt_type": "KI", "image_mode": 1,
+            }):
+                restored = service.image_settings(out.name, str(out.stat().st_mtime_ns))
+            self.assertEqual(restored["prompt"], "Apply @Image2 costume to @Image1")
+            self.assertEqual(restored["attachments"]["image_refs"][1]["role"], "character")
+            self.assertEqual(restored["attachments"]["image_refs"][1]["who"], "hero")
+            self.assertEqual(restored["attachments"]["image_refs"][1]["uid"], "u2")
+
+            # Backwards compatibility: old plain-path sources without image_ref_meta still restore cleanly.
+            service._save_sources(out, {"edit_task": "AI Edit", "image_refs": ["a.png", "b.png"]})
+            with patch("plugins.studio.service.read_media_settings", return_value={
+                "type": "WanGP", "model_type": "example", "prompt": "Legacy prompt",
+                "video_prompt_type": "KI", "image_mode": 1,
+            }):
+                legacy = service.image_settings(out.name, str(out.stat().st_mtime_ns))
+            self.assertEqual([r["name"] for r in legacy["attachments"]["image_refs"]], ["a.png", "b.png"])
+            self.assertEqual(legacy["prompt"], "Legacy prompt")
+
+    def test_mentions_pass_through_all_reference_tasks(self):
+        import wave
+        from shared.tinyvae.media import encode_video
+
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            root = Path(directory)
+            (root / "start.png").write_bytes(_png_bytes())
+            (root / "ref1.png").write_bytes(_png_bytes())
+            (root / "ref2.png").write_bytes(_png_bytes())
+            clip = encode_video([Image.new("RGB", (64, 64), "red"), Image.new("RGB", (64, 64), "blue")], 6, lambda: False)
+            (root / "clip.mp4").write_bytes(clip.video)
+            wav_buf = io.BytesIO()
+            with wave.open(wav_buf, "wb") as w:
+                w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000); w.writeframes(b"\x00\x00" * 4000)
+            (root / "voice.wav").write_bytes(wav_buf.getvalue())
+
+            img_def = {
+                "metadata": {"main_output": ["image"], "media_inputs": {"image": {"reference": True}}},
+                "guide_custom_choices_image": {"choices": [["Control", "VG"]]},
+                "image_ref_choices": {"choices": [["Main", "KI"], ["References", "I"]]},
+                "max_image_refs": 4,
+            }
+            vid_def = {
+                "metadata": {"main_output": ["video"], "media_inputs": {"image": {"start": True, "reference": True}, "video": {"control": True, "mask": True}}},
+                "guide_custom_choices": {"choices": [["Control", "VG"]]},
+                "audio_prompt_type_sources": {"choices": [["Audio", "A"]]},
+                "video_guide_outpainting": [0],
+                "max_image_refs": 4,
+            }
+            cases = [
+                ("Animate an image", "video", vid_def, {"image_start": "start.png"}),
+                ("Image to image", "image", img_def, {"image_guide": "start.png"}),
+                ("Edit a video", "video", vid_def, {"video_guide": "clip.mp4"}),
+                ("Outpaint a video", "video", vid_def, {"video_guide": "clip.mp4"}, {"video_outpaint_mode": "ratio", "video_outpaint_ratio": "16:9"}),
+                ("Audio-driven video", "video", vid_def, {"audio_guide": "voice.wav"}),
+            ]
+            for task_name, media_type, model_def, base_att, *extra in cases:
+                self.session.get_model_def.return_value = model_def
+                payload = {
+                    "model_type": "example",
+                    "media_type": media_type,
+                    "task_name": task_name,
+                    "prompt": "Use image 2 in scene",
+                    "prompt_raw": "Use @Image2 in scene",
+                    "attachments": {**base_att, "image_refs": ["ref1.png", "ref2.png"]},
+                    "image_ref_meta": [{"uid": "u1"}, {"role": "prop", "uid": "u2"}],
+                    **(extra[0] if extra else {}),
+                }
+                settings, _, _ = service._prepare_settings(self.session, payload)
+                self.assertEqual([Path(p).name for p in settings["image_refs"]], ["ref1.png", "ref2.png"], task_name)
+                with patch("plugins.studio.service.threading.Thread") as th:
+                    out = root / f"{task_name.replace(' ', '_').lower()}.png"
+                    out.write_bytes(_png_bytes())
+                    self.session.submit_task.return_value.result.return_value = SimpleNamespace(
+                        success=True, generated_files=[str(out)], errors=[],
+                    )
+                    service.generate(payload)
+                    sources = th.call_args.kwargs["args"][2] if th.call_args.kwargs else th.call_args.args[2]
+                    self.assertEqual(sources.get("prompt_raw"), "Use @Image2 in scene", task_name)
+                    self.assertEqual(sources.get("image_refs"), ["ref1.png", "ref2.png"], task_name)

@@ -4,6 +4,29 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.33.1 (2026-12-15)
+
+**Capability-Driven `@ImageN` Mentions Across All Reference-Taking Tasks**
+
+- **Expanded `@ImageN` task eligibility**: Replaced the hardcoded 6-task `MENTION_TASKS` allowlist in `web/js/app.js` with capability-driven gating (`mentionsEnabledForTask` + `modelAcceptsRefs`), enabling positional `@ImageN` mentions across **Animate an image**, **Image to image**, **Edit a video**, **Outpaint a video**, and **Audio-driven video** alongside the existing six tasks (**AI Edit**, **Style Transfer**, **Character Swap**, **Edit with references**, **Reference to video**, **Remake a video**), while keeping mentions off in Speech, negative prompts, **Remove Background**, **Layer Decomposition**, **AI Upscale**, **Inpaint**, **Image to 3D**, **Extend a video**, and **First and last frame**.
+- **Model-capability gating**: When the active model does not accept reference images, the `@` picker will not open, existing `@ImageN` tokens display a broken-mention warning explaining the model ignores references, and submit never rewrites `@ImageN` into `image N` without submitted `image_refs`.
+- **Tests & Docs**: Added Playwright UI and backend regression tests covering **Animate an image**, **Image to image**, **Edit a video**, **Outpaint a video**, **Audio-driven video**, missing-ref and unsupported-model gating, and `@ImageN` → `image_refs[N-1]` payload alignment, plus updated `README.md`.
+
+## v0.33.0 (2026-12-15)
+
+**Reference UX Polish — Unified Reference Tray & `@ImageN` Mentions**
+
+- **Unified Reference Tray (Phase 1)**:
+  - Replaced separate trigger buttons, chips, empty dropzones, and duplicate editor role rows with one DOM-reusing reference tray (`#attachment-chips`) handling `image_refs`, single slots (`image_start`, `image_end`, `image_guide`, `video_guide`, `video_source`, `audio_guide`), and paired `image_mask` / `video_mask` guide overlays (`Paint mask` / `Repaint`, upload, remove, Ignored status).
+  - Video cards use `preload="none"` + hover-play + click-to-inspect; audio cards include inline playback and duration; all 16-reference cards stay compact inside a scrollable grid even at narrow widths (`<= 520px`).
+  - Verified limits (`reference_limit`, `editor.limit_verified`, control-route `V` limit = `1`) show `"N of M images including the original"` in editor tasks and plain count without invented caps when unverified; switching to a lower-limit model marks extra cards `Over limit` without truncating.
+  - Enforced positional pinning (`Original` `#1` in editors, `Style` `#2` in `Style Transfer`), drag-handle-only reorder + keyboard `←`/`→` / `Alt+Arrow` + `aria-live` announcements, drop-type discrimination (drag-on-card replaces that card; drag-on-tray/add-tile appends and fills missing slots first; multi-file append keeps selection order, reports partial appends at limit, and isolates per-file failures), and added History card `Add as reference`.
+- **`@ImageN` Mentions & Metadata Persistence (Phase 2)**:
+  - Plain `<textarea>` `#prompt-input` with word-boundary `@` combobox picker (`AI Edit`, `Style Transfer`, `Character Swap`, `Edit with references`, `Reference to video`, `Remake a video` only; IME-safe, non-intrusive on emails).
+  - Positional `@ImageN` tokens show `"mentioned ×N"` card badges and caret highlight, surface one-click **Update mentions** (`#mention-banner`) when cards reorder/remove, suppress automatic `Build prompt` overwrite, disable **Enhance prompt** with a tooltip while mentions exist, warn on broken mentions (including Prompt History / Preset recall) and dismissibly on unmentioned editor refs, and resolve `@ImageN` → `image N` once on submit after preset-prompt merge.
+  - Persisted `image_ref_meta` (`role`, `who`, `uid`) and `prompt_raw` end-to-end across drafts, presets, reference sets (`who` now saved), `api/generate`, `.studio-sources`, `image_settings`, and `restoreSettings()`.
+- Added Phase 1 & Phase 2 backend and Playwright UI regression tests in `tests/test_studio.py` and `tests/test_studio_ui.py`, plus a new **References and @ mentions** section in `README.md`.
+
 ## v0.32.0 (2026-12-15)
 
 **Batch B — Lineage & History**

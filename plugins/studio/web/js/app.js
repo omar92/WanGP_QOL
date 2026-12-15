@@ -319,16 +319,340 @@ function hasInput(slot) {
   return slot === 'image_refs' ? input.length > 0 && input.every(item => item.path) : !!input?.path;
 }
 
+let refUidSeq = 0;
+function ensureRefUid(ref) {
+  if (ref && typeof ref === 'object' && !ref.uid) {
+    ref.uid = `r_${++refUidSeq}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+  return ref;
+}
+
+function verifiedRefLimit(model = getActiveModelRecord()) {
+  if (!model) return null;
+  if (model.capabilities?.single_reference) return 1;
+  if (editKind() && model.editor?.route?.includes('V')) return 1;
+  if (editKind() && model.editor?.limit && model.editor?.limit_verified !== false) return model.editor.limit;
+  if (model.reference_limit != null) return model.reference_limit;
+  if (editKind() && model.editor?.limit && model.editor.limit < 16) return model.editor.limit;
+  return null;
+}
+
 function referenceLimit(model = getActiveModelRecord()) {
-  return model?.capabilities.single_reference ? 1 : model?.editor?.limit || 16;
+  return verifiedRefLimit(model) || model?.editor?.limit || 16;
+}
+
+function announceTray(msg) {
+  const el = $('tray-live');
+  if (!el || !msg) return;
+  el.textContent = '';
+  requestAnimationFrame(() => { el.textContent = msg; });
+}
+
+function isRefPinned(idx, kind = editKind()) {
+  if (!kind) return false;
+  if (idx === 0) return true;
+  if (kind === 'style_transfer' && idx === 1) return true;
+  return false;
+}
+
+const MENTION_EXCLUDED_TASKS = new Set([
+  'Remove Background',
+  'Layer Decomposition',
+  'Image to 3D',
+]);
+const MENTION_EDITOR_TASKS = new Set(['AI Edit', 'Style Transfer', 'Character Swap']);
+const MENTION_TOKEN_RE = /(^|[^\w@])@Image([1-9]\d*)(?![\w])/g;
+let pendingMentionPerm = null;
+let dismissedUnmentioned = false;
+let mentionPickerState = { open: false, start: 0, end: 0, items: [], index: 0 };
+
+function mentionsEnabledForTask(targetTask = task) {
+  if (!targetTask || MENTION_EXCLUDED_TASKS.has(targetTask[0])) return false;
+  if (tasks.speech?.some(row => row[0] === targetTask[0])) return false;
+  return [...(targetTask[1] || []), ...(targetTask[2] || [])].includes('image_refs');
+}
+
+function modelAcceptsRefs(model = getActiveModelRecord(), targetTask = task) {
+  const capKey = slotCapKey('image_refs', targetTask);
+  return Boolean(model && capKey && model.capabilities?.[capKey]);
+}
+
+function mentionsSupportedByModel(model = getActiveModelRecord(), targetTask = task) {
+  return mentionsEnabledForTask(targetTask) && modelAcceptsRefs(model, targetTask);
+}
+
+function parseMentions(text) {
+  const out = [];
+  if (!text) return out;
+  MENTION_TOKEN_RE.lastIndex = 0;
+  let m;
+  while ((m = MENTION_TOKEN_RE.exec(text)) !== null) {
+    const start = m.index + m[1].length;
+    const raw = text.slice(start, MENTION_TOKEN_RE.lastIndex);
+    out.push({ index: Number(m[2]), start, end: MENTION_TOKEN_RE.lastIndex, raw });
+  }
+  return out;
+}
+
+function hasMentions(text) {
+  return parseMentions(text).length > 0;
+}
+
+function resolveMentions(text) {
+  if (!text) return text;
+  return text.replace(MENTION_TOKEN_RE, (_, lead, num) => `${lead}image ${num}`);
+}
+
+function applyMentionPermutation(beforeUids) {
+  if (!mentionsEnabledForTask()) return;
+  const prompt = $('prompt-input')?.value || '';
+  const mentions = parseMentions(prompt);
+  if (!mentions.length) {
+    pendingMentionPerm = null;
+    $('mention-banner')?.classList.add('hidden');
+    return;
+  }
+  const afterUids = state.attachments.image_refs.map(r => r.uid);
+  const perm = new Map();
+  let changed = false;
+  beforeUids.forEach((uid, i) => {
+    const oldPos = i + 1;
+    const newIdx = afterUids.indexOf(uid);
+    const newPos = newIdx >= 0 ? newIdx + 1 : null;
+    perm.set(oldPos, newPos);
+    if (mentions.some(m => m.index === oldPos) && newPos !== oldPos) {
+      changed = true;
+    }
+  });
+  if (!changed) {
+    pendingMentionPerm = null;
+    $('mention-banner')?.classList.add('hidden');
+    return;
+  }
+  pendingMentionPerm = perm;
+  $('mention-banner-text').textContent = 'References changed order — update @Image numbers in your prompt to keep pointing at the moved cards?';
+  $('mention-banner').classList.remove('hidden');
+}
+
+function rewritePromptWithPerm() {
+  if (!pendingMentionPerm) return;
+  const input = $('prompt-input');
+  input.value = input.value.replace(MENTION_TOKEN_RE, (full, lead, num) => {
+    const oldPos = Number(num);
+    const newPos = pendingMentionPerm.get(oldPos);
+    return newPos ? `${lead}@Image${newPos}` : full;
+  });
+  pendingMentionPerm = null;
+  $('mention-banner').classList.add('hidden');
+  saveDraft();
+  renderActiveModelBar();
+  updateMentionBadgesAndHighlight();
+}
+
+function closeMentionPicker() {
+  mentionPickerState.open = false;
+  const picker = $('mention-picker');
+  const input = $('prompt-input');
+  if (picker) {
+    picker.classList.add('hidden');
+    picker.replaceChildren();
+  }
+  if (input) input.setAttribute('aria-expanded', 'false');
+}
+
+function insertMentionToken(pos) {
+  const input = $('prompt-input');
+  if (!input || !mentionPickerState.open) return;
+  const token = `@Image${pos} `;
+  const before = input.value.slice(0, mentionPickerState.start);
+  const after = input.value.slice(mentionPickerState.end);
+  input.value = before + token + after;
+  const nextCaret = before.length + token.length;
+  input.setSelectionRange(nextCaret, nextCaret);
+  delete input.dataset.built;
+  closeMentionPicker();
+  saveDraft();
+  renderActiveModelBar();
+  updateMentionBadgesAndHighlight();
+  input.focus();
+}
+
+function updateMentionPicker() {
+  const input = $('prompt-input');
+  const picker = $('mention-picker');
+  if (!input || !picker || !mentionsSupportedByModel() || !state.attachments.image_refs.length) {
+    closeMentionPicker();
+    return;
+  }
+  const caret = input.selectionStart ?? input.value.length;
+  const upto = input.value.slice(0, caret);
+  const match = /(^|[\s(\[{"',;:])@([A-Za-z0-9_]*)$/.exec(upto);
+  if (!match) {
+    closeMentionPicker();
+    return;
+  }
+  const q = match[2].toLowerCase();
+  const candidates = state.attachments.image_refs.map((ref, idx) => {
+    const pos = idx + 1;
+    const roleLabel = editKind() ? editLabel(idx) : (ref.role || 'Reference');
+    const detail = [roleLabel, ref.who, ref.name].filter(Boolean).join(' · ');
+    return { pos, ref, detail, hay: `image${pos} @image${pos} ${detail}`.toLowerCase() };
+  }).filter(item => !q || item.hay.includes(q));
+  if (!candidates.length) {
+    closeMentionPicker();
+    return;
+  }
+  mentionPickerState = {
+    open: true,
+    start: caret - match[2].length - 1,
+    end: caret,
+    items: candidates,
+    index: Math.min(mentionPickerState.index || 0, candidates.length - 1),
+  };
+  picker.replaceChildren();
+  candidates.forEach((item, i) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mention-option' + (i === mentionPickerState.index ? ' active' : '');
+    btn.setAttribute('role', 'option');
+    btn.setAttribute('aria-selected', String(i === mentionPickerState.index));
+    if (item.ref.path) {
+      const thumb = document.createElement('img');
+      thumb.src = 'api/file?path=' + encodeURIComponent(item.ref.path);
+      thumb.alt = '';
+      btn.append(thumb);
+    }
+    const textWrap = document.createElement('span');
+    textWrap.innerHTML = `<strong>@Image${item.pos}</strong> <span class="muted">${escapeHtml(item.detail)}</span>`;
+    btn.append(textWrap);
+    btn.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      insertMentionToken(item.pos);
+    });
+    picker.appendChild(btn);
+  });
+  picker.classList.remove('hidden');
+  input.setAttribute('aria-expanded', 'true');
+}
+
+function updateMentionBadgesAndHighlight() {
+  const input = $('prompt-input');
+  const statusEl = $('mention-status');
+  const container = $('attachment-chips');
+  if (!input || !container) return;
+  const enabled = mentionsEnabledForTask();
+  const modelSupportsRefs = mentionsSupportedByModel();
+  const refs = state.attachments.image_refs;
+  const mentions = enabled ? parseMentions(input.value) : [];
+  const counts = new Map();
+  if (modelSupportsRefs) {
+    for (const m of mentions) counts.set(m.index, (counts.get(m.index) || 0) + 1);
+  }
+  const selStart = input.selectionStart ?? -1;
+  const selEnd = input.selectionEnd ?? -1;
+  const focusedInPrompt = document.activeElement === input;
+  const activeMentionIdx = (focusedInPrompt && modelSupportsRefs)
+    ? mentions.find(m => selStart <= m.end && selEnd >= m.start)?.index || null
+    : null;
+
+  refs.forEach((ref, idx) => {
+    const card = ref.uid ? container.querySelector(`[data-tray-key="${CSS.escape(ref.uid)}"]`) : null;
+    if (!card) return;
+    const pos = idx + 1;
+    card.classList.toggle('mention-active', activeMentionIdx === pos);
+    const notesRow = card._els?.notesRow;
+    if (notesRow) {
+      notesRow.querySelector('.ref-mention-badge')?.remove();
+      const cnt = counts.get(pos) || 0;
+      if (cnt > 0) {
+        const badge = document.createElement('span');
+        badge.className = 'ref-mention-badge';
+        badge.textContent = `mentioned ×${cnt}`;
+        notesRow.append(badge);
+      }
+    }
+  });
+
+  if (!statusEl) return;
+  if (enabled && mentions.length && !modelSupportsRefs) {
+    statusEl.replaceChildren();
+    const tokens = [...new Set(mentions.map(m => `@Image${m.index}`))].join(', ');
+    const modelLabel = getActiveModelRecord()?.name || 'Selected model';
+    const msg = document.createElement('span');
+    msg.textContent = `Broken mention${mentions.length > 1 ? 's' : ''}: ${modelLabel} does not accept reference images (${tokens} will not be resolved)`;
+    statusEl.append(msg);
+    statusEl.classList.remove('hidden');
+    return;
+  }
+  const broken = enabled
+    ? [...new Set(mentions.filter(m => m.index < 1 || m.index > refs.length || refs[m.index - 1]?.missing).map(m => m.index))]
+    : [];
+  const unmentioned = (enabled && MENTION_EDITOR_TASKS.has(task?.[0]) && mentions.length && !dismissedUnmentioned)
+    ? refs.map((r, i) => ({ r, pos: i + 1 })).filter(({ r, pos }) => pos >= 2 && r.path && !counts.has(pos)).map(({ pos }) => `@Image${pos}`)
+    : [];
+  statusEl.replaceChildren();
+  if (!broken.length && !unmentioned.length) {
+    statusEl.classList.add('hidden');
+    return;
+  }
+  const msg = document.createElement('span');
+  const parts = [];
+  if (broken.length) parts.push(`Broken mention${broken.length > 1 ? 's' : ''}: ${broken.map(n => `@Image${n}`).join(', ')} not attached`);
+  if (unmentioned.length) parts.push(`Unmentioned reference${unmentioned.length > 1 ? 's' : ''}: ${unmentioned.join(', ')}`);
+  msg.textContent = parts.join(' · ');
+  statusEl.append(msg);
+  if (!broken.length && unmentioned.length) {
+    const dis = document.createElement('button');
+    dis.type = 'button';
+    dis.className = 'small-btn';
+    dis.textContent = 'Dismiss';
+    dis.onclick = () => {
+      dismissedUnmentioned = true;
+      updateMentionBadgesAndHighlight();
+    };
+    statusEl.append(dis);
+  }
+  statusEl.classList.remove('hidden');
+}
+
+function canMoveRefCard(from, to, refs = state.attachments.image_refs, kind = editKind()) {
+  if (from < 0 || to < 0 || from >= refs.length || to >= refs.length || from === to) return false;
+  if (isRefPinned(from, kind) || isRefPinned(to, kind)) return false;
+  return true;
+}
+
+function moveReferenceCard(from, to) {
+  const refs = state.attachments.image_refs;
+  if (!canMoveRefCard(from, to, refs)) return false;
+  const beforeUids = refs.map(r => r.uid);
+  const hadFirstChange = !editKind() && (from === 0 || to === 0);
+  const moved = refs.splice(from, 1)[0];
+  refs.splice(to, 0, moved);
+  announceTray(`Moved to position ${to + 1}`);
+  applyMentionPermutation(beforeUids);
+  inputsChanged();
+  if (hadFirstChange && $('image-framing')?.value !== 'manual' && task?.[0] === 'Edit with references') {
+    toast('Image 1 sets output size and aspect in Match original framing.');
+  }
+  return true;
 }
 
 function addReference(item, replace = null) {
   const refs = state.attachments.image_refs;
+  const entry = ensureRefUid({ ...item });
   const index = replace ? refs.indexOf(replace) : refs.findIndex(ref => ref.missing);
-  if (index >= 0) refs[index] = {...item, role:refs[index].role, who:refs[index].who};
-  else if (refs.length >= referenceLimit()) toast('Reference limit reached. Switch models to add more images.', 'error');
-  else refs.push(item);
+  if (index >= 0) {
+    const prev = refs[index];
+    refs[index] = { ...entry, uid: prev.uid || entry.uid, role: prev.role, who: prev.who };
+    announceTray(`Updated ${editKind() ? editLabel(index) : `Image ${index + 1}`}`);
+  } else if (refs.length >= referenceLimit()) {
+    toast('Reference limit reached. Switch models to add more images.', 'error');
+    return false;
+  } else {
+    refs.push(entry);
+    announceTray(`Added Image ${refs.length}`);
+  }
+  return true;
 }
 
 function modelCompatibility(model) {
@@ -344,9 +668,12 @@ function modelCompatibility(model) {
     const key = slotCapKey(slot);
     if (!(editKind() && slot === 'image_refs') && (task[1].includes(slot) || hasInput(slot)) && !caps[key]) missing.push(key === 'ai_upscale' ? 'No plain control or selected-size reference mode' : 'No ' + label);
   }
-  if (model.editor?.limit && state.attachments.image_refs.length > model.editor.limit)
-    missing.push('Maximum ' + model.editor.limit + ' images including original');
-  if (caps.single_reference && state.attachments.image_refs.length > 1) missing.push('One reference only');
+  const verifiedLim = verifiedRefLimit(model);
+  if (verifiedLim && state.attachments.image_refs.length > verifiedLim) {
+    missing.push(verifiedLim === 1
+      ? 'This model accepts only 1 image'
+      : `Maximum ${verifiedLim} images${editKind() ? ' including original' : ''}`);
+  }
   return { compatible: !missing.length, missing };
 }
 
@@ -383,6 +710,7 @@ function pickDefaultModel() {
 
 function syncBuiltPrompt() {
   const input = $('prompt-input');
+  if (mentionsEnabledForTask() && hasMentions(input.value)) return;
   if (editKind() && input.dataset.built && input.value === input.dataset.built) {
     input.value = state.attachments.image_refs.length > 1 ? buildEditPrompt() :
       editKind() === 'character_swap' ? '' : editPromptBody();
@@ -424,6 +752,7 @@ async function selectModel(modelType, { save = true } = {}) {
   for (const section of document.querySelectorAll('.inspector-section:not(#queue-section)')) {
     section.classList.add('hidden');
   }
+  closeMentionPicker();
   renderActiveModelBar();
   renderAttachmentChips();
   renderTaskControls();
@@ -511,7 +840,13 @@ function setMode(mode, name, restoredDraft) {
     option.dataset.exact = 'true';
     dur.add(option);
   }
+  pendingMentionPerm = null;
+  dismissedUnmentioned = false;
+  $('mention-banner')?.classList.add('hidden');
+  closeMentionPicker();
   state.attachments = structuredClone(draft?.attachments || { image_refs: [] });
+  if (!Array.isArray(state.attachments.image_refs)) state.attachments.image_refs = [];
+  state.attachments.image_refs.forEach(ensureRefUid);
   for (const id of draftFields) $(id).value = draft?.values[id] ?? initial[id];
   if (allowAutoDur && !draft?.values['duration-select']) dur.value = 'auto';
   else if (!allowAutoDur && dur.value === 'auto') dur.value = '5';
@@ -522,11 +857,6 @@ function setMode(mode, name, restoredDraft) {
   $('neg-prompt-input').classList.toggle('hidden', !$('neg-prompt-input').value);
   $('prompt-input').placeholder = mode === 'speech' ? 'Enter the words to speak…'
     : mode === 'video' ? 'Describe the scene, movement and camera…' : 'Describe what you want to create…';
-  for (const button of document.querySelectorAll('[data-attach-slot]')) {
-    const slot = button.dataset.attachSlot;
-    button.classList.toggle('hidden', !task[1].includes(slot) && !task[2].includes(slot));
-    button.classList.toggle('required', task[1].includes(slot));
-  }
   state.mode = mode;
   document.querySelectorAll('.mode-tab').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.mode === mode);
@@ -563,7 +893,12 @@ function renderActiveModelBar() {
     ? 'Add ' + missing.map(row => row[2].toLowerCase()).join(' and ')
     : needsPrompt ? 'Write a prompt first' : ''));
   $('attention').textContent = uploading ? 'Uploading…' : message;
-  $('enhance-btn').disabled = !!editIssue || (editKind() && (!hasInput('image_refs') || !!conflict)) || enhancing || uploading > 0 || !!issue || lost || !state.schemas.has(state.activeModel);
+  const mentionBlocked = mentionsEnabledForTask() && hasMentions($('prompt-input').value);
+  $('enhance-btn').disabled = mentionBlocked || !!editIssue || (editKind() && (!hasInput('image_refs') || !!conflict)) || enhancing || uploading > 0 || !!issue || lost || !state.schemas.has(state.activeModel);
+  $('enhance-btn').title = mentionBlocked
+    ? 'Prompt enhancement is disabled while @Image mentions are present'
+    : 'Ask the prompt enhancer to expand your description';
+  updateMentionBadgesAndHighlight();
   $('generate-btn').disabled = Boolean(enhancing || submitting || uploading || message || (isUpscale() && !upscaleReady) || !state.schemas.has(state.activeModel));
   $('model-picker-btn').title = m?.description || 'Choose a model';
   $('active-model-name').textContent = m?.name || 'Choose model';
@@ -700,105 +1035,581 @@ function renderReadout() {
   requestReadout(version, JSON.stringify(request), model.fps || 16);
 }
 
+const trayCardCache = new Map();
+
 function renderAttachmentChips() {
   renderEditor();
   const container = $('attachment-chips');
   if (task?.[0] === 'Outpaint a video' || task?.[0] === 'Outpaint image') renderOutpaintPreview();
-  container.innerHTML = '';
   const model = getActiveModelRecord();
   const caps = model?.capabilities || {};
   const recovery = state.restored?.source;
-  document.querySelector('[data-attach-slot="video_mask"]').classList.toggle('hidden',
-    !task[2].includes('video_mask') || !caps.video_mask);
-  $('recover-references').classList.toggle('hidden', ![...task[1], ...task[2]].includes('image_refs'));
+  const acceptsRefs = Boolean(task && [...task[1], ...task[2]].includes('image_refs'));
+  $('recover-references').classList.toggle('hidden', !acceptsRefs);
   $('save-references').classList.toggle('hidden', !recovery);
   $('save-set').disabled = !hasInput('image_refs') || uploading > 0 || (editKind() === 'character_swap' && state.attachments.image_refs.length < 2);
   $('save-references').disabled = !hasInput('image_refs') || !caps.ref_images || uploading > 0;
-  $('paint-mask-btn').classList.toggle('hidden', !(task && task[1].includes('image_mask') && hasInput('image_guide')));
-  const missingReq = task ? task[1].filter(slot => slot === 'image_refs' ? !hasInput('image_refs') : !hasInput(slot)) : [];
-  const dropzone = $('attach-dropzone');
-  dropzone.classList.toggle('hidden', !missingReq.length);
-  if (missingReq.length) {
-    const firstLabel = CAP_REQUIREMENTS.find(r => r[0] === missingReq[0])?.[2] || 'media';
-    dropzone.textContent = `Drop or paste ${firstLabel.toLowerCase()} here, or click to upload`;
-    dropzone.dataset.slot = missingReq[0];
+
+  const refs = state.attachments.image_refs;
+  refs.forEach(ensureRefUid);
+  const vLimit = verifiedRefLimit(model);
+  const capLim = referenceLimit(model);
+  const head = $('ref-tray-head');
+  const titleEl = $('ref-tray-title');
+  const countEl = $('ref-tray-count');
+  const singleSlots = task ? [...task[1], ...task[2]].filter(s => s !== 'image_refs' && s !== 'image_mask' && s !== 'video_mask') : [];
+  if (acceptsRefs) {
+    head.classList.remove('hidden');
+    titleEl.textContent = editKind() ? 'Images' : 'References';
+    if (editKind()) {
+      countEl.textContent = vLimit
+        ? `${refs.length} of ${vLimit} ${vLimit === 1 ? 'image' : 'images'} including the original`
+        : `${refs.length} ${refs.length === 1 ? 'image' : 'images'} including the original`;
+    } else {
+      countEl.textContent = vLimit
+        ? `${refs.length} of ${vLimit} reference${vLimit === 1 ? '' : 's'}`
+        : `${refs.length} reference${refs.length === 1 ? '' : 's'}`;
+    }
+  } else if (singleSlots.length) {
+    head.classList.remove('hidden');
+    titleEl.textContent = 'Inputs';
+    const filledCount = singleSlots.filter(s => hasInput(s)).length;
+    countEl.textContent = filledCount ? `${filledCount} attached` : '';
+  } else {
+    head.classList.add('hidden');
   }
 
-  const addChip = (label, slot, capKey, fileObj, onRemove) => {
-    const chip = document.createElement('span');
-    const ignored = model && !caps[capKey];
-    chip.className = `attach-chip ${ignored ? 'ignored' : ''}`;
-    chip.title = ignored ? `${label} is ignored by ${model.name}` : fileObj.name;
-    chip.innerHTML = `<strong>${label}:</strong> <span>${escapeHtml(fileObj.name)}</span>${ignored ? ' <span class="badge warn">Ignored</span>' : ''}`;
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.setAttribute('aria-label', `Remove ${label}`);
-    btn.textContent = '×';
-    btn.addEventListener('click', onRemove);
-    chip.slotName = slot;
-    chip.attachment = fileObj;
-    if (fileObj.missing) {
-      chip.classList.add('missing');
-      chip.replaceChildren();
-      const replace = document.createElement('button');
-      replace.type = 'button';
-      replace.textContent = slot === 'image_refs' && !editKind() ? 'Missing reference ' + label.split(' ')[1] : 'Missing ' + label;
-      replace.title = 'Choose replacement';
-      replace.onclick = () => {
-        state.pendingReplacement = fileObj;
-        chooseAttachment(slot);
+  const activeFocus = container.contains(document.activeElement) ? document.activeElement : null;
+  const focusCardKey = activeFocus?.closest('[data-tray-key]')?.dataset.trayKey || null;
+  const focusRole = activeFocus?.dataset.ctrl || null;
+  const nextChildren = [];
+  const usedKeys = new Set();
+
+  const buildSingleMaskOverlay = (maskSlot, label) => {
+    if (!task) return null;
+    const supported = task[1].includes(maskSlot) || (task[2].includes(maskSlot) && (maskSlot !== 'video_mask' || caps.video_mask));
+    const maskObj = state.attachments[maskSlot];
+    if (!supported && !maskObj) return null;
+    const maskCapKey = slotCapKey(maskSlot);
+    const maskIgnored = Boolean(model && !caps[maskCapKey]);
+    const bar = document.createElement('div');
+    bar.className = 'ref-mask-overlay' + (maskObj?.missing ? ' missing' : '') + (maskIgnored ? ' ignored' : '');
+    const status = document.createElement('span');
+    status.textContent = maskObj?.missing
+      ? `Missing ${label.toLowerCase()}`
+      : maskObj?.path ? `${label}: ${maskObj.name}` : `No ${label.toLowerCase()}`;
+    bar.append(status);
+    if (maskIgnored) {
+      const ig = document.createElement('span');
+      ig.className = 'badge warn';
+      ig.textContent = 'Ignored';
+      bar.append(ig);
+    }
+    if (maskSlot === 'image_mask') {
+      const paint = document.createElement('button');
+      paint.type = 'button';
+      paint.className = 'small-btn';
+      paint.textContent = maskObj?.path ? 'Repaint' : 'Paint mask';
+      paint.onclick = (e) => { e.stopPropagation(); openMaskPainter(); };
+      bar.append(paint);
+    }
+    const up = document.createElement('button');
+    up.type = 'button';
+    up.className = 'small-btn';
+    up.dataset.attachSlot = maskSlot;
+    up.textContent = maskObj?.missing ? 'Replace' : maskObj?.path ? '↺' : '+ Mask';
+    up.title = maskObj?.missing ? `Choose ${label}` : `Upload ${label}`;
+    up.onclick = (e) => {
+      e.stopPropagation();
+      state.pendingReplacement = maskObj?.missing ? maskObj : null;
+      chooseAttachment(maskSlot);
+    };
+    bar.append(up);
+    if (maskObj) {
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'small-btn';
+      rm.setAttribute('aria-label', `Remove ${label}`);
+      rm.textContent = '×';
+      rm.onclick = (e) => {
+        e.stopPropagation();
+        state.attachments[maskSlot] = null;
+        inputsChanged();
       };
-      const name = document.createElement('span');
-      name.textContent = fileObj.name;
-      chip.append(replace, name);
-    } else if (slot.startsWith('image')) {
-      const img = document.createElement('img');
-      img.src = 'api/file?path=' + encodeURIComponent(fileObj.path);
-      img.alt = label;
-      img.onerror = () => {
-        if (!chip.isConnected) return;
-        fileObj.missing = true;
-        delete fileObj.path;
-        renderAttachmentChips();
-        renderActiveModelBar();
-        saveDraft();
-      };
-      decorateReference(chip, img, fileObj, slot, label);
-    } else if (slot.startsWith('video') || slot === 'audio_guide') {
-      seedMediaMeta(fileObj);
-      decorateMediaChip(chip, fileObj, slot, label);
-      if (!mediaMetaCache.has(fileObj.path)) {
-        ensureMediaMeta(fileObj.path, () => {
-          if (chip.isConnected) renderAttachmentChips();
+      bar.append(rm);
+    }
+    return bar;
+  };
+
+  const makeAddTile = (slot, title, required = false, disabled = false, hint = '') => {
+    const tile = document.createElement('button');
+    tile.type = 'button';
+    tile.className = 'ref-add-tile' + (required ? ' required' : '');
+    tile.dataset.attachSlot = slot;
+    tile.textContent = title;
+    tile.disabled = Boolean(disabled);
+    if (hint) tile.title = hint;
+    tile.onclick = () => {
+      state.pendingReplacement = null;
+      chooseAttachment(slot);
+    };
+    return tile;
+  };
+
+  const createOrReuseCard = ({ key, label, slot, capKey, fileObj, idx = -1, onRemove }) => {
+    usedKeys.add(key);
+    const kind = editKind();
+    const isRef = slot === 'image_refs';
+    const isMedia = slot.startsWith('video') || slot === 'audio_guide';
+    const signature = [slot, fileObj.path || '', fileObj.missing ? '1' : '0', kind || '', isMedia ? 'm' : 'i'].join('|');
+    let card = trayCardCache.get(key);
+    if (!card || card._sig !== signature) {
+      card = document.createElement('div');
+      card._sig = signature;
+      card.dataset.trayKey = key;
+      card.setAttribute('role', 'listitem');
+      card.tabIndex = 0;
+      card.className = 'attach-chip visual ref-card';
+      if (fileObj.missing) {
+        card.classList.add('missing');
+        const headRow = document.createElement('div');
+        headRow.className = 'ref-card-head';
+        const badge = document.createElement('span');
+        badge.className = 'ref-badge';
+        const act = document.createElement('div');
+        act.className = 'ref-card-actions';
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.dataset.ctrl = 'remove';
+        rm.textContent = '×';
+        act.append(rm);
+        headRow.append(badge, act);
+        const rep = document.createElement('button');
+        rep.type = 'button';
+        rep.className = 'small-btn';
+        rep.dataset.ctrl = 'replace';
+        const nameEl = document.createElement('span');
+        nameEl.className = 'chip-meta';
+        nameEl.textContent = fileObj.name || '';
+        card.append(headRow, rep, nameEl);
+        card._els = { badge, rm, rep, nameEl };
+      } else if (slot === 'audio_guide') {
+        card.classList.add('visual-audio');
+        const url = 'api/file?path=' + encodeURIComponent(fileObj.path);
+        const headRow = document.createElement('div');
+        headRow.className = 'ref-card-head';
+        const badge = document.createElement('span');
+        badge.className = 'ref-badge';
+        const act = document.createElement('div');
+        act.className = 'ref-card-actions';
+        const swap = document.createElement('button');
+        swap.type = 'button';
+        swap.dataset.ctrl = 'replace';
+        swap.textContent = '↺';
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.dataset.ctrl = 'remove';
+        rm.textContent = '×';
+        act.append(swap, rm);
+        headRow.append(badge, act);
+        const box = document.createElement('div');
+        box.className = 'ref-media-box';
+        box.style.height = 'auto';
+        box.style.background = 'transparent';
+        const audio = document.createElement('audio');
+        audio.controls = true;
+        audio.preload = 'none';
+        audio.src = url;
+        audio.onerror = () => {
+          if (!card.isConnected) return;
+          fileObj.missing = true;
+          delete fileObj.path;
+          renderAttachmentChips();
+          renderActiveModelBar();
+          saveDraft();
+        };
+        box.append(audio);
+        const metaEl = document.createElement('span');
+        metaEl.className = 'chip-meta';
+        card.append(headRow, box, metaEl);
+        card._els = { badge, swap, rm, metaEl, notesRow: null };
+      } else {
+        const url = 'api/file?path=' + encodeURIComponent(fileObj.path);
+        const headRow = document.createElement('div');
+        headRow.className = 'ref-card-head';
+        const drag = document.createElement('button');
+        drag.type = 'button';
+        drag.className = 'ref-drag-handle';
+        drag.draggable = true;
+        drag.textContent = '⋮⋮';
+        drag.title = 'Drag to reorder';
+        drag.setAttribute('aria-label', 'Drag to reorder');
+        const badge = document.createElement('span');
+        badge.className = 'ref-badge';
+        const act = document.createElement('div');
+        act.className = 'ref-card-actions';
+        const left = document.createElement('button');
+        left.type = 'button';
+        left.dataset.ctrl = 'left';
+        left.textContent = '←';
+        const right = document.createElement('button');
+        right.type = 'button';
+        right.dataset.ctrl = 'right';
+        right.textContent = '→';
+        const swap = document.createElement('button');
+        swap.type = 'button';
+        swap.dataset.ctrl = 'replace';
+        swap.textContent = '↺';
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.dataset.ctrl = 'remove';
+        rm.textContent = '×';
+        act.append(left, right, swap, rm);
+        headRow.append(drag, badge, act);
+
+        const box = document.createElement('div');
+        box.className = 'ref-media-box';
+        if (slot.startsWith('video')) {
+          const video = document.createElement('video');
+          video.src = url;
+          video.muted = true;
+          video.loop = true;
+          video.playsInline = true;
+          video.preload = 'none';
+          video.tabIndex = 0;
+          video.setAttribute('role', 'button');
+          video.addEventListener('mouseenter', () => video.play().catch(() => {}));
+          video.addEventListener('mouseleave', () => { video.pause(); video.currentTime = 0; });
+          video.onclick = () => openRefPreview('video', url, `${card.slotLabel}: ${fileObj.name}`);
+          video.onkeydown = e => { if (e.key === 'Enter') video.click(); };
+          video.onerror = () => {
+            if (!card.isConnected) return;
+            fileObj.missing = true;
+            delete fileObj.path;
+            renderAttachmentChips();
+            renderActiveModelBar();
+            saveDraft();
+          };
+          box.append(video);
+        } else {
+          const img = document.createElement('img');
+          img.src = url;
+          img.loading = 'lazy';
+          img.draggable = false;
+          img.alt = label;
+          img.tabIndex = 0;
+          img.setAttribute('role', 'button');
+          img.onclick = () => openRefPreview('image', url, `${card.slotLabel}: ${fileObj.name}`);
+          img.onkeydown = e => { if (e.key === 'Enter') img.click(); };
+          img.onload = () => {
+            if (!card.isConnected) return;
+            const bad = editKind() === 'character_swap' && state.attachments.image_refs.indexOf(card.attachment) > 0
+              && img.naturalHeight > 0 && Math.abs(img.naturalWidth / img.naturalHeight - 1.5) > 0.06;
+            if (Boolean(card._badSwapRatio) !== bad) {
+              card._badSwapRatio = bad;
+              renderAttachmentChips();
+            }
+          };
+          img.onerror = () => {
+            if (!card.isConnected) return;
+            fileObj.missing = true;
+            delete fileObj.path;
+            renderAttachmentChips();
+            renderActiveModelBar();
+            saveDraft();
+          };
+          box.append(img);
+        }
+        const metaEl = document.createElement('span');
+        metaEl.className = 'chip-meta';
+        const notesRow = document.createElement('div');
+        notesRow.className = 'ref-card-notes';
+        let fieldEl = null;
+        if (isRef && (kind === 'character_swap')) {
+          fieldEl = document.createElement('input');
+          fieldEl.type = 'text';
+          fieldEl.className = 'ref-field';
+          fieldEl.placeholder = 'Who to replace…';
+          fieldEl.value = fileObj.who || '';
+          fieldEl.setAttribute('aria-label', 'Who to replace');
+          fieldEl.oninput = () => { fileObj.who = fieldEl.value; syncBuiltPrompt(); saveDraft(); };
+        } else if (isRef && (kind === 'ai_edit' || kind === 'style_transfer')) {
+          fieldEl = document.createElement('select');
+          fieldEl.className = 'ref-field';
+          fieldEl.setAttribute('aria-label', 'Reference role');
+          for (const value of ['visual reference', 'character', 'style', 'background', 'object']) {
+            fieldEl.add(new Option(value, value));
+          }
+          fieldEl.value = fileObj.role || 'visual reference';
+          fieldEl.onchange = () => { fileObj.role = fieldEl.value; syncBuiltPrompt(); saveDraft(); renderActiveModelBar(); };
+        }
+        card.append(headRow, box, metaEl, notesRow);
+        if (fieldEl) card.append(fieldEl);
+        card._els = { drag, badge, left, right, swap, rm, metaEl, notesRow, fieldEl, box };
+
+        drag.addEventListener('dragstart', e => {
+          const curIdx = state.attachments.image_refs.indexOf(card.attachment);
+          if (curIdx < 0 || isRefPinned(curIdx)) { e.preventDefault(); return; }
+          e.dataTransfer.setData('application/x-studio-index', String(curIdx));
+          e.dataTransfer.effectAllowed = 'move';
+        });
+        card.addEventListener('keydown', e => {
+          if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && card.slotName === 'image_refs') {
+            e.preventDefault();
+            const curIdx = state.attachments.image_refs.indexOf(card.attachment);
+            moveReferenceCard(curIdx, curIdx + (e.key === 'ArrowLeft' ? -1 : 1));
+          }
         });
       }
+
+      card.addEventListener('dragover', e => {
+        const dt = e.dataTransfer;
+        if (!dt) return;
+        const isReorder = dt.types.includes('application/x-studio-index');
+        const isExternal = dt.types.includes('Files') || dt.types.includes('application/x-studio-gallery');
+        if (!isReorder && !isExternal) return;
+        e.preventDefault();
+        e.stopPropagation();
+        container.classList.remove('drop-append');
+        card.classList.remove('drop-replace', 'drop-insert-before', 'drop-insert-after');
+        if (isReorder) {
+          const curIdx = state.attachments.image_refs.indexOf(card.attachment);
+          if (card.slotName !== 'image_refs' || curIdx < 0 || isRefPinned(curIdx)) return;
+          const rect = card.getBoundingClientRect();
+          const after = e.clientX >= rect.left + rect.width / 2;
+          card.dataset.insertAfter = after ? '1' : '';
+          card.classList.add(after ? 'drop-insert-after' : 'drop-insert-before');
+        } else {
+          card.dataset.dropHint = `Replace ${card.slotLabel}`;
+          card.classList.add('drop-replace');
+        }
+      });
+      card.addEventListener('dragleave', e => {
+        if (!card.contains(e.relatedTarget)) {
+          card.classList.remove('drop-replace', 'drop-insert-before', 'drop-insert-after');
+        }
+      });
+      card.addEventListener('drop', e => {
+        card.classList.remove('drop-replace', 'drop-insert-before', 'drop-insert-after');
+        const dt = e.dataTransfer;
+        if (!dt) return;
+        const isReorder = dt.types.includes('application/x-studio-index');
+        const isGallery = dt.types.includes('application/x-studio-gallery');
+        const isFiles = dt.types.includes('Files');
+        if (!isReorder && !isGallery && !isFiles) return;
+        e.preventDefault();
+        e.stopPropagation();
+        $('composer-dock').classList.remove('drag-over');
+        if (isReorder) {
+          const from = Number(dt.getData('application/x-studio-index'));
+          const to = state.attachments.image_refs.indexOf(card.attachment);
+          moveReferenceCard(from, to);
+        } else if (isGallery) {
+          const gPath = dt.getData('application/x-studio-gallery');
+          const item = state.gallery.find(media => media.path === gPath);
+          if (item) receiveMedia(null, item, card.slotName, card.attachment);
+        } else if (isFiles) {
+          const dropped = dt.files?.[0];
+          if (dropped) receiveMedia(dropped, null, card.slotName, card.attachment);
+        }
+      });
+      trayCardCache.set(key, card);
     }
-    chip.appendChild(btn);
-    container.appendChild(chip);
+
+    card.slotName = slot;
+    card.slotLabel = label;
+    card.attachment = fileObj;
+    const ignored = Boolean(model && !caps[capKey]);
+    const overLimit = Boolean(isRef && vLimit && idx >= vLimit);
+    card.classList.toggle('ignored', ignored);
+    card.classList.toggle('over-limit', overLimit);
+
+    const els = card._els;
+    const badgeText = isRef ? `#${idx + 1} · ${label}` : label;
+    els.badge.textContent = badgeText;
+    if (els.rm) {
+      els.rm.setAttribute('aria-label', `Remove ${label}`);
+      els.rm.onclick = (e) => { e.stopPropagation(); onRemove(); };
+    }
+    if (fileObj.missing) {
+      els.rep.textContent = isRef && !kind ? `Missing Image ${idx + 1}` : `Missing ${label}`;
+      els.rep.title = 'Choose replacement';
+      els.rep.onclick = () => { state.pendingReplacement = fileObj; chooseAttachment(slot); };
+      els.nameEl.textContent = fileObj.name || '';
+      return card;
+    }
+
+    if (els.swap) {
+      els.swap.title = 'Replace ' + label;
+      els.swap.setAttribute('aria-label', 'Replace ' + label);
+      els.swap.onclick = (e) => { e.stopPropagation(); state.pendingReplacement = fileObj; chooseAttachment(slot); };
+    }
+    if (isMedia && !mediaMetaCache.has(fileObj.path)) {
+      seedMediaMeta(fileObj);
+      ensureMediaMeta(fileObj.path, () => { if (card.isConnected) renderAttachmentChips(); });
+    }
+    const metaText = formatChipMeta(fileObj.path);
+    els.metaEl.textContent = metaText || fileObj.name;
+    card.title = [fileObj.name, metaText].filter(Boolean).join(' · ');
+
+    if (els.drag) {
+      const pinned = !isRef || isRefPinned(idx, kind);
+      els.drag.classList.toggle('hidden', pinned);
+      els.left.classList.toggle('hidden', !isRef || pinned);
+      els.right.classList.toggle('hidden', !isRef || pinned);
+      if (isRef && !pinned) {
+        els.left.disabled = !canMoveRefCard(idx, idx - 1, refs, kind);
+        els.right.disabled = !canMoveRefCard(idx, idx + 1, refs, kind);
+        els.left.title = 'Move left (Alt+←)';
+        els.right.title = 'Move right (Alt+→)';
+        els.left.setAttribute('aria-label', `Move ${label} left`);
+        els.right.setAttribute('aria-label', `Move ${label} right`);
+        els.left.onclick = (e) => { e.stopPropagation(); moveReferenceCard(refs.indexOf(fileObj), refs.indexOf(fileObj) - 1); };
+        els.right.onclick = (e) => { e.stopPropagation(); moveReferenceCard(refs.indexOf(fileObj), refs.indexOf(fileObj) + 1); };
+      }
+    }
+    if (els.fieldEl) {
+      const hideField = !isRef || idx === 0 || (kind === 'style_transfer' && idx === 1);
+      els.fieldEl.classList.toggle('hidden', hideField);
+      if (!hideField) {
+        if (kind === 'character_swap' && els.fieldEl.value !== (fileObj.who || '')) els.fieldEl.value = fileObj.who || '';
+        else if (kind !== 'character_swap' && els.fieldEl.value !== (fileObj.role || 'visual reference')) els.fieldEl.value = fileObj.role || 'visual reference';
+      }
+    }
+    if (els.notesRow) {
+      els.notesRow.replaceChildren();
+      if (ignored) {
+        const ig = document.createElement('span');
+        ig.className = 'badge warn';
+        ig.textContent = 'Ignored';
+        els.notesRow.append(ig);
+      }
+      if (overLimit) {
+        const ol = document.createElement('span');
+        ol.className = 'badge warn';
+        ol.textContent = 'Over limit';
+        els.notesRow.append(ol);
+      }
+      if (card._badSwapRatio) {
+        const sr = document.createElement('span');
+        sr.className = 'badge warn';
+        sr.textContent = 'Check 3:2';
+        sr.title = 'Expected 3:2 sheet layout (e.g. 1536x1024)';
+        els.notesRow.append(sr);
+      }
+      if (slot.startsWith('video') && metaText) {
+        const durBadge = document.createElement('span');
+        durBadge.className = 'badge';
+        durBadge.textContent = metaText;
+        els.notesRow.append(durBadge);
+      }
+    }
+    card.querySelector('.ref-mask-overlay')?.remove();
+    if (slot === 'image_guide') {
+      const overlay = buildSingleMaskOverlay('image_mask', 'Mask');
+      if (overlay) card.append(overlay);
+    } else if (slot === 'video_guide') {
+      const overlay = buildSingleMaskOverlay('video_mask', 'Video mask');
+      if (overlay) card.append(overlay);
+    }
+    return card;
   };
 
   for (const [slot, , label] of CAP_REQUIREMENTS) {
-    if (slot === 'image_refs') continue;
+    if (slot === 'image_refs' || slot === 'image_mask' || slot === 'video_mask') continue;
+    const allowed = task && (task[1].includes(slot) || task[2].includes(slot));
+    if (!allowed) continue;
     const capKey = slotCapKey(slot);
     if (state.attachments[slot]) {
-      addChip(label, slot, capKey, state.attachments[slot], () => {
-        state.attachments[slot] = null;
-        inputsChanged();
-      });
+      nextChildren.push(createOrReuseCard({
+        key: `slot:${slot}`,
+        label,
+        slot,
+        capKey,
+        fileObj: state.attachments[slot],
+        onRemove: () => {
+          state.attachments[slot] = null;
+          if (slot === 'image_guide') state.attachments.image_mask = null;
+          if (slot === 'video_guide') state.attachments.video_mask = null;
+          announceTray(`Removed ${label}`);
+          inputsChanged();
+        },
+      }));
+    } else {
+      nextChildren.push(makeAddTile(slot, `+ ${label}`, task[1].includes(slot)));
     }
   }
-  state.attachments.image_refs.forEach((fileObj, idx) => {
-    const label = editKind() ? editLabel(idx) : `Ref ${idx + 1}`;
-    addChip(label, 'image_refs', slotCapKey('image_refs'), fileObj, () => {
-      if (editKind() && !idx && state.attachments.image_refs.length > 1) {
-        state.attachments.image_refs[0] = {missing:true, name:'Original'};
-        inputsChanged();
-        return;
-      }
-      state.attachments.image_refs.splice(idx, 1);
-      inputsChanged();
+
+  // If a task supports mask without guide attached yet, still expose its slot tile.
+  if (!state.attachments.image_guide && task && (task[1].includes('image_mask') || task[2].includes('image_mask')) && !task[1].includes('image_guide')) {
+    const m = state.attachments.image_mask;
+    if (m) nextChildren.push(createOrReuseCard({ key: 'slot:image_mask', label: 'Mask', slot: 'image_mask', capKey: 'inpaint', fileObj: m, onRemove: () => { state.attachments.image_mask = null; inputsChanged(); } }));
+    else nextChildren.push(makeAddTile('image_mask', '+ Mask', task[1].includes('image_mask')));
+  }
+  if (!state.attachments.video_guide && task && task[2].includes('video_mask') && caps.video_mask) {
+    const vm = state.attachments.video_mask;
+    if (vm) nextChildren.push(createOrReuseCard({ key: 'slot:video_mask', label: 'Video mask', slot: 'video_mask', capKey: 'video_mask', fileObj: vm, onRemove: () => { state.attachments.video_mask = null; inputsChanged(); } }));
+  }
+
+  if (acceptsRefs) {
+    refs.forEach((fileObj, idx) => {
+      const label = editKind() ? editLabel(idx) : `Image ${idx + 1}`;
+      nextChildren.push(createOrReuseCard({
+        key: fileObj.uid,
+        label,
+        slot: 'image_refs',
+        capKey: slotCapKey('image_refs'),
+        fileObj,
+        idx,
+        onRemove: () => {
+          const beforeUids = refs.map(r => r.uid);
+          if (editKind() && !idx && refs.length > 1) {
+            refs[0] = ensureRefUid({ missing: true, name: 'Original' });
+            announceTray('Original cleared to placeholder');
+            applyMentionPermutation(beforeUids);
+            inputsChanged();
+            return;
+          }
+          refs.splice(idx, 1);
+          announceTray(`Removed Image ${idx + 1}`);
+          applyMentionPermutation(beforeUids);
+          inputsChanged();
+        },
+      }));
     });
-  });
+    const atLimit = refs.length >= capLim && !refs.some(ref => ref.missing);
+    const kind = editKind();
+    const addLabel = !kind ? '+ Reference'
+      : !refs.length ? '+ Original picture'
+      : kind === 'character_swap' ? '+ Character sheet'
+      : (kind === 'style_transfer' && refs.length === 1) ? '+ Style image'
+      : '+ Reference';
+    nextChildren.push(makeAddTile(
+      'image_refs',
+      atLimit ? `Limit (${capLim}/${capLim})` : addLabel,
+      task[1].includes('image_refs') && !refs.length,
+      atLimit,
+      atLimit ? 'Reference limit reached for this model' : 'Click or drop images to append',
+    ));
+  }
+
+  for (const key of [...trayCardCache.keys()]) {
+    if (!usedKeys.has(key)) trayCardCache.delete(key);
+  }
+  const activeChildIdx = activeFocus
+    ? [...container.children].indexOf(activeFocus.closest('.ref-card, .ref-add-tile'))
+    : -1;
+  container.replaceChildren(...nextChildren);
+  if (focusCardKey && !activeFocus?.isConnected) {
+    const sameCard = container.querySelector(`[data-tray-key="${CSS.escape(focusCardKey)}"]`);
+    const neighborCard = !sameCard && activeChildIdx >= 0
+      ? (container.children[Math.min(activeChildIdx, container.children.length - 1)] || null)
+      : null;
+    const host = sameCard || neighborCard;
+    const targetCtrl = host && focusRole ? (host.querySelector(`[data-ctrl="${focusRole}"]`) || host) : host;
+    (targetCtrl || container.querySelector('[data-attach-slot]') || container)?.focus();
+  }
+  if (typeof updateMentionBadgesAndHighlight === 'function') updateMentionBadgesAndHighlight();
 }
 
 function renderInspectorModel(schema) {
@@ -1431,7 +2242,7 @@ async function sendMultipleImagesToRefs(items) {
   showComposer(true);
   await setMode('image', 'Edit with references');
   resetComposerForSource('Edit with references', 'image_refs', images[0].path, true);
-  state.attachments.image_refs = images.map(i => ({ path: i.path, name: i.name }));
+  state.attachments.image_refs = images.map(i => ensureRefUid({ path: i.path, name: i.name }));
   renderTaskControls();
   inputsChanged();
   toast(`Attached ${images.length} image${images.length > 1 ? 's' : ''} as references.`);
@@ -1514,9 +2325,11 @@ function openCardContextMenu(item, x, y) {
     const canAiEdit = modelsForMode('image').some(m => m.capabilities.ai_edit);
     const canAnimate = modelsForMode('video').some(m => m.capabilities.start_frame);
     const canRefs = modelsForMode('image').some(m => m.capabilities.ref_images);
+    const canAppendRef = Boolean(task && [...task[1], ...task[2]].includes('image_refs'));
     const canInpaint = modelsForMode('image').some(m => m.capabilities.inpaint);
     const canOutpaint = modelsForMode('image').some(m => m.capabilities.image_outpaint);
     rows.push(
+      { label: 'Add as reference', disabled: !canAppendRef, fn: () => receiveMedia(null, item, 'image_refs', null) },
       { label: 'AI Edit', disabled: !canAiEdit, fn: () => openEditor(item, 'AI Edit') },
       { label: 'Animate', disabled: !canAnimate, fn: () => sendImageToTask(item, 'video', 'Animate an image', 'image_start') },
       { label: 'Edit with references', disabled: !canRefs, fn: () => sendImageToTask(item, 'image', 'Edit with references', 'image_refs') },
@@ -2046,12 +2859,58 @@ function setAttachment(target, slot, file) {
   target[slot] = file;
 }
 
+async function uploadFilesForSlot(files, slot, replace = null) {
+  const list = [...(files || [])].filter(Boolean);
+  if (!list.length) return;
+  if (list.length === 1 || slot !== 'image_refs' || replace) {
+    return uploadFileForSlot(list[0], slot, replace);
+  }
+  const target = state.attachments;
+  let added = 0;
+  let limitHit = false;
+  const failures = [];
+  for (const file of list) {
+    if (target !== state.attachments) {
+      toast('Task changed. Stopped remaining uploads.');
+      break;
+    }
+    const fKind = uploadKind(file);
+    if (fKind !== 'image') {
+      failures.push(`${file.name} (not an image)`);
+      continue;
+    }
+    const refs = state.attachments.image_refs;
+    if (refs.length >= referenceLimit() && !refs.some(r => r.missing)) {
+      limitHit = true;
+      break;
+    }
+    try {
+      await uploadFileForSlot(file, 'image_refs', null);
+      added++;
+    } catch (err) {
+      failures.push(`${file.name}: ${err.message}`);
+    }
+  }
+  if (limitHit) toast(`Added ${added} of ${list.length} — reference limit reached.`, 'error');
+  else if (failures.length) toast(`Skipped/failed: ${failures.join('; ')}`, 'error');
+}
+
 async function uploadFileForSlot(file, slot, replace = null) {
   if (!task || ![...task[1], ...task[2]].includes(slot)) {
     toast('Choose a task that accepts this input.', 'error');
     return;
   }
-  if (!slotKinds(slot).includes(uploadKind(file))) return toast('Choose a supported ' + slotKinds(slot).join(' or ') + ' file.', 'error');
+  if (!slotKinds(slot).includes(uploadKind(file))) {
+    toast('Choose a supported ' + slotKinds(slot).join(' or ') + ' file.', 'error');
+    throw new Error('Wrong file type for ' + slot);
+  }
+  if (slot === 'image_refs' && !replace) {
+    const refs = state.attachments.image_refs;
+    if (refs.length >= referenceLimit() && !refs.some(r => r.missing)) {
+      toast('Reference limit reached. Switch models to add more images.', 'error');
+      return;
+    }
+  }
   const target = state.attachments;
   const form = new FormData();
   form.append('file', file);
@@ -2098,6 +2957,11 @@ function generationPayload() {
     attachments: Object.fromEntries(CAP_REQUIREMENTS.map(([slot]) => [
       slot, slot === 'image_refs' ? state.attachments.image_refs.map(x => x.path) : state.attachments[slot]?.path,
     ])),
+    image_ref_meta: state.attachments.image_refs.map(r => ({
+      role: r.role || undefined,
+      who: r.who || undefined,
+      uid: r.uid || undefined,
+    })),
     loras: state.loras,
     preset_lora_edits: patch.edits,
     advanced_overrides: Object.fromEntries(state.schemas.get(state.activeModel).fields
@@ -2105,8 +2969,9 @@ function generationPayload() {
       .map(field => [field.key, changes[field.key]])),
   };
   if (editKind() && getActiveModelRecord()?.editor?.route?.includes('G')) delete payload.advanced_overrides.denoising_strength;
-  if (editKind() === 'character_swap' && !payload.prompt.trim()) payload.prompt = buildEditPrompt();
-  if (['ai_edit','style_transfer'].includes(editKind()) &&
+  const userHasMentions = mentionsEnabledForTask() && hasMentions(payload.prompt);
+  if (!userHasMentions && editKind() === 'character_swap' && !payload.prompt.trim()) payload.prompt = buildEditPrompt();
+  if (!userHasMentions && ['ai_edit','style_transfer'].includes(editKind()) &&
       state.attachments.image_refs.slice(1).some(ref => ref.role) &&
       !payload.prompt.startsWith('Edit image 1.') && !payload.prompt.startsWith('Apply the style of image 2')) {
     payload.prompt = buildEditPrompt();
@@ -2224,6 +3089,10 @@ async function submitGeneration() {
     for (const key of Object.values(promptKeys)) {
       if (key === 'negative_prompt' && $('neg-prompt-input').disabled) continue;
       payload[key] = [...new Set([payload[key],patch.prompts[key]].map(s=>s?.trim()).filter(Boolean))].join(' ');
+    }
+    if (mentionsSupportedByModel() && hasMentions(userPrompt) && (payload.attachments?.image_refs?.length > 0)) {
+      payload.prompt_raw = userPrompt;
+      payload.prompt = resolveMentions(payload.prompt);
     }
     const res = await api('api/generate', {
       method: 'POST',
@@ -2576,6 +3445,7 @@ function chooseAttachment(slot) {
   state.pendingAttachSlot = slot;
   const input = $('attach-file-input');
   input.value = '';
+  input.multiple = slot === 'image_refs' && !state.pendingReplacement;
   input.accept = slotKinds(slot).flatMap(kind => [kind + '/*', ...uploadExtensions[kind]]).join(',');
   input.click();
 }
@@ -2673,10 +3543,27 @@ function bindEvents() {
     undoEnhancement = null;
     $('undo-enhance').classList.add('hidden');
   };
-  $('prompt-input').addEventListener('input', () => {
+  $('prompt-input').addEventListener('input', (e) => {
     delete $('prompt-input').dataset.built;
     $('undo-enhance').classList.toggle('hidden', $('prompt-input').value !== undoEnhancement?.enhanced);
+    dismissedUnmentioned = false;
+    if (!e.isComposing) updateMentionPicker();
     renderActiveModelBar();
+  });
+  $('prompt-input').addEventListener('compositionend', () => {
+    updateMentionPicker();
+    renderActiveModelBar();
+  });
+  for (const ev of ['keyup', 'click', 'select', 'blur']) {
+    $('prompt-input').addEventListener(ev, () => {
+      if (ev === 'blur') setTimeout(() => { if (document.activeElement !== $('prompt-input')) closeMentionPicker(); }, 120);
+      updateMentionBadgesAndHighlight();
+    });
+  }
+  $('mention-update-btn').addEventListener('click', rewritePromptWithPerm);
+  $('mention-dismiss-btn').addEventListener('click', () => {
+    pendingMentionPerm = null;
+    $('mention-banner').classList.add('hidden');
   });
   $('generate-btn').addEventListener('click', submitGeneration);
   $('seed-random-btn').addEventListener('click', () => {
@@ -2686,14 +3573,32 @@ function bindEvents() {
     renderProfileBar();
     toast('Seed set to random (-1).');
   });
-  $('attach-dropzone').addEventListener('click', () => {
-    const slot = $('attach-dropzone').dataset.slot;
-    if (slot) {
-      state.pendingReplacement = null;
-      chooseAttachment(slot);
-    }
-  });
   $('prompt-input').addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    if (mentionPickerState.open) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const n = mentionPickerState.items.length;
+        mentionPickerState.index = (mentionPickerState.index + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
+        const buttons = [...$('mention-picker').querySelectorAll('.mention-option')];
+        buttons.forEach((b, i) => {
+          b.classList.toggle('active', i === mentionPickerState.index);
+          b.setAttribute('aria-selected', String(i === mentionPickerState.index));
+        });
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        const picked = mentionPickerState.items[mentionPickerState.index];
+        if (picked) insertMentionToken(picked.pos);
+        return;
+      }
+      if (e.key === 'Escape' || e.key === ' ') {
+        if (e.key === 'Escape') e.preventDefault();
+        closeMentionPicker();
+        return;
+      }
+    }
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
       e.preventDefault();
       submitGeneration();
@@ -2783,19 +3688,54 @@ function bindEvents() {
       toast(error.message, 'error');
     }
   };
-  document.querySelectorAll('[data-attach-slot]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.pendingReplacement = null;
-      chooseAttachment(btn.dataset.attachSlot);
-    });
-  });
   $('attach-file-input').addEventListener('change', async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = [...(e.target.files || [])];
+    if (!files.length) return;
     try {
-      await uploadFileForSlot(file, state.pendingAttachSlot, state.pendingReplacement);
+      await uploadFilesForSlot(files, state.pendingAttachSlot, state.pendingReplacement);
     } catch (err) {
-      toast(err.message, 'error');
+      if (err?.message && !err.message.startsWith('Wrong file type')) toast(err.message, 'error');
+    }
+  });
+  const trayEl = $('attachment-chips');
+  trayEl.addEventListener('dragover', e => {
+    const dt = e.dataTransfer;
+    if (!dt || e.target.closest('.ref-card')) return;
+    const isExternal = dt.types.includes('Files') || dt.types.includes('application/x-studio-gallery');
+    if (!isExternal) return;
+    e.preventDefault();
+    e.stopPropagation();
+    trayEl.querySelectorAll('.drop-append').forEach(el => el.classList.remove('drop-append'));
+    const tile = e.target.closest('.ref-add-tile');
+    (tile || trayEl).classList.add('drop-append');
+  });
+  trayEl.addEventListener('dragleave', e => {
+    if (!trayEl.contains(e.relatedTarget)) {
+      trayEl.classList.remove('drop-append');
+      trayEl.querySelectorAll('.drop-append').forEach(el => el.classList.remove('drop-append'));
+    }
+  });
+  trayEl.addEventListener('drop', e => {
+    const dt = e.dataTransfer;
+    trayEl.classList.remove('drop-append');
+    trayEl.querySelectorAll('.drop-append').forEach(el => el.classList.remove('drop-append'));
+    if (!dt || e.target.closest('.ref-card')) return;
+    const isGallery = dt.types.includes('application/x-studio-gallery');
+    const isFiles = dt.types.includes('Files');
+    if (!isGallery && !isFiles) return;
+    e.preventDefault();
+    e.stopPropagation();
+    $('composer-dock').classList.remove('drag-over');
+    const targetSlot = e.target.closest('[data-attach-slot]')?.dataset.attachSlot
+      || (task && [...task[1], ...task[2]].includes('image_refs') ? 'image_refs' : null);
+    if (isGallery) {
+      const item = state.gallery.find(media => media.path === dt.getData('application/x-studio-gallery'));
+      if (item) receiveMedia(null, item, targetSlot, null);
+    } else if (isFiles) {
+      const files = [...(dt.files || [])];
+      if (!files.length) return;
+      if (files.length > 1 && targetSlot === 'image_refs') uploadFilesForSlot(files, 'image_refs', null);
+      else receiveMedia(files[0], null, targetSlot, null);
     }
   });
   const dock = $('composer-dock');
@@ -2811,10 +3751,15 @@ function bindEvents() {
     dock.classList.remove('drag-over');
     const path = e.dataTransfer.getData('application/x-studio-gallery');
     const item = state.gallery.find(media => media.path === path);
-    const file = e.dataTransfer.files[0];
-    if (!item && !file) return;
-    const chip = e.target.closest('.attach-chip');
-    receiveMedia(file, item, chip?.slotName || e.target.closest('[data-attach-slot]')?.dataset.attachSlot, chip?.attachment);
+    const files = [...(e.dataTransfer.files || [])];
+    if (!item && !files.length) return;
+    const card = e.target.closest('.ref-card');
+    const slot = card?.slotName || e.target.closest('[data-attach-slot]')?.dataset.attachSlot;
+    if (files.length > 1 && (!slot || slot === 'image_refs') && !card) {
+      receiveMultiFiles(files);
+    } else {
+      receiveMedia(files[0], item, slot, card?.attachment);
+    }
   });
   const stage = $('stage');
   const isExternalFileDrop = (e) => !document.querySelector('dialog[open]')
@@ -2832,21 +3777,23 @@ function bindEvents() {
   stage.addEventListener('drop', (e) => {
     stage.classList.remove('drag-over');
     if (!isExternalFileDrop(e)) return;
-    const file = e.dataTransfer.files?.[0];
-    if (!file) return;
+    const files = [...(e.dataTransfer.files || [])];
+    if (!files.length) return;
     e.preventDefault();
     setFocus(false);
     showComposer(true);
-    receiveMedia(file);
+    if (files.length > 1) receiveMultiFiles(files);
+    else receiveMedia(files[0]);
   });
   document.addEventListener('paste', e => {
     if (document.querySelector('dialog[open]')) return;
-    const file = [...e.clipboardData.files].find(f => uploadKind(f) === 'image');
-    if (!file) return;
+    const files = [...e.clipboardData.files].filter(f => uploadKind(f) === 'image');
+    if (!files.length) return;
     e.preventDefault();
     setFocus(false);
     showComposer(true);
-    receiveMedia(file);
+    if (files.length > 1) receiveMultiFiles(files);
+    else receiveMedia(files[0]);
   });
 
   $('lb-copy-prompt-btn').addEventListener('click', async () => {
@@ -3344,7 +4291,7 @@ function setupLibrary() {
     if (!name) return;
     if (refSets.some(set => set.name === name)) return toast('Choose a different set name.', 'error');
     const sheets = editKind() === 'character_swap';
-    const refs = state.attachments.image_refs.slice(sheets ? 1 : 0).map(({name,path,role}) => ({name,path,role}));
+    const refs = state.attachments.image_refs.slice(sheets ? 1 : 0).map(({name,path,role,who}) => ({name,path,role,who}));
     if (!refs.length) return toast('Add a character sheet first.', 'error');
     refSets.push({name,refs,sheets});
     saveJson('studio.referenceSets', refSets);
@@ -3471,7 +4418,6 @@ function setupWorkspace() {
       sendImageToTask(item, 'video', 'Animate an image', 'image_start');
     };
   }
-  $('paint-mask-btn').onclick = openMaskPainter;
   $('extend-video-btn').onclick = () => sendVideoToTask(previewItem, 'Extend a video', 'video_source');
   $('lb-extend-video-btn').onclick = () => sendVideoToTask(state.lightboxItem, 'Extend a video', 'video_source');
   setupActionMenus();
@@ -3507,132 +4453,56 @@ function openRefPreview(kind, url, title) {
   $('ref-view').showModal();
 }
 
-function decorateMediaChip(chip, file, slot, label) {
-  const url = 'api/file?path=' + encodeURIComponent(file.path);
-  const isAudio = slot === 'audio_guide';
-  chip.classList.add('visual');
-  if (isAudio) chip.classList.add('visual-audio');
-  chip.replaceChildren();
-  const metaText = formatChipMeta(file.path);
-  chip.title = [file.name, metaText].filter(Boolean).join(' · ');
-
-  if (isAudio) {
-    const title = document.createElement('strong');
-    title.textContent = `${label} · ${file.name}`;
-    const swap = document.createElement('button');
-    swap.type = 'button';
-    swap.title = 'Replace ' + label;
-    swap.textContent = '↺';
-    swap.onclick = () => { state.pendingReplacement = file; chooseAttachment(slot); };
-    const audio = document.createElement('audio');
-    audio.controls = true;
-    audio.preload = 'metadata';
-    audio.src = url;
-    audio.onerror = () => {
-      if (!chip.isConnected) return;
-      file.missing = true;
-      delete file.path;
-      renderAttachmentChips();
-      renderActiveModelBar();
-      saveDraft();
-    };
-    chip.append(title, swap);
-    if (metaText) {
-      const metaEl = document.createElement('span');
-      metaEl.className = 'chip-meta';
-      metaEl.textContent = metaText;
-      chip.append(metaEl);
-    }
-    chip.append(audio);
-    return;
-  }
-
-  const video = document.createElement('video');
-  video.src = url;
-  video.muted = true;
-  video.loop = true;
-  video.playsInline = true;
-  video.preload = 'metadata';
-  video.tabIndex = 0;
-  video.setAttribute('role', 'button');
-  video.title = 'Click to play/inspect ' + label;
-  video.addEventListener('mouseenter', () => video.play().catch(() => {}));
-  video.addEventListener('mouseleave', () => { video.pause(); video.currentTime = 0; });
-  video.onclick = () => openRefPreview('video', url, `${label}: ${file.name}`);
-  video.onkeydown = e => { if (e.key === 'Enter') video.click(); };
-  video.onerror = () => {
-    if (!chip.isConnected) return;
-    file.missing = true;
-    delete file.path;
-    renderAttachmentChips();
-    renderActiveModelBar();
-    saveDraft();
-  };
-  const title = document.createElement('strong');
-  title.textContent = label;
-  const swap = document.createElement('button');
-  swap.type = 'button';
-  swap.title = 'Replace ' + label;
-  swap.textContent = '↺';
-  swap.onclick = () => { state.pendingReplacement = file; chooseAttachment(slot); };
-  chip.append(video, title, swap);
-  if (metaText) {
-    const metaEl = document.createElement('span');
-    metaEl.className = 'chip-meta';
-    metaEl.textContent = metaText;
-    chip.append(metaEl);
-  }
-}
-
-function decorateReference(chip, img, file, slot, label) {
-  chip.classList.add('visual');
-  chip.replaceChildren(img);
-  const title = document.createElement('strong');
-  title.textContent = label;
-  chip.append(title);
-  img.tabIndex = 0;
-  img.setAttribute('role', 'button');
-  img.onclick = () => openRefPreview('image', img.src, `${label}: ${file.name}`);
-  img.onkeydown = e => { if (e.key === 'Enter') img.click(); };
-  const swap = document.createElement('button');
-  swap.type = 'button';
-  swap.title = 'Replace ' + label;
-  swap.textContent = '↺';
-  swap.onclick = () => { state.pendingReplacement = file; chooseAttachment(slot); };
-  chip.append(swap);
-  const metaText = formatChipMeta(file.path);
-  if (metaText) {
-    chip.title = `${file.name} · ${metaText}`;
-    const metaEl = document.createElement('span');
-    metaEl.className = 'chip-meta';
-    metaEl.textContent = metaText;
-    chip.append(metaEl);
-  }
-  if (slot !== 'image_refs') return;
-  chip.draggable = true;
-  img.draggable = false;
-  chip.ondragstart = e => e.dataTransfer.setData('application/x-studio-index', state.attachments.image_refs.indexOf(file));
-  chip.ondragover = e => { e.preventDefault(); chip.classList.add('over'); };
-  chip.ondragleave = () => chip.classList.remove('over');
-  chip.ondrop = e => {
-    chip.classList.remove('over');
-    if (!e.dataTransfer.types.includes('application/x-studio-index')) return;
-    e.stopPropagation();
-    e.preventDefault();
-    $('composer-dock').classList.remove('drag-over');
-    const refs = state.attachments.image_refs;
-    const from = Number(e.dataTransfer.getData('application/x-studio-index'));
-    const to = refs.indexOf(file);
-    if (!refs[from] || to < 0 || (editKind() && (!from || !to))) return;
-    refs.splice(to, 0, refs.splice(from, 1)[0]);
-    inputsChanged();
-  };
-}
-
 function taskSupports(mode, taskName) {
   const target = tasks[mode]?.find(t => t[0] === taskName);
   if (!target) return false;
   return target[1].every(slot => modelsForMode(mode).some(m => m.capabilities[slotCapKey(slot, target)]));
+}
+
+async function receiveMultiFiles(files) {
+  const list = [...(files || [])].filter(Boolean);
+  if (!list.length) return;
+  if (list.length === 1) return receiveMedia(list[0]);
+  const imgs = [];
+  const others = [];
+  const unsupported = [];
+  for (const f of list) {
+    const k = uploadKind(f);
+    if (k === 'image') imgs.push(f);
+    else if (k === 'video' || k === 'audio') others.push({ file: f, kind: k });
+    else unsupported.push(f.name || 'file');
+  }
+  const currentSlots = task ? [...task[1], ...task[2]] : [];
+  if (imgs.length && !currentSlots.includes('image_refs')) {
+    const targetTask = state.mode === '3d' && taskSupports('3d', 'Image to 3D')
+      ? ['3d', 'Image to 3D']
+      : taskSupports('image', 'Edit with references') ? ['image', 'Edit with references'] : ['image', 'AI Edit'];
+    if (taskSupports(targetTask[0], targetTask[1])) {
+      await setMode(targetTask[0], targetTask[1]);
+    }
+  }
+  if (imgs.length && task && [...task[1], ...task[2]].includes('image_refs')) {
+    await uploadFilesForSlot(imgs, 'image_refs', null);
+  } else if (imgs.length) {
+    await receiveMedia(imgs[0]);
+    if (imgs.length > 1) toast(`Current task accepts only one image — kept ${imgs[0].name}.`, 'error');
+  }
+  const afterSlots = task ? [...task[1], ...task[2]] : [];
+  const skipped = [];
+  for (const { file, kind } of others) {
+    if (kind === 'video' && afterSlots.includes('video_guide') && !hasInput('video_guide')) {
+      await uploadFileForSlot(file, 'video_guide', null);
+    } else if (kind === 'video' && afterSlots.includes('video_source') && !hasInput('video_source')) {
+      await uploadFileForSlot(file, 'video_source', null);
+    } else if (kind === 'audio' && afterSlots.includes('audio_guide') && !hasInput('audio_guide')) {
+      await uploadFileForSlot(file, 'audio_guide', null);
+    } else {
+      skipped.push(file.name);
+    }
+  }
+  if (unsupported.length || skipped.length) {
+    toast(`Unsupported or unused files skipped: ${[...unsupported, ...skipped].join(', ')}`, 'error');
+  }
 }
 
 async function receiveMedia(file, item, slot, replacement) {
@@ -4726,11 +5596,6 @@ function renderEditor() {
   const editor = model?.editor;
   const general = kind === 'ai_edit' || kind === 'style_transfer';
   $('editor-panel').classList.toggle('hidden', !kind);
-  const trigger = document.querySelector('[data-attach-slot="image_refs"]');
-  trigger.disabled = refs.length >= referenceLimit(model) && !refs.some(ref => ref.missing);
-  trigger.title = trigger.disabled ? 'Reference limit reached for this model' : '';
-  trigger.textContent = !kind ? '+ Reference' : !refs.length ? '+ Original picture' : swap ? '+ Character sheet' :
-    kind === 'style_transfer' && refs.length === 1 ? '+ Style image' : '+ Reference';
   $('save-set').textContent = swap ? 'Save sheets' : 'Save set';
   if (!enhancing) $('enhance-btn').textContent = swap ? '✦ Enhance swap prompt' : '✦ Enhance prompt';
   document.querySelector('.prompt-row').classList.toggle('hidden', kind === 'matting');
@@ -4739,7 +5604,7 @@ function renderEditor() {
   $('editor-help').textContent = {
     character_swap:'Add the original first, then one 3:2 sheet per person (1536×1024). Portrait on the left, front, side and back views on the right. A face photo alone won’t work. Non-commercial research and evaluation only.',
     style_transfer:'Image 1 supplies the scene. Image 2 supplies the style. Add further references only if needed.',
-    ai_edit:'Describe the change to the original. Add optional references and assign their roles before building the prompt.',
+    ai_edit:'Describe the change to the original. Add optional references and assign their roles directly on their cards above.',
     layers:'Add one picture. Describe visible layers from front to back, or leave the prompt empty for the model default.',
     matting:'Add one picture for a transparent PNG cutout. The model supplies its own prompt.'
   }[kind];
@@ -4748,46 +5613,13 @@ function renderEditor() {
   const availability = isModelAvailable(model) ? 'Installed' : model?.availability?.status === 'partial' ? 'Partially installed · files needed' : 'Download needed';
   $('editor-model').textContent = !editor?.route ? 'Choose an editor' :
     [availability, swap ? '6 steps · CFG 1 · Viggle Turbo' : editor.route.includes('V') ? 'Control image' : 'Original aspect',
-      refs.length + '/' + editor.limit + ' images', (model.upscale_limits.pixels / 1e6).toFixed(2) + ' MP recommended'].join(' · ');
+      verifiedRefLimit(model) ? `${refs.length}/${verifiedRefLimit(model)} images` : `${refs.length} images`,
+      (model.upscale_limits.pixels / 1e6).toFixed(2) + ' MP recommended'].join(' · ');
   $('editor-size-row').classList.toggle('hidden', !general);
   $('editor-strength-row').classList.toggle('hidden', !editor?.route?.includes('G'));
   if (general && /viggle/i.test(activeProfile()?.name || '')) {
     $('editor-model').textContent += ' · Viggle Turbo is best for simple edits with up to three images. 2K is unverified.';
   }
-  const rows = $('editor-inputs');
-  rows.replaceChildren();
-  refs.forEach((ref,i) => {
-    if (!i || !ref.path || !general && !swap) return;
-    const row = document.createElement('label');
-    row.className = 'editor-role';
-    const img = new Image();
-    img.alt = editLabel(i);
-    const info = document.createElement('span');
-    info.textContent = editLabel(i) + ' · Image ' + (i + 1);
-    if (swap) {
-      const who = document.createElement('input');
-      who.placeholder = 'e.g. the person in red on the left';
-      who.value = ref.who || '';
-      who.oninput = () => { ref.who = who.value; syncBuiltPrompt(); saveDraft(); };
-      info.append(who);
-      img.onload = () => {
-        if (Math.abs(img.naturalWidth / img.naturalHeight - 1.5) > 0.06) {
-          const note = document.createElement('small');
-          note.textContent = 'Check sheet layout · expected 3:2';
-          info.append(note);
-        }
-      };
-    } else if (!(kind === 'style_transfer' && i === 1)) {
-      const role = document.createElement('select');
-      for (const value of ['visual reference','character','style','background','object']) role.add(new Option(value,value));
-      role.value = ref.role || 'visual reference';
-      role.onchange = () => { ref.role = role.value; syncBuiltPrompt(); saveDraft(); renderActiveModelBar(); };
-      info.append(role);
-    }
-    img.src = 'api/file?path=' + encodeURIComponent(ref.path);
-    row.append(img, info);
-    rows.append(row);
-  });
   $('build-edit').classList.toggle('hidden', !(swap || general) || refs.length < 2);
   $('build-edit').textContent = swap ? 'Build swap prompt' : 'Add reference instructions';
   const fast = $('editor-fast');
@@ -5114,7 +5946,7 @@ async function sendImageToTask(item, mode, taskName, slot, openMask = false, cle
   if (task?.[0] !== taskName) return;
   if (!keepExisting) resetComposerForSource(taskName, slot, item.path, clearOthers);
   const file = { path: item.path, name: item.name };
-  if (slot === 'image_refs') state.attachments.image_refs.splice(0, 1, file);
+  if (slot === 'image_refs') state.attachments.image_refs.splice(0, 1, ensureRefUid(file));
   else setAttachment(state.attachments, slot, file);
   renderTaskControls();
   inputsChanged();

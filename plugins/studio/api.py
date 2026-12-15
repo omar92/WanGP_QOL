@@ -35,6 +35,8 @@ class GenerateRequest(BaseModel):
     preset_id: str | None = Field(default=None, max_length=500)
     preset_revision: str | None = Field(default=None, max_length=200)
     attachments: dict[str, Any] = Field(default_factory=dict, max_length=32)
+    image_ref_meta: list[dict[str, Any]] = Field(default_factory=list, max_length=32)
+    prompt_raw: str | None = Field(default=None, max_length=20_000)
     preset_lora_edits: list[dict[str, Any]] = Field(default_factory=list, max_length=128)
     loras: list[Any] = Field(default_factory=list, max_length=32)
     advanced_overrides: dict[str, Any] = Field(default_factory=dict, max_length=128)
