@@ -1267,13 +1267,24 @@ class StudioTests(TestCase):
             self.assertEqual(settings["image_guide"], guide["abs_path"])
             self.assertNotIn("image_refs", settings)
             md["max_width"] = 512
-            with self.assertRaisesRegex(ValueError, "Enable tiles"):
-                service.preview_output(data)
+            plan = service.preview_output(data)
+            self.assertIn("512x768", plan["warnings"][0])
+            settings, _, _ = service._prepare_settings(self.session, data)
+            self.assertEqual(settings["resolution"], "640x960")
+            large = service.preview_output(dict(data, upscale_scale=20, upscale_tiled=True))
+            self.assertGreater(large["count"], 64)
+            self.assertEqual(large["resolution"], "6400x9600")
+            self.assertGreaterEqual(len(large["warnings"]), 2)
             with self.assertRaisesRegex(ValueError, "scale"):
                 service.preview_output(dict(data, upscale_scale=1))
             with TestClient(create_app(service)) as client:
                 response = client.post("/api/output-size", json=dict(data, upscale_scale=1.5))
                 self.assertEqual(response.json()["resolution"], "480x720")
+                self.assertFalse(response.json()["warnings"])
+                response = client.post("/api/output-size", json=dict(data, upscale_scale=5))
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["resolution"], "1600x2400")
+                self.assertTrue(response.json()["warnings"])
             md["guide_preprocessing"]["selection"] = ["DV"]
             md["image_ref_choices"]["choices"].pop()
             with self.assertRaisesRegex(ValueError, "selected-size"):
@@ -1328,3 +1339,28 @@ class StudioTests(TestCase):
             self.assertAlmostEqual(pixel(-1, (710, 710))[0], 160, delta=3)
             progress = [e["job"]["progress"] for e in events if e["type"] == "job" and e["job"]["status"] == "running"]
             self.assertEqual(progress, [0, 12, 25, 37, 50, 62, 75, 87])
+
+    def test_ai_upscale_high_resolution_model_budget(self):
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            guide = service.upload_attachment("square.png", _png_bytes((896, 896)))
+            md = self.session.get_model_def.return_value
+            md.update(guide_preprocessing={"selection": ["V"]}, resolution_budget="4480x4480", vae_block_size=32)
+            data = dict(model_type="edit", task_name="AI Upscale", upscale_scale=5,
+                        attachments={"image_guide": guide["path"]})
+            plan = service.preview_output(data)
+            self.assertEqual(plan["resolution"], "4480x4480")
+            self.assertEqual(plan["warnings"], [])
+            self.assertEqual(plan["upscale_limits"]["pixels"], 4480**2)
+            self.assertIsNone(plan["upscale_limits"]["width"])
+            self.session.list_model_metadata.return_value = [dict(md["metadata"], model_type="edit")]
+            self.assertEqual(service.list_catalog()["models"][0]["upscale_limits"], plan["upscale_limits"])
+            self.assertIn("4480x4480", service.preview_output(dict(data, upscale_scale=6))["warnings"][0])
+            md.update(max_width=4096)
+            self.assertTrue(service.preview_output(data)["warnings"])
+            self.assertFalse(service.preview_output(dict(data, upscale_tiled=True))["warnings"])
+            md.update(max_width=12288, resolution_budget=12288 * 1024)
+            wide = service.upload_attachment("wide.png", _png_bytes((2304, 256)))
+            plan = service.preview_output(dict(data, upscale_scale=4, attachments={"image_guide": wide["path"]}))
+            self.assertEqual(plan["resolution"], "9216x1024")
+            self.assertFalse(plan["warnings"])

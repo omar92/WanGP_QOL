@@ -11,7 +11,7 @@ import uuid
 def positions(length, tile):
     if length <= tile:
         return [0]
-    steps = math.ceil((length - tile) / (tile - 96))
+    steps = math.ceil((length - tile) / (tile - min(96, tile // 2)))
     return [round(i * (length - tile) / steps) for i in range(steps + 1)]
 
 
@@ -34,8 +34,10 @@ class TilePreview:
         self.mosaic = mosaic
         w, h = size
         x, y, right, bottom = box
-        self.box = (round(x * mosaic.width / w), round(y * mosaic.height / h),
-                    round(right * mosaic.width / w), round(bottom * mosaic.height / h))
+        left = min(mosaic.width - 1, round(x * mosaic.width / w))
+        top = min(mosaic.height - 1, round(y * mosaic.height / h))
+        self.box = (left, top, max(left + 1, round(right * mosaic.width / w)),
+                    max(top + 1, round(bottom * mosaic.height / h)))
         self.index = index
         self.count = count
         self.finished = False
@@ -110,7 +112,7 @@ class TileJob:
                 base = ImageOps.exif_transpose(img).convert("RGB").resize((w, h), Image.Resampling.LANCZOS)
             canvas = Image.new("RGB", (w, h))
             scale = min(1, 1024 / max(w, h))
-            mosaic = base.resize((round(w * scale), round(h * scale)))
+            mosaic = base.resize((max(1, round(w * scale)), max(1, round(h * scale))))
             for row, y in enumerate(ys):
                 for col, x in enumerate(xs):
                     if self.cancel_requested:

@@ -330,12 +330,31 @@ def _model_max_pixels(model_def: dict[str, Any]) -> int | None:
     return int(px) if px and px > 0 else None
 
 
-def _fit_dimensions_to_budget(w: int, h: int, model_def: dict[str, Any] | None) -> tuple[int, int]:
+def _upscale_limits(md):
+    from shared.resolutions import resolution_metadata
+    limits = resolution_metadata(md)
+    return {
+        "pixels": limits["resolution_budget"],
+        "fallback": not md.get("resolution_budget"),
+        "minimum": limits.get("resolution_min", 0),
+        "width": limits.get("max_width"),
+        "height": limits.get("max_height"),
+        "allowed": limits.get("allowed_resolutions"),
+    }
+
+
+def _fit_dimensions_to_budget(w: int, h: int, model_def: dict[str, Any] | None, *, upscale=False) -> tuple[int, int]:
     md = model_def or {}
     block = max(16, int(md.get("vae_block_size") or 16))
-    budget = min(_model_max_pixels(md) or MAX_CUSTOM_RESOLUTION_PIXELS, MAX_CUSTOM_RESOLUTION_PIXELS)
-    max_w = min(int(md.get("max_width") or 8192), 8192)
-    max_h = min(int(md.get("max_height") or 8192), 8192)
+    if upscale:
+        limits = _upscale_limits(md)
+        budget = limits["pixels"]
+        max_w = limits["width"] or max(w, block)
+        max_h = limits["height"] or max(h, block)
+    else:
+        budget = min(_model_max_pixels(md) or MAX_CUSTOM_RESOLUTION_PIXELS, MAX_CUSTOM_RESOLUTION_PIXELS)
+        max_w = min(int(md.get("max_width") or 8192), 8192)
+        max_h = min(int(md.get("max_height") or 8192), 8192)
     if block * block > budget or min(max_w, max_h) < block:
         raise ValueError("Model limits cannot accommodate one VAE block.")
     scale = 1.0
@@ -662,8 +681,9 @@ class StudioService:
                     "video_edit_modes": _video_edit_choices(model_def),
                     "image_edit_modes": _image_edit_choices(model_def),
                     "upscale_route": _upscale_route(model_def, meta),
-                    "max_width": model_def.get("max_width") or 8192,
-                    "max_height": model_def.get("max_height") or 8192,
+                    "max_width": model_def.get("max_width"),
+                    "max_height": model_def.get("max_height"),
+                    "upscale_limits": _upscale_limits(model_def) if media_type == "image" else None,
                     "max_pixels": _model_max_pixels(model_def),
                     "vae_block_size": max(16, int(model_def.get("vae_block_size") or 16)),
                     "fps": model_def.get("fps", 16),
@@ -923,7 +943,7 @@ class StudioService:
 
     @staticmethod
     def _tile_size(width, height, md):
-        tw, th = _fit_dimensions_to_budget(min(width, 1024), min(height, 1024), md)
+        tw, th = _fit_dimensions_to_budget(min(width, 1024), min(height, 1024), md, upscale=True)
         return min(width, tw), min(height, th)
 
     def _upscale_plan(self, payload, md):
@@ -935,26 +955,41 @@ class StudioService:
             raise ValueError("Add a source image to upscale.")
         w, h = self._guide_size(payload, "image")
         scale = float(payload.get("upscale_scale", 2))
-        if not 1 < scale <= 4:
-            raise ValueError("Choose a scale above 1 and up to 4.")
+        if not math.isfinite(scale) or scale <= 1:
+            raise ValueError("Choose a scale above 1.")
+        if max(w, h) * scale >= 2**31:
+            raise ValueError("Dimensions exceed the image library's integer range.")
         block = max(16, int(md.get("vae_block_size") or 16))
         width, height = (max(block, round(d * scale / block) * block) for d in (w, h))
         if width <= w or height <= h:
             raise ValueError("Increase the scale to enlarge both dimensions.")
-        if max(width, height) > 8192 or width * height > MAX_CUSTOM_RESOLUTION_PIXELS:
-            raise ValueError(f"{width}x{height} exceeds Studio's 8192 px / 16 MP limit. Reduce scale.")
-        fitted = _fit_dimensions_to_budget(width, height, md)
-        plan = dict(resolution=f"{width}x{height}", source=f"{w}x{h}", route=route)
+        from PIL import Image
+        if Image.MAX_IMAGE_PIXELS and width * height > 2 * Image.MAX_IMAGE_PIXELS:
+            raise ValueError("The resulting image would exceed Pillow's decoding safety limit.")
+        warnings = []
+        plan = dict(resolution=f"{width}x{height}", source=f"{w}x{h}", route=route, warnings=warnings)
+        limits = _upscale_limits(md)
+        plan["upscale_limits"] = limits
+        tw, th = width, height
         if payload.get("upscale_tiled"):
             tw, th = self._tile_size(width, height, md)
             if min(tw, th) < 256:
-                raise ValueError("Tiles need at least 256 pixels on each side.")
+                warnings.append("Tiles smaller than 256 px may lose detail or fail.")
             plan.update(tile=(tw, th), count=len(positions(width, tw)) * len(positions(height, th)))
             if plan["count"] > 64:
-                raise ValueError("More than 64 tiles needed. Reduce scale or choose a larger model budget.")
-        elif fitted != (width, height):
-            raise ValueError(f"{w}x{h} → {width}x{height} exceeds this model’s single-pass size "
-                             f"({fitted[0]}x{fitted[1]}). Enable tiles or reduce scale.")
+                warnings.append("Over 64 tiles. This may take a long time.")
+            if width * height > max(MAX_CUSTOM_RESOLUTION_PIXELS, limits["pixels"]):
+                warnings.append("Large tiled canvas. Blending may use substantial RAM.")
+        else:
+            fitted = _fit_dimensions_to_budget(width, height, md, upscale=True)
+            if fitted != (width, height):
+                source = "WanGP default" if limits["fallback"] else "model"
+                warnings.append(f"Above the {source} recommendation ({fitted[0]}x{fitted[1]} at this aspect). "
+                                "WanGP may resize or run out of VRAM. Tiles are optional.")
+        if limits["allowed"] is not None and f"{tw}x{th}" not in limits["allowed"]:
+            warnings.append(f"{tw}x{th} is outside this model’s fixed sizes. WanGP may reject it.")
+        elif tw * th < limits["minimum"]:
+            warnings.append(f"{tw}x{th} is below this model’s recommended minimum.")
         return plan
 
     def _resolve_output(self, payload, model_def, media_type):
@@ -1566,6 +1601,7 @@ class StudioService:
             success = bool(getattr(result, "success", False))
             files = [str(p) for p in (getattr(result, "generated_files", None) or [])]
             target = self._jobs.get(job_id, {}).get("upscale_target")
+            size_warning = None
             if target and success:
                 from PIL import Image
                 output = next((f for f in files if _kind_from_suffix(Path(f)) == "image"), None)
@@ -1573,8 +1609,7 @@ class StudioService:
                     raise ValueError("Model returned no upscaled image.")
                 with Image.open(self.resolve_safe_file(output)) as img:
                     if f"{img.width}x{img.height}" != target:
-                        raise ValueError(f"Model returned {img.width}x{img.height} instead of {target}. "
-                                         "Check the gallery or try another editor.")
+                        size_warning = f"Completed at {img.width}x{img.height}. Requested {target}."
             if success and sources:
                 for filename in files:
                     try:
@@ -1593,7 +1628,7 @@ class StudioService:
                 if cur is not None:
                     cur["status"] = "cancelled" if cancelled and not success else "done" if success else "error"
                     cur["progress"] = 100 if success else cur.get("progress", 0)
-                    cur["status_text"] = "Completed" if success else ("Cancelled" if cancelled else (errors[0] if errors else "Failed"))
+                    cur["status_text"] = (size_warning or "Completed") if success else ("Cancelled" if cancelled else (errors[0] if errors else "Failed"))
                     cur["outputs"] = files
                     cur["error"] = None if success else ("; ".join(errors) or cur["status_text"])
                     snap = copy.deepcopy(cur)

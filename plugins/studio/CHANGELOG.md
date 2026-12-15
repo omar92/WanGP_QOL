@@ -4,7 +4,21 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
-## v0.18.0 (2026-12-15)
+## v0.19.1 (2026-12-15)
+
+**Model-specific AI Upscale recommendations**
+
+- Use WanGP model recommendations for the picker and output preview. Respect high pixel budgets and explicit axis bounds without imposing the generic 16 MP, 8192 px or 4× thresholds on single-pass generation. Label fallback budgets and distinguish tile size from canvas RAM warnings.
+- Added regression coverage for 4480×4480 at 5×, wide outputs beyond 8192 px, per-axis bounds, catalog consistency and tile checks.
+
+## v0.19.0 (2026-12-15)
+
+**AI Upscale size warnings**
+
+- Keep Generate available above model and Studio recommendations, including custom scales beyond 4×, large canvases and tile counts above 64. Preview responses include warnings. Preserve the requested block-aligned size and report any model resizing on completion.
+- Updated regression coverage for advisory limits, custom scale validation and unchanged submitted dimensions.
+
+## v0.18.0 (2026-12-15) · `8679980`
 
 **Live AI Upscale tile previews**
 

@@ -416,7 +416,10 @@ const requestReadout = debounce(async (version, body, fps) => {
     if (version !== readoutVersion) return;
     if (isUpscale()) {
       const tiles = result.count ? ' · ' + result.count + (result.count === 1 ? ' tile at ' : ' tiles at ') + result.tile.join('×') : '';
-      $('upscale-size').textContent = result.source + ' → ' + result.resolution + tiles;
+      const warnings = result.warnings || [];
+      $('upscale-size').classList.toggle('warn', warnings.length > 0);
+      $('upscale-size').textContent = result.source + ' → ' + result.resolution + tiles +
+        (warnings.length ? ' · Warning: ' + warnings.join(' ') : '');
       upscaleReady = true;
       renderActiveModelBar();
       return;
@@ -441,8 +444,8 @@ function renderReadout() {
     $('upscale-size').classList.remove('warn');
     $('upscale-size').textContent = hasInput('image_guide') ? 'Checking size…' : 'Add a source image.';
     if (!hasInput('image_guide')) return;
-    if (!(upscaleScale() > 1 && upscaleScale() <= 4)) {
-      $('upscale-size').textContent = 'Choose a scale above 1× and up to 4×.';
+    if (!(upscaleScale() > 1 && Number.isFinite(upscaleScale()))) {
+      $('upscale-size').textContent = 'Choose a scale above 1×.';
       $('upscale-size').classList.add('warn');
       return;
     }
@@ -802,18 +805,25 @@ function renderModelPickerList() {
         card.disabled = !compatible;
         if (available) badges.push('<span class="badge ok">Installed</span>');
         if (compatible) {
-          const limit = Math.min(model.max_pixels || 4096**2, 4096**2);
-          const budget = (limit / 1e6).toFixed(2) + ' MP · ' + model.max_width + '×' + model.max_height + ' bounds';
-          badges.push('<span class="badge">' + escapeHtml(budget) + '</span>');
+          const limits = model.upscale_limits || {pixels:model.max_pixels, width:model.max_width, height:model.max_height};
+          const budget = [
+            limits.pixels && (limits.pixels / 1e6).toFixed(2) + (limits.fallback ? ' MP WanGP default' : ' MP recommended'),
+            limits.width && 'W ≤ ' + limits.width,
+            limits.height && 'H ≤ ' + limits.height,
+          ].filter(Boolean).join(' · ');
+          if (budget) badges.push('<span class="badge">' + escapeHtml(budget) + '</span>');
           badges.push('<span class="badge">' + (model.upscale_route.includes('G') ? 'Denoising' : 'Prompt guidance') + '</span>');
           const dims = upscaleDimensions.get(state.attachments.image_guide?.path);
           if (dims) {
             const block = model.vae_block_size;
             const [w,h] = dims.map(n => Math.max(1, Math.round(n * upscaleScale() / block)) * block);
-            const fits = w*h <= limit && w <= model.max_width && h <= model.max_height;
-            const tooLarge = w*h > 4096**2 || Math.max(w,h) > 8192;
-            badges.push('<span class="badge ' + (fits ? 'ok' : 'warn') + '">' +
-              (tooLarge ? 'Reduce scale' : fits ? 'Fits single pass' : 'Needs tiles') + '</span>');
+            const outside = (limits.pixels && w*h > limits.pixels) ||
+              (limits.width && w > limits.width) || (limits.height && h > limits.height);
+            const fixed = limits.allowed && !limits.allowed.includes(w + 'x' + h);
+            const issue = fixed ? 'Outside fixed sizes' : w*h < limits.minimum ? 'Below recommended size' :
+              outside ? 'Tiles recommended' : '';
+            badges.push('<span class="badge ' + (issue ? 'warn' : 'ok') + '">' +
+              (issue || 'Fits single pass') + '</span>');
           }
         }
       }
