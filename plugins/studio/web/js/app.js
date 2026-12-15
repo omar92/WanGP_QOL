@@ -1263,6 +1263,10 @@ function renderLivePreview() {
 
 function preview(item) {
   previewItem = item;
+  if (videoCompareController) {
+    videoCompareController.destroy();
+    videoCompareController = null;
+  }
   const panel = $('preview');
   panel.replaceChildren();
   panel.classList.remove('wiping');
@@ -1302,7 +1306,7 @@ function preview(item) {
   }
   if (videoPair) {
     const vids = [...panel.querySelectorAll('.image-frame > video')];
-    if (vids.length === 2) syncVideoPair(vids[0], vids[1]);
+    if (vids.length === 2) videoCompareController = syncVideoPair(vids[0], vids[1]);
   }
   updateView();
   for (const card of $('gallery-grid').children) {
@@ -2461,52 +2465,243 @@ function bindEvents() {
 const workspace = document.querySelector('.workspace');
 let visibleItems = [];
 const view = { scale: 1, x: 0, y: 0 };
+let videoCompareController = null;
+
+function formatCompareClock(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  const total = Math.floor(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+function clampVideoTime(video, t) {
+  const target = Math.max(0, Number(t) || 0);
+  if (Number.isFinite(video.duration) && video.duration > 0) {
+    return Math.min(target, Math.max(0, video.duration - 0.01));
+  }
+  return target;
+}
 
 function syncVideoPair(v1, v2) {
-  let syncing = false;
+  const programmaticSeek = new WeakMap();
+  const playBtn = $('video-compare-play');
+  const seekInput = $('video-compare-seek');
+  const timeLabel = $('video-compare-time');
+  const rateBtn = $('video-compare-rate');
+  const rates = [0.5, 1, 1.5, 2];
+  let scrubbing = false;
+  let destroyed = false;
+
   v1.muted = true;
-  const copyTime = (from, to) => {
-    if (syncing) return;
-    syncing = true;
-    try {
-      if (Math.abs((to.currentTime || 0) - (from.currentTime || 0)) > 0.08) to.currentTime = from.currentTime;
-    } finally {
-      requestAnimationFrame(() => { syncing = false; });
+  v2.muted = false;
+
+  const isProgrammaticSeek = (video, eventType) => {
+    const entry = programmaticSeek.get(video);
+    if (!entry) return false;
+    if (performance.now() > entry.expires) {
+      programmaticSeek.delete(video);
+      return false;
+    }
+    if (Math.abs((video.currentTime || 0) - entry.time) <= 0.04) {
+      if (eventType === 'seeked') programmaticSeek.delete(video);
+      return true;
+    }
+    programmaticSeek.delete(video);
+    return false;
+  };
+
+  const setVideoTime = (video, t) => {
+    const target = clampVideoTime(video, t);
+    if (Math.abs((video.currentTime || 0) - target) <= 0.02 && video.readyState >= 1) return;
+    programmaticSeek.set(video, { time: target, expires: performance.now() + 250 });
+    if (video.readyState < 1) {
+      video._pendingSyncTime = target;
+      try { video.currentTime = target; } catch {}
+      return;
+    }
+    video.currentTime = target;
+  };
+
+  const updateBar = () => {
+    if (destroyed) return;
+    const d1 = Number.isFinite(v1.duration) && v1.duration > 0 ? v1.duration : 0;
+    const d2 = Number.isFinite(v2.duration) && v2.duration > 0 ? v2.duration : 0;
+    const maxDur = Math.max(d1, d2);
+    const active = !v2.paused ? v2 : (!v1.paused ? v1 : v2);
+    const cur = Math.max(0, active.currentTime || 0);
+    if (seekInput) {
+      seekInput.max = String(maxDur > 0 ? maxDur : 1);
+      if (!scrubbing) seekInput.value = String(maxDur > 0 ? Math.min(cur, maxDur) : 0);
+    }
+    if (timeLabel) {
+      timeLabel.textContent = `${formatCompareClock(cur)} / ${formatCompareClock(maxDur)}`;
+    }
+    const playing = !v1.paused || !v2.paused;
+    if (playBtn) {
+      playBtn.textContent = playing ? '❚❚' : '▶';
+      playBtn.setAttribute('aria-label', playing ? 'Pause both videos' : 'Play both videos');
+    }
+    if (rateBtn) {
+      const rate = Number(v2.playbackRate || v1.playbackRate || 1);
+      rateBtn.textContent = `${rate}×`;
     }
   };
+
+  const ac = new AbortController();
+  const sig = { signal: ac.signal };
+
   for (const [src, dst] of [[v1, v2], [v2, v1]]) {
     src.addEventListener('play', () => {
-      if (syncing) return;
-      syncing = true;
-      if (Math.abs((dst.currentTime || 0) - (src.currentTime || 0)) > 0.08) dst.currentTime = src.currentTime;
-      dst.play().catch(() => {}).finally(() => { syncing = false; });
-    });
-    src.addEventListener('pause', () => {
-      if (syncing) return;
-      syncing = true;
-      dst.pause();
-      syncing = false;
-    });
-    src.addEventListener('seeked', () => copyTime(src, dst));
-    src.addEventListener('ratechange', () => {
-      if (!syncing && dst.playbackRate !== src.playbackRate) {
-        syncing = true;
-        dst.playbackRate = src.playbackRate;
-        syncing = false;
+      if (destroyed) return;
+      if (!dst.paused) return updateBar();
+      const srcDur = Number.isFinite(src.duration) && src.duration > 0 ? src.duration : 0;
+      if ((src.ended || (srcDur && src.currentTime >= srcDur - 0.05)) && dst.ended) {
+        setVideoTime(src, 0);
+        setVideoTime(dst, 0);
+      } else {
+        setVideoTime(dst, src.currentTime);
       }
-    });
+      if (dst.playbackRate !== src.playbackRate) dst.playbackRate = src.playbackRate;
+      dst.play().catch(() => {}).finally(updateBar);
+      updateBar();
+    }, sig);
+
+    src.addEventListener('pause', () => {
+      if (destroyed) return;
+      if (!dst.paused) dst.pause();
+      if (Math.abs((dst.currentTime || 0) - clampVideoTime(dst, src.currentTime)) > 0.05) {
+        setVideoTime(dst, src.currentTime);
+      }
+      updateBar();
+    }, sig);
+
+    const syncFromSeek = (event) => {
+      if (destroyed || isProgrammaticSeek(src, event.type)) return updateBar();
+      setVideoTime(dst, src.currentTime);
+      updateBar();
+    };
+    src.addEventListener('seeking', syncFromSeek, sig);
+    src.addEventListener('seeked', syncFromSeek, sig);
+
+    src.addEventListener('timeupdate', () => {
+      if (destroyed) return;
+      if (!src.paused && !dst.paused) {
+        const expected = clampVideoTime(dst, src.currentTime);
+        if (Math.abs((dst.currentTime || 0) - expected) > 0.18) {
+          setVideoTime(dst, src.currentTime);
+        }
+      }
+      updateBar();
+    }, sig);
+
+    src.addEventListener('ratechange', () => {
+      if (destroyed) return;
+      if (dst.playbackRate !== src.playbackRate) dst.playbackRate = src.playbackRate;
+      updateBar();
+    }, sig);
+
+    src.addEventListener('ended', () => {
+      if (destroyed) return;
+      const dstDur = Number.isFinite(dst.duration) && dst.duration > 0 ? dst.duration : 0;
+      const dstAtEnd = dst.ended || (dstDur > 0 && (dst.currentTime || 0) >= dstDur - 0.05);
+      if (dstAtEnd) {
+        if (!v1.paused) v1.pause();
+        if (!v2.paused) v2.pause();
+      }
+      updateBar();
+    }, sig);
+
+    src.addEventListener('loadedmetadata', () => {
+      if (destroyed) return;
+      if (src._pendingSyncTime != null) {
+        const pending = src._pendingSyncTime;
+        src._pendingSyncTime = null;
+        setVideoTime(src, pending);
+      }
+      updateBar();
+    }, sig);
   }
+
+  if (playBtn) {
+    playBtn.onclick = () => {
+      if (destroyed) return;
+      if (!v1.paused || !v2.paused) {
+        v1.pause();
+        v2.pause();
+        updateBar();
+        return;
+      }
+      const d1 = Number.isFinite(v1.duration) && v1.duration > 0 ? v1.duration : 0;
+      const d2 = Number.isFinite(v2.duration) && v2.duration > 0 ? v2.duration : 0;
+      const bothEnded = (v1.ended || (d1 > 0 && v1.currentTime >= d1 - 0.05))
+        && (v2.ended || (d2 > 0 && v2.currentTime >= d2 - 0.05));
+      if (bothEnded) {
+        setVideoTime(v1, 0);
+        setVideoTime(v2, 0);
+      }
+      v1.play().catch(() => {}).finally(updateBar);
+      v2.play().catch(() => {}).finally(updateBar);
+      updateBar();
+    };
+  }
+
+  if (seekInput) {
+    seekInput.onpointerdown = () => { scrubbing = true; };
+    seekInput.onpointerup = () => { scrubbing = false; };
+    seekInput.oninput = () => {
+      if (destroyed) return;
+      const target = Number(seekInput.value) || 0;
+      setVideoTime(v1, target);
+      setVideoTime(v2, target);
+      const maxDur = Number(seekInput.max) || 0;
+      if (timeLabel) timeLabel.textContent = `${formatCompareClock(target)} / ${formatCompareClock(maxDur)}`;
+    };
+    seekInput.onchange = () => { scrubbing = false; updateBar(); };
+  }
+
+  if (rateBtn) {
+    rateBtn.onclick = () => {
+      if (destroyed) return;
+      const cur = Number(v2.playbackRate || v1.playbackRate || 1);
+      const idx = rates.findIndex(r => Math.abs(r - cur) < 0.05);
+      const next = rates[(idx + 1) % rates.length];
+      v1.playbackRate = next;
+      v2.playbackRate = next;
+      updateBar();
+    };
+  }
+
+  updateBar();
+  return {
+    destroy() {
+      destroyed = true;
+      ac.abort();
+      if (playBtn) playBtn.onclick = null;
+      if (seekInput) {
+        seekInput.onpointerdown = null;
+        seekInput.onpointerup = null;
+        seekInput.oninput = null;
+        seekInput.onchange = null;
+      }
+      if (rateBtn) rateBtn.onclick = null;
+    },
+  };
 }
 
 function updateView() {
   const panel = $('preview');
   const frames = [...panel.querySelectorAll('.image-frame')];
   const images = [...panel.querySelectorAll('img')];
+  const videoFrames = [...panel.querySelectorAll('.image-frame > video')];
   const readyZoom = images.length && images.length === panel.children.length && !isLivePreviewVisible();
   const canWipe = frames.length === 2 && frames.length === panel.children.length && !isLivePreviewVisible();
+  const showVideoCompareBar = videoFrames.length === 2 && frames.length === panel.children.length && !isLivePreviewVisible();
   $('zoom-tools').classList.toggle('hidden', !readyZoom);
+  $('video-compare-bar').classList.toggle('hidden', !showVideoCompareBar);
   $('wipe').classList.toggle('hidden', !canWipe);
   const wiping = canWipe && panel.classList.contains('wiping');
+  for (const v of videoFrames) v.controls = !wiping;
   $('divider').classList.toggle('hidden', !wiping);
   $('wipe').textContent = wiping ? 'Side by side' : 'Slider';
   const showBanner = Boolean(compareItem && !isLivePreviewVisible());

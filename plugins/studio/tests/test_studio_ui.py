@@ -379,18 +379,72 @@ class StudioBrowserTests(TestCase):
         page.wait_for_function("!!state.attachments.audio_guide?.path")
         self.assertEqual(page.locator(".attach-chip.visual.visual-audio audio[controls]").count(), 1)
 
-        # Synced video compare reuses #compare-banner and pairs 2 video frames.
+        # Synced video compare reuses #compare-banner, pairs 2 video frames, and drives shared controls.
         page.locator(".media-card", has_text="first.png").click()
         page.locator(".media-card", has_text="clip_b.mp4").click()
         page.locator("#compare").click()
         page.locator(".media-card", has_text="clip_a.mp4").click()
         page.wait_for_function("document.querySelectorAll('#preview .image-frame > video').length === 2")
+        page.wait_for_function(
+            "Array.from(document.querySelectorAll('#preview .image-frame > video')).every(v => v.readyState >= 1)"
+        )
         self.assertFalse(page.locator("#compare-banner").is_hidden())
         self.assertFalse(page.locator("#compare-mode-btn").is_hidden())
+        self.assertFalse(page.locator("#video-compare-bar").is_hidden())
+
+        # Direct seek on either video syncs the other live (via seeking) and both ways.
+        page.evaluate("""() => {
+          const [v1, v2] = document.querySelectorAll('#preview .image-frame > video');
+          v1.currentTime = 0.4;
+          v1.dispatchEvent(new Event('seeking'));
+        }""")
+        page.wait_for_function(
+            "Math.abs(document.querySelectorAll('#preview .image-frame > video')[1].currentTime - 0.4) < 0.08"
+        )
+        page.evaluate("""() => {
+          const [v1, v2] = document.querySelectorAll('#preview .image-frame > video');
+          v2.currentTime = 0.2;
+          v2.dispatchEvent(new Event('seeking'));
+        }""")
+        page.wait_for_function(
+            "Math.abs(document.querySelectorAll('#preview .image-frame > video')[0].currentTime - 0.2) < 0.08"
+        )
+
+        # Shared transport bar scrubber, speed, and play/pause drive both videos.
+        page.evaluate("""() => {
+          const seek = $('video-compare-seek');
+          seek.value = '0.35';
+          seek.dispatchEvent(new Event('input', { bubbles: true }));
+        }""")
+        page.wait_for_function("""() => {
+          const [v1, v2] = document.querySelectorAll('#preview .image-frame > video');
+          return Math.abs(v1.currentTime - 0.35) < 0.08 && Math.abs(v2.currentTime - 0.35) < 0.08;
+        }""")
+        page.locator("#video-compare-rate").click()
+        page.wait_for_function("""() => {
+          const [v1, v2] = document.querySelectorAll('#preview .image-frame > video');
+          return v1.playbackRate === 1.5 && v2.playbackRate === 1.5 && $('video-compare-rate').textContent.includes('1.5');
+        }""")
+        page.locator("#video-compare-play").click()
+        page.wait_for_function("""() => {
+          const [v1, v2] = document.querySelectorAll('#preview .image-frame > video');
+          return !v1.paused && !v2.paused;
+        }""")
+        page.locator("#video-compare-play").click()
+        page.wait_for_function("""() => {
+          const [v1, v2] = document.querySelectorAll('#preview .image-frame > video');
+          return v1.paused && v2.paused;
+        }""")
+
         page.locator("#compare-mode-btn").click()
         self.assertTrue(page.evaluate("$('preview').classList.contains('wiping')"))
+        self.assertFalse(page.locator("#video-compare-bar").is_hidden())
+        self.assertTrue(page.evaluate(
+            "Array.from(document.querySelectorAll('#preview .image-frame > video')).every(v => v.controls === false)"
+        ))
         page.locator("#compare-exit-btn").click()
         self.assertTrue(page.locator("#compare-banner").is_hidden())
+        self.assertTrue(page.locator("#video-compare-bar").is_hidden())
 
         # Menu parity: video Variations + Grab frame -> AI Edit + image Use as end frame.
         page.locator("#video-tools-menu .menu-trigger").click()

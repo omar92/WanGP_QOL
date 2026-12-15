@@ -1720,3 +1720,59 @@ kbd {
   height: 100%;
   object-fit: contain;
 }
+
+.video-compare-bar {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(460px, calc(100% - 24px));
+  padding: 5px 10px;
+  background: #13151ae0;
+  border: 1px solid #ffffff26;
+  border-radius: 11px;
+  color: #fff;
+  backdrop-filter: blur(12px);
+  font-size: 12px;
+}
+
+.video-compare-bar.hidden {
+  display: none;
+}
+
+.video-compare-bar button {
+  color: #fff;
+  background: transparent;
+  border: none;
+  border-radius: 7px;
+  padding: 3px 7px;
+  cursor: pointer;
+  font-size: 12px;
+  margin-right: 0;
+}
+
+.video-compare-bar button:hover {
+  background: #ffffff20;
+}
+
+.video-compare-bar input[type="range"] {
+  flex: 1 1 auto;
+  min-width: 80px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+#video-compare-time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: #d6dbe5;
+  font-size: 11px;
+}
+
+#preview.wiping:has(.image-frame > video)::after {
+  pointer-events: none;
+}
