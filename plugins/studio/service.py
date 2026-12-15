@@ -446,6 +446,23 @@ def _profile_weights(content):
     return [(file, str(weights[i] if i < len(weights) else 1)) for i, file in enumerate(files)]
 
 
+def _combined_lora_weights(raw, inherited, additions, removed=()):
+    weights = [weight for i, (_, weight) in enumerate(inherited) if i not in removed]
+    weights.extend(weight for _, weight in additions)
+    if isinstance(raw, str) and "|" in raw:
+        # WanGP's parser flattens the accelerator | creative boundary. Restore
+        # it after aligning preset weights so omitted values cannot shift new LoRAs.
+        active = "\n".join(line for line in raw.splitlines() if not line.lstrip().startswith("#"))
+        before, separator, after = active.partition("|")
+        if "|" in after:
+            raise ValueError("Preset LoRA weights can contain only one group separator (|).")
+        if separator:
+            split = min(len(preparse_loras_multipliers(before)), len(inherited))
+            split -= sum(i < split for i in removed)
+            return " ".join(weights[:split]) + "|" + " ".join(weights[split:])
+    return " ".join(weights)
+
+
 def _revision(content):
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()[:16]
 
@@ -479,7 +496,8 @@ def _preset_catalog(session, model, defaults, loras):
                 status = "installed" if local in installed else (
                     "download" if file.startswith(("http:", "https:")) else "missing")
                 files.append(dict(file=local, multiplier=weight, status=status))
-            # Keep prompts, paths, attachments and other job data out of the catalog.
+            prompts = {key: content[key] for key in ("prompt", "negative_prompt")
+                       if isinstance(content.get(key), str) and content[key].strip()}
             values = {k: v for k, v in content.items()
                       if (k in defaults or k in {"merge_loras", "custom_sigmas", "num_inference_steps2",
                                                  "skip_steps_cache_type", "sample_solver", "flow_shift"})
@@ -492,7 +510,7 @@ def _preset_catalog(session, model, defaults, loras):
             if not isinstance(custom, dict):
                 raise ValueError("Invalid custom settings.")
             values.update({k: v for k, v in custom.items() if isinstance(v, (int, float, bool, str))})
-            presets.append(dict(entry, name=name, values=values, files=files, revision=_revision(content)))
+            presets.append(dict(entry, name=name, prompts=prompts, values=values, files=files, revision=_revision(content)))
         except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, BadZipFile):
             if not key.startswith("user_settings:"):
                 presets.append(dict(entry, name=name, values={}, files=[], error="Profile could not be read."))
@@ -1111,13 +1129,39 @@ class StudioService:
         loras = payload.get("loras") or []
         if not isinstance(loras, (list, tuple)) or len(loras) > MAX_LORAS:
             raise ValueError(f"Choose at most {MAX_LORAS} LoRAs.")
-        if caps["loras"] and loras:
+        edits = payload.get("preset_lora_edits") or []
+        if not isinstance(edits, list):
+            raise ValueError("Invalid preset LoRA edits.")
+        if caps["loras"] and (loras or edits):
             installed = set(session.list_loras(model_type).get("loras") or [])
             files = [item.get("file") if isinstance(item, dict) else item for item in loras]
             if any(file not in installed for file in files):
                 raise ValueError("Choose LoRAs installed for this model.")
             inherited = _profile_weights(settings)
-            used = {_lora_name(file) for file, _ in inherited}
+            removed = set()
+            seen = set()
+            for edit in edits:
+                i = edit.get("index") if isinstance(edit, dict) else None
+                if (type(i) is not int or not 0 <= i < len(inherited) or i in seen
+                        or edit.get("file") != _lora_name(inherited[i][0])):
+                    raise ValueError("Preset LoRAs changed. Reset the preset and try again.")
+                seen.add(i)
+                if edit.get("removed") is True:
+                    removed.add(i)
+                    continue
+                value = edit.get("strength")
+                if type(value) not in (float, int) or not -5 <= value <= 5:
+                    raise ValueError("Preset LoRA strength must be between -5 and 5.")
+                file, weight = inherited[i]
+                if any(mark in weight for mark in ",;:"):
+                    # A scheduled strength is a gain across all phases and branches.
+                    weight = "".join(token if token in (",", ";", ":") else str(float(token) * value)
+                                     for token in re.split(r"([,;:])", weight))
+                else:
+                    weight = str(value)
+                inherited[i] = file, weight
+            kept = [pair for i, pair in enumerate(inherited) if i not in removed]
+            used = {_lora_name(file) for file, _ in kept}
             additions = []
             for file, item in zip(files, loras):
                 if _lora_name(file) in used:
@@ -1131,12 +1175,10 @@ class StudioService:
                 if not math.isfinite(multiplier) or not -5.0 <= multiplier <= 5.0:
                     raise ValueError("LoRA multiplier must be between -5 and 5.")
                 additions.append((file, str(multiplier)))
-            if additions:
-                if inherited and "|" in str(settings.get("loras_multipliers", "")):
-                    raise ValueError("This profile uses grouped LoRA weights. Remove additional creative LoRAs.")
-                combined = inherited + additions
-                settings["activated_loras"] = [file for file, _ in combined]
-                settings["loras_multipliers"] = " ".join(weight for _, weight in combined)
+            if additions or edits:
+                settings["activated_loras"] = [file for file, _ in kept + additions]
+                settings["loras_multipliers"] = _combined_lora_weights(
+                    settings.get("loras_multipliers"), inherited, additions, removed)
 
         # Tier 3 overrides (split custom_settings keys vs top-level scalar keys)
         fields = {field["key"]: field for field in self._model_fields(model_def, defaults)}

@@ -13,6 +13,7 @@ from PIL import Image
 
 from plugins.studio.api import create_app
 from plugins.studio.service import StudioService
+from shared.utils.loras_mutipliers import parse_loras_multipliers
 from shared.utils.setting_names import settings_error
 
 
@@ -145,6 +146,50 @@ class StudioTests(TestCase):
         self.assertEqual(settings["num_inference_steps"], 4)
         profile["num_inference_steps"] = 8
         with self.assertRaisesRegex(ValueError, "preset changed"):
+            self.service._prepare_settings(self.session, payload)
+
+    @patch("plugins.studio.service.threading.Thread")
+    def test_grouped_preset_accepts_creative_loras(self, _thread):
+        self.session.get_model_def.return_value["no_lora"] = False
+        self.session.list_loras.return_value = {"loras": ["turbo.safetensors", "art.safetensors", "ink.safetensors"]}
+        turbo = "https://example.org/turbo.safetensors"
+        for files, raw, expected, initial in [
+            ([turbo], "0.5,0|", "0.5,0|0.4 -0.2", [0.5]),
+            ([turbo, "base.safetensors"], "# high | low\n1;0|0;1", "1;0|0;1 0.4 -0.2", [1, 0]),
+            ([turbo, "base.safetensors"], "0.8|", "0.8|1 0.4 -0.2", [0.8, 1]),
+            ([], "|", "|0.4 -0.2", []),
+        ]:
+            with self.subTest(raw=raw):
+                profile = {"activated_loras": files.copy(), "loras_multipliers": raw}
+                self.session.get_model_settings.return_value = {"content": profile}
+                self.service.generate({
+                    "model_type": "example", "preset_id": "preset:Grouped.json",
+                    "loras": (["turbo.safetensors"] if files else []) + [
+                        {"file": "art.safetensors", "multiplier": 0.4},
+                        {"file": "ink.safetensors", "multiplier": -0.2},
+                    ],
+                })
+                queued = self.session.submit_task.call_args.args[0]
+                self.assertEqual(queued["activated_loras"], files + ["art.safetensors", "ink.safetensors"])
+                self.assertEqual(queued["loras_multipliers"], expected)
+                strengths, _, error = parse_loras_multipliers(queued["loras_multipliers"], len(files) + 2, 8)
+                self.assertEqual(error, "")
+                self.assertEqual(strengths, initial + [0.4, -0.2])
+                self.assertEqual(profile, {"activated_loras": files, "loras_multipliers": raw})
+
+    def test_preset_lora_removal_and_scheduled_gain(self):
+        self.session.get_model_def.return_value["no_lora"] = False
+        self.session.list_loras.return_value = {"loras": []}
+        self.session.get_model_settings.return_value = {"content": {
+            "activated_loras": ["a", "b", "c"], "loras_multipliers": "1 0;1|0.4"}}
+        payload = {"model_type": "example", "preset_id": "preset:Demo",
+                   "preset_lora_edits": [{"index": 0, "file": "a", "removed": True},
+                                         {"index": 1, "file": "b", "strength": 0.5}]}
+        settings, _, _ = self.service._prepare_settings(self.session, payload)
+        self.assertEqual(settings["activated_loras"], ["b", "c"])
+        self.assertEqual(settings["loras_multipliers"], "0.0;0.5|0.4")
+        payload["preset_lora_edits"][1]["file"] = "wrong"
+        with self.assertRaisesRegex(ValueError, "Preset LoRAs changed"):
             self.service._prepare_settings(self.session, payload)
 
     def test_profile_refresh_and_missing_files(self):

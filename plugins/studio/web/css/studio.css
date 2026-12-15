@@ -1295,3 +1295,17 @@ dialog.crop-dialog { width: min(880px, 95vw); }
   cursor: crosshair;
   border: 1px solid var(--border);
 }
+
+#preset-actions:not([hidden]), .strength-controls { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+#preset-actions { width:100%; }
+#preset-actions button { font-size:12px; flex:1 1 auto; }
+#preset-update { color:var(--accent); }
+#active-loras .lora-row { border-left:3px solid #539fee; }
+.preset-part, #active-loras .preset-part { border-left:3px solid #ac86ed; background:color-mix(in srgb,#ac86ed 9%,var(--panel)); padding:9px; border-radius:8px; margin-top:8px; overflow-wrap:anywhere; }
+.preset-part .section-head { color:#ac86ed; font-size:12px; }
+.preset-part textarea { width:100%; margin-top:5px; resize:vertical; }
+.preset-part [hidden], .tier3-field:not(.modified) .field-undo { display:none; }
+.strength-controls input[type=range] { flex:1; min-width:50px; width:0; }
+.strength-controls input[type=number] { width:78px; }
+.field-undo, #profile-state.notice { color:var(--warn); }
+.preset-changed { outline:1px solid var(--warn); }

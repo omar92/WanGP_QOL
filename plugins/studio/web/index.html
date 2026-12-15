@@ -68,6 +68,7 @@
         <div class="prompt-inputs">
           <label for="prompt-input">Prompt</label>
           <textarea id="prompt-input" rows="2" placeholder="Describe what you want to create… (Ctrl+Enter to generate)"></textarea>
+          <div id="preset-prompts"></div>
           <input type="text" id="neg-prompt-input" class="neg-input hidden" placeholder="Negative prompt (things to avoid)…">
         </div>
         <div class="prompt-actions">
@@ -92,6 +93,12 @@
             <span id="profile-summary"></span>
           </button>
           <button type="button" id="profile-save" class="small-btn" title="Create a preset from current settings" disabled>Save as</button>
+        </div>
+        <div id="preset-actions" hidden>
+          <button class="small-btn" id="preset-update">Update preset</button>
+          <button class="small-btn" id="preset-version">Create new version</button>
+          <button class="small-btn" id="preset-diff">View changes</button>
+          <button class="small-btn" id="preset-reset">Reset all</button>
         </div>
         <div class="universal-controls" id="universal-controls">
           <label class="chip-control" data-for-modes="video,image">
@@ -403,7 +410,7 @@
       <fieldset id="profile-parts">
         <legend>Include in this preset</legend>
         <label><input type="checkbox" value="fields" checked> Model settings</label>
-        <label><input type="checkbox" value="loras" checked> Creative LoRAs</label>
+        <label><input type="checkbox" value="loras" checked> LoRAs and removals</label>
         <label><input type="checkbox" value="size"> Aspect and size</label>
         <label><input type="checkbox" value="duration"> Duration</label>
         <label><input type="checkbox" value="prompt"> Prompts</label>

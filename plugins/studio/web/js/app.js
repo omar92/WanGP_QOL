@@ -242,6 +242,7 @@ function pickDefaultModel() {
 
 function inputsChanged() {
   saveDraft();
+  rememberWork();
   const current = getActiveModelRecord();
   if (!current || !modelCompatibility(current).compatible) {
     const next = pickDefaultModel();
@@ -356,7 +357,7 @@ function renderActiveModelBar() {
   const missingMask = state.attachments.video_mask?.missing;
   const lost = missingMask || state.attachments.image_refs.some(item => item.missing);
   renderProfileBar();
-  const issue = state.loadingProfiles ? 'Reading presets…' : currentSchema() ? profileFailure(activeProfile()) : '';
+  const issue = state.loadingProfiles ? 'Reading presets…' : currentSchema() ? profileFailure(activeProfile()) || (missingLora(activeProfile()) ? 'Remove or replace missing LoRAs in Settings.' : '') : '';
   const message = issue || (missingMask ? 'Missing video mask · Replace or remove it.' : lost ? 'Missing reference · Select a replacement or remove the missing slot.' :
     !m ? 'No matching model' : conflict || (missing.length
     ? 'Add ' + missing.map(row => row[2].toLowerCase()).join(' and ') : ''));
@@ -500,9 +501,8 @@ function renderInspectorModel(schema) {
 
   const profile = activeProfile() || defaultProfile;
   const locked = profile.inherited || profile.files;
-  $('profile-info').innerHTML = '<strong>' + escapeHtml(profile.name) + '</strong>' +
-    locked.map(f => '<div class="file-line">Preset LoRA · ' + escapeHtml(f.status) + '<br>' +
-      escapeHtml(f.file) + ' × ' + escapeHtml(f.multiplier) + '</div>').join('');
+  renderInherited(profile);
+  renderPresetPrompts(profile);
 
   // LoRAs
   const loraBox = $('lora-box');
@@ -542,6 +542,15 @@ function renderInspectorModel(schema) {
     head.innerHTML = `<label class="field-label" for="t3-${field.key}">${escapeHtml(field.label || field.key)}</label>` +
       (Object.hasOwn(profile.values,field.key) ? '<span class="badge delta">Preset</span>' : '') +
       (field.custom ? '<span class="badge">Custom</span>' : '');
+    const undo = document.createElement('button');
+    undo.className = 'small-btn field-undo';
+    undo.textContent = 'Override · Reset to ' + fmt(base);
+    undo.onclick = () => {
+      delete state.overridesByModel[tuningKey()][field.key];
+      saveJson(STORAGE_OVERRIDES,state.overridesByModel);
+      renderInspectorModel(schema); renderActiveModelBar();
+    };
+    head.append(undo);
     wrap.appendChild(head);
 
     let input;
@@ -630,20 +639,27 @@ function renderActiveLoras() {
         <span class="media-title">${escapeHtml(entry.file)}</span>
         <button type="button" class="small-btn" aria-label="Remove LoRA">×</button>
       </div>
-      <label class="field-stack">
-        <span class="muted">Strength: <strong>${escapeHtml(entry.multiplier)}</strong></span>
-        <input type="range" min="-2" max="2" step="0.05" value="${escapeHtml(entry.multiplier)}">
-      </label>
-    `;
+      <span class="muted"></span>`;
+    const old = activeProfile()?.loras?.find(l=>l.file===entry.file);
+    const label = row.querySelector('.muted');
+    const update = () => {
+      label.textContent = (!currentSchema().loras.includes(entry.file) ? 'Missing · ' : '') +
+        (old ? 'Preset' : 'Custom') + (state.presetId && old?.multiplier !== entry.multiplier ? ' · Override' : '');
+    };
+    update();
+    if (old) row.classList.add('preset-part');
+    if (Number.isFinite(Number(entry.multiplier)))
+      strengthControls(row,entry.multiplier,v => {entry.multiplier=v; update(); saveTuning();});
+    else label.textContent += ' · Schedule ' + entry.multiplier;
+    if (old) {
+      const reset = document.createElement('button');
+      reset.className = 'small-btn'; reset.textContent = 'Reset to ' + old.multiplier;
+      reset.onclick = () => {entry.multiplier=old.multiplier; renderActiveLoras(); saveTuning();};
+      row.append(reset);
+    }
     row.querySelector('button').addEventListener('click', () => {
       state.loras.splice(idx, 1);
       renderActiveLoras();
-    });
-    const slider = row.querySelector('input[type="range"]');
-    const label = row.querySelector('strong');
-    slider.addEventListener('input', () => {
-      entry.multiplier = parseFloat(slider.value);
-      label.textContent = String(entry.multiplier);
     });
     list.appendChild(row);
   });
@@ -1122,6 +1138,7 @@ function generationPayload() {
       slot, slot === 'image_refs' ? state.attachments.image_refs.map(x => x.path) : state.attachments[slot]?.path,
     ])),
     loras: state.loras,
+    preset_lora_edits: patch.edits,
     advanced_overrides: Object.fromEntries(state.schemas.get(state.activeModel).fields
       .filter(field => !sliderOwns(field.key) && Object.hasOwn(changes, field.key))
       .map(field => [field.key, changes[field.key]])),
@@ -1191,6 +1208,10 @@ async function submitGeneration() {
   btn.disabled = true;
   try {
     const payload = generationPayload();
+    for (const key of Object.values(promptKeys)) {
+      if (key === 'negative_prompt' && $('neg-prompt-input').disabled) continue;
+      payload[key] = [...new Set([payload[key],patch.prompts[key]].map(s=>s?.trim()).filter(Boolean))].join(' ');
+    }
     const res = await api('api/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1317,6 +1338,7 @@ function saveTuning() {
   presets[task[0]] = state.presetId;
   byTask[task[0]] = state.loras;
   saveJson(key, { presets, byTask });
+  rememberWork();
   renderProfileBar();
 }
 
@@ -1412,6 +1434,7 @@ async function restoreSettings(saved, item) {
     values, restored, outpaintMode: restoredOutpaintMode, attachments: { image_refs: [], ...saved.attachments },
   });
   state.presetId = '';
+  patch = presetBase(defaultProfile);
   state.loras = saved.loras.filter(lora => schema.loras.includes(lora.file));
   saveTuning();
   renderInspectorModel(schema);
@@ -1479,10 +1502,12 @@ function bindEvents() {
   };
   $('lightbox').onclose = () => $('lightbox-media').replaceChildren();
   $('task').onchange = () => setMode(state.mode, $('task').value);
-  for (const id of draftFields) $(id).addEventListener('input', saveDraft);
+  for (const id of draftFields) $(id).addEventListener('input', () => {
+    saveDraft(); rememberWork(); renderProfileBar();
+  });
   for (const id of ['installed', 'favorites']) $(id).onchange = renderModelPickerList;
   $('inspector').addEventListener('change', saveTuning);
-  $('lora-box').addEventListener('click', () => { saveTuning(); renderProfileBar(); });
+  $('lora-box').addEventListener('click', () => { saveTuning(); renderActiveModelBar(); });
   document.querySelectorAll('.mode-tab').forEach((btn) => {
     btn.addEventListener('click', () => setMode(btn.dataset.mode));
   });
@@ -1535,7 +1560,7 @@ function bindEvents() {
     saveDraft();
     saveJson(STORAGE_OVERRIDES, state.overridesByModel);
     const schema = state.schemas.get(state.activeModel);
-    if (activeProfile()?.type === 'personal') state.loras = structuredClone(activeProfile().loras || []);
+
     saveTuning();
     if (schema) renderInspectorModel(schema);
     renderActiveModelBar();
@@ -1953,6 +1978,156 @@ const profileKey = id => JSON.stringify([state.activeModel, id]);
 const profileLabel = key => currentSchema()?.fields.find(field => field.key === key)?.label || key.replaceAll('_',' ');
 const fmt = value => value == null || value === '' ? 'Default' : String(value);
 
+const promptKeys = {'prompt-input':'prompt','neg-prompt-input':'negative_prompt'};
+const working = loadJson('studio.working.v1', {});
+let patch = {prompts:{}, edits:[]};
+function presetBase(p) {
+  const prompts = {};
+  for (const [id,key] of Object.entries(promptKeys)) prompts[key] = p.draft?.[id] ?? p.prompts?.[key] ?? '';
+  return {prompts, edits:structuredClone(p.edits || [])};
+}
+function rememberWork() {
+  const p = activeProfile();
+  if (!p || state.loadingProfiles) return;
+  const values = {};
+  for (const id of Object.keys(p.draft || {})) if (!promptKeys[id]) values[id] = $(id).value;
+  if (sliderOwns('denoising_strength')) values['video-edit-strength'] = $('video-edit-strength').value;
+  const refs = p.refs?.length ? state.attachments.image_refs : undefined;
+  working[tuningKey()] = structuredClone({patch, loras:state.loras, values, refs, revision:p.revision});
+  saveJson('studio.working.v1', working);
+}
+function restoreWork(p, reset=false) {
+  const w = working[tuningKey()];
+  const saved = !reset && w?.revision === p.revision ? w : null;
+  patch = structuredClone(saved?.patch || presetBase(p));
+  state.loras = structuredClone(saved?.loras ?? p.loras ?? []);
+  if (p.refs?.length && [...task[1],...task[2]].includes('image_refs'))
+    state.attachments.image_refs = structuredClone(saved?.refs ?? p.refs);
+  return {...p.draft,...saved?.values};
+}
+function inheritedRows(p) {
+  return (p.inherited || p.files).map((f,index) => {
+    const edit = patch.edits.find(e => e.index === index && e.file === f.file);
+    const scheduled = /[,;:]/.test(f.multiplier);
+    const original = scheduled ? 1 : Number(f.multiplier);
+    return {...f,index,scheduled,original,removed:!!edit?.removed,strength:edit?.strength ?? original};
+  });
+}
+function missingLora(p) {
+  return p && (inheritedRows(p).some(f => !f.removed && f.status === 'missing') ||
+    state.loras.some(f => !currentSchema().loras.includes(f.file)));
+}
+function differences(p) {
+  if (!p) return [];
+  const lines = [];
+  const base = presetBase(p);
+  for (const key of Object.values(promptKeys)) if (patch.prompts[key] !== base.prompts[key])
+    lines.push(key.replace('_',' ') + (patch.prompts[key] ? ' edited' : ' removed'));
+  for (const f of inheritedRows(p)) {
+    const old = base.edits.find(e => e.index === f.index && e.file === f.file);
+    const a = old?.removed ? 'removed' : old?.strength ?? f.original;
+    const b = f.removed ? 'removed' : f.strength;
+    if (a !== b) lines.push(f.file + '  ' + a + ' → ' + b);
+  }
+  const old = p.loras || [];
+  for (const file of new Set([...old,...state.loras].map(l => l.file))) {
+    const a = old.find(l => l.file === file)?.multiplier;
+    const b = state.loras.find(l => l.file === file)?.multiplier;
+    if (a !== b) lines.push(file + '  ' + (a ?? 'added') + ' → ' + (b ?? 'removed'));
+  }
+  for (const [k,v] of Object.entries(state.overridesByModel[tuningKey()] || {}))
+    if (!sliderOwns(k)) lines.push(profileLabel(k) + '  ' + fmt(p.values[k] ?? currentSchema().defaults[k]) + ' → ' + v);
+  const draft = {...p.draft};
+  if (sliderOwns('denoising_strength') && p.values.denoising_strength != null)
+    draft['video-edit-strength'] = String(p.values.denoising_strength);
+  for (const [id,v] of Object.entries(draft)) if (!promptKeys[id] && $(id).value !== v)
+    lines.push(id + '  ' + v + ' → ' + $(id).value);
+  if (p.refs?.length && JSON.stringify(p.refs.map(r=>r.path)) !== JSON.stringify(state.attachments.image_refs.map(r=>r.path)))
+    lines.push('Reference images changed');
+  return lines;
+}
+function renderPresetPrompts(p) {
+  const box = $('preset-prompts');
+  box.replaceChildren();
+  const base = presetBase(p);
+  for (const key of Object.values(promptKeys)) {
+    if (key === 'negative_prompt' && $('neg-prompt-input').disabled) continue;
+    if (!base.prompts[key] && !patch.prompts[key]) continue;
+    const row = document.createElement('div');
+    row.className = 'preset-part';
+    const name = key === 'prompt' ? 'Preset prompt' : 'Preset negative prompt';
+    row.innerHTML = '<div class="section-head"><span></span><button class="small-btn" type="button">×</button></div><textarea rows="2"></textarea>';
+    const input = row.querySelector('textarea'), btn = row.querySelector('button');
+    input.setAttribute('aria-label',name);
+    input.value = patch.prompts[key];
+    function update() {
+      row.querySelector('span').textContent = name + (input.value !== base.prompts[key] ? ' · Override' : '');
+      btn.textContent = input.hidden ? 'Restore' : '×';
+      btn.title = input.hidden ? 'Restore ' + name : 'Remove ' + name;
+    }
+    input.hidden = !input.value;
+    input.oninput = () => { patch.prompts[key] = input.value; update(); rememberWork(); renderProfileBar(); };
+    btn.onclick = () => {
+      patch.prompts[key] = input.hidden ? base.prompts[key] : '';
+      rememberWork(); renderPresetPrompts(p); renderProfileBar();
+    };
+    update(); box.append(row);
+  }
+}
+function renderInherited(p) {
+  const box = $('profile-info');
+  box.textContent = p.name;
+  const base = presetBase(p);
+  for (const f of inheritedRows(p)) {
+    const row = document.createElement('div');
+    row.className = 'lora-row preset-part';
+    const old = base.edits.find(e => e.index === f.index && e.file === f.file);
+    const initialValue = old?.strength ?? f.original;
+    const changed = !!old?.removed !== f.removed || (!f.removed && initialValue !== f.strength);
+    row.innerHTML = '<div class="section-head"><span></span><button class="small-btn" type="button"></button></div><strong></strong><div class="muted"></div>';
+    row.querySelector('span').textContent = 'Preset · ' + (f.removed ? 'Removed' : f.status) + (changed ? ' · Override' : '');
+    row.querySelector('strong').textContent = f.file;
+    row.querySelector('.muted').textContent = f.scheduled ? 'Schedule gain × (' + f.multiplier + ')' : 'Strength';
+    function set(edit, redraw=true) {
+      patch.edits = patch.edits.filter(e => e.index !== f.index);
+      if (edit) patch.edits.push({index:f.index,file:f.file,...edit});
+      rememberWork();
+      if (redraw) renderInherited(p);
+      renderActiveModelBar();
+    }
+    const remove = row.querySelector('button');
+    remove.textContent = f.removed ? 'Restore' : '×';
+    remove.title = f.removed ? 'Restore LoRA' : 'Remove preset LoRA';
+    remove.onclick = () => {
+      if (!f.removed && (p.accelerator || p.type === 'accelerator profile'))
+        toast('Accelerator removed. You may need more sampling steps.', 'error');
+      set(f.removed ? null : {removed:true});
+    };
+    if (!f.removed) {
+      strengthControls(row,f.strength, v => {
+        set(v === f.original ? null : {strength:v},false);
+        row.querySelector('span').textContent = 'Preset · ' + f.status + (v !== initialValue || old?.removed ? ' · Override' : '');
+      });
+    }
+    const reset = document.createElement('button');
+    reset.className = 'small-btn';
+    reset.textContent = 'Reset to ' + (old?.removed ? 'removed' : initialValue);
+    reset.onclick = () => set(old);
+    row.append(reset); box.append(row);
+  }
+}
+function strengthControls(row,value,change) {
+  const group = document.createElement('div');
+  group.className = 'strength-controls';
+  group.innerHTML = '<input type="range" min="-5" max="5" step="0.05" aria-label="Strength"><input type="number" min="-5" max="5" step="any" aria-label="Exact strength">';
+  const [slider,number] = group.children;
+  slider.value = number.value = value;
+  slider.oninput = () => { number.value = slider.value; change(+slider.value); };
+  number.oninput = () => { if (number.value && number.validity.valid) {slider.value = number.value; change(+number.value);} };
+  number.onchange = () => { if (!number.value || !number.validity.valid) number.value = slider.value; };
+  row.append(group);
+}
+
 function profiles() {
   const schema = currentSchema();
   const native = [defaultProfile, ...(schema?.presets || [])];
@@ -1962,7 +2137,7 @@ function profiles() {
     const unknown = Object.keys(p.fields || {}).filter(k => !schema.fields.some(field => field.key === k));
     const error = !base ? 'Base preset unavailable' : base.error || (unknown.length ? 'Unsupported settings: ' + unknown.join(', ') : '');
     return {...p, type:'personal', error, values:{...base?.values, ...p.fields}, files:[...base?.files || [], ...files],
-      baseName:base?.name, revision:base?.revision, inherited:base?.files || []};
+      prompts:base?.prompts, accelerator:base?.type === "accelerator profile", baseName:base?.name, revision:base?.revision, inherited:base?.files || []};
   });
   return [...native,...mine];
 }
@@ -1974,13 +2149,14 @@ function activeProfile() {
 function profileFailure(p) {
   if (!p) return 'Preset unavailable. Choose another preset.';
   if (p.error) return p.error;
-  if (p.files.some(file => file.status === 'missing')) return 'Missing LoRA · Check preset details';
+
   if (p.refs?.length && ![...task[1],...task[2]].includes('image_refs')) return 'Choose a task that accepts references.';
   return '';
 }
 
 function fileStatus(p) {
-  return profileFailure(p) || (p.files.some(file => file.status === 'download') ? 'Download needed' : 'Ready');
+  const files = p.files.filter((f,index) => !p.edits?.some(e=>e.index===index && e.file===f.file && e.removed));
+  return profileFailure(p) || (files.some(f=>f.status==='missing') ? 'Missing LoRA' : '') || (files.some(file => file.status === 'download') ? 'Download needed' : 'Ready');
 }
 
 function profileSummary(values, count) {
@@ -1996,15 +2172,33 @@ function renderProfileBar() {
   $('profile-save').disabled = !p || !!p.error;
   $('profile-current').textContent = p?.name || (schema ? 'Choose another preset' : 'Loading presets…');
   const overrides = state.overridesByModel[tuningKey()] || {};
-  const strengthChanged = sliderOwns('denoising_strength') && p?.values?.denoising_strength != null &&
-    Number($('video-edit-strength').value) !== Number(p.values.denoising_strength);
-  const changed = strengthChanged || Object.keys(overrides).some(k => !sliderOwns(k)) ||
-    JSON.stringify(state.loras) !== JSON.stringify(p?.loras || []);
-  const status = p && fileStatus(p);
-  $('profile-state').textContent = p ? (changed && status === 'Ready' ? 'Modified' : status) : '';
-  $('profile-state').classList.toggle('notice', !!status && status !== 'Ready');
-  $('profile-summary').textContent = p ? profileSummary({...schema.defaults,...p.values,...overrides},
-    (p.inherited || p.files).length + state.loras.length) : '';
+  const diff = differences(p);
+  $('preset-actions').hidden = !p?.id || !diff.length;
+  $('profile-state').textContent = p ? (diff.length ? diff.length + (diff.length===1?' override':' overrides') : fileStatus(p)) : '';
+  $('profile-state').classList.toggle('notice',!!diff.length);
+  const values = {...schema?.defaults,...p?.values,...overrides};
+  $('profile-summary').textContent = p ? profileSummary(values,inheritedRows(p).filter(f=>!f.removed).length + state.loras.length) : '';
+  for (const id of draftFields) {
+    const value = id === 'video-edit-strength' && sliderOwns('denoising_strength') ? p?.values?.denoising_strength : p?.draft?.[id];
+    const changed = !promptKeys[id] && value != null && String(value) !== $(id).value;
+    $(id).classList.toggle('preset-changed',changed);
+    let badge = $('override-' + id);
+    if (changed && !badge) {
+      badge = document.createElement('button');
+      badge.type = 'button'; badge.className = 'small-btn field-undo';
+      badge.id = 'override-' + id;
+      $(id).after(badge);
+    }
+    if (changed) {
+      badge.textContent = 'Override · Reset to ' + value;
+      badge.onclick = event => {
+        event.preventDefault();
+        $(id).value = value;
+        $(id).dispatchEvent(new Event('input',{bubbles:true}));
+        $(id).dispatchEvent(new Event('change',{bubbles:true}));
+      };
+    } else badge?.remove();
+  }
 }
 
 function rememberProfiles(schema) {
@@ -2164,23 +2358,25 @@ function storePersonal(next) {
   }
 }
 
-function applyProfile(p, keepDraft = false) {
+function applyProfile(p, keepDraft = false, reset = false) {
   const schema = currentSchema();
   if (!schema || !p || profileFailure(p)) return;
   state.presetId = p.id;
   state.restored = null;
-  // Applying a preset explicitly starts from its own values, without stale step overrides.
-  delete state.overridesByModel[tuningKey()];
-  saveJson(STORAGE_OVERRIDES, state.overridesByModel);
-  if (p.type === 'personal') state.loras = structuredClone(p.loras || []);
+  if (reset || keepDraft) {
+    delete state.overridesByModel[tuningKey()];
+    saveJson(STORAGE_OVERRIDES, state.overridesByModel);
+  }
+  const draft = restoreWork(p,reset || keepDraft);
   state.loras = state.loras.filter(l => !(p.inherited || p.files).some(f => f.file === l.file));
   if (!keepDraft) {
     if (sliderOwns('denoising_strength') && p.values?.denoising_strength != null) {
       $('video-edit-strength').value = p.values.denoising_strength;
       $('video-edit-strength-val').textContent = Number($('video-edit-strength').value).toFixed(2);
     }
-    if (p.refs?.length) state.attachments.image_refs = structuredClone(p.refs);
-    for (const [key,value] of Object.entries(p.draft || {})) {
+
+    for (const [key,value] of Object.entries(draft)) {
+      if (promptKeys[key]) continue;
       if (key === 'res-tier-select' && /^\d+x\d+$/.test(value)) {
         $(key).querySelector('[data-exact]')?.remove();
         const option = new Option(value,value);
@@ -2189,6 +2385,7 @@ function applyProfile(p, keepDraft = false) {
       }
       $(key).value = value;
     }
+    $('video-edit-strength-val').textContent = Number($('video-edit-strength').value).toFixed(2);
     $('neg-prompt-input').classList.toggle('hidden', !$('neg-prompt-input').value);
   }
   const key = 'studio.recent.' + state.activeModel;
@@ -2207,7 +2404,7 @@ const draftGroups = {size:['aspect-select','res-tier-select'], duration:['durati
 function editProfile(p, mode) {
   if (!p || p.error) return;
   const mine = personal.find(row => row.id === p.id);
-  const live = mode === 'new' || (mode === 'edit' && p.id === state.presetId);
+  const live = ['version','override','new'].includes(mode) || (mode === 'edit' && p.id === state.presetId);
   const schema = currentSchema();
   const fields = {...p.fields, ...(live ? state.overridesByModel[tuningKey()] : {})};
   if (live && sliderOwns('denoising_strength') && schema.fields.some(f => f.key === 'denoising_strength')) {
@@ -2223,19 +2420,32 @@ function editProfile(p, mode) {
     fields, loras:live ? state.loras : mine?.loras || [],
     refs:live ? state.attachments.image_refs : mine?.refs || [],
     draft:live ? Object.fromEntries(draftFields.map(key => [key,$(key).value])) : mine?.draft || {},
+    edits:structuredClone(live ? patch.edits : mine?.edits || []),
     live,
   };
+  if (live && p.id) for (const [id,key] of Object.entries(promptKeys)) {
+    if (p.prompts?.[key] || p.draft?.[id] != null) editing.draft[id] = patch.prompts[key];
+    else if (p.prompts?.prompt || p.prompts?.negative_prompt) editing.draft[id] = '';
+  }
   $('editor-title').textContent = mode === 'edit' ? 'Edit preset' : 'Create preset';
   $('profile-name').value = mode === 'edit' ? p.name : mode === 'duplicate' ? p.name + ' copy' : '';
+  if (mode === 'version' || mode === 'override') {
+    let n = 2;
+    let name = mode === 'override' ? p.name + ' (personal)' : p.name + ' v2';
+    while (personal.some(x=>x.model===editing.model && x.name===name)) name = p.name + ' v' + (++n);
+    $('profile-name').value = name;
+    $('editor-title').textContent = mode === 'override' ? 'Update as personal preset' : 'Create new version';
+  }
   $('profile-notes').value = p.notes || '';
-  $('profile-base').textContent = 'Linked to ' + (p.baseName || p.name) + '. Its settings and required LoRAs stay attached. ' +
+  $('profile-base').textContent = 'Linked to ' + (p.baseName || p.name) + '. The original WanGP file stays unchanged. ' +
     (live ? 'Uses your current adjustments.' : 'Apply first to adjust settings in the inspector.');
   for (const box of $('profile-parts').querySelectorAll('input')) {
     const keys = draftGroups[box.value];
     box.disabled = box.value === 'refs' ? !editing.refs.length || editing.refs.some(r => !r.path) :
       keys ? !keys.every(key => key in editing.draft) || (box.value === 'duration' && state.mode !== 'video') ||
         (box.value === 'size' && !['image','video'].includes(state.mode)) : false;
-    box.checked = !box.disabled && (keys ? keys.some(k => k in (mine?.draft || {})) :
+    box.checked = !box.disabled && (box.value === 'prompt' && live && p.id ?
+      !!(p.prompts?.prompt || p.prompts?.negative_prompt || mine?.draft?.['prompt-input'] != null) : keys ? keys.some(k => k in (mine?.draft || {})) :
       box.value === 'refs' ? !!mine?.refs?.length : true);
   }
   $('profile-editor').showModal();
@@ -2254,7 +2464,12 @@ function savePersonal(e) {
     if (keys) for (const key of keys) record.draft[key] = editing.draft[key];
     else record[box.value] = structuredClone(editing[box.value]);
   }
+  if (record.loras) record.edits = editing.edits;
   if (!storePersonal([...personal.filter(p => p.id !== id), record])) return;
+  if (!editing.live) {
+    delete working[JSON.stringify([model,id])];
+    saveJson('studio.working.v1',working);
+  }
   $('profile-editor').close();
   inspecting = id;
   const p = profiles().find(item => item.id === id);
@@ -2296,7 +2511,10 @@ async function importPersonal(file) {
       if ($(key).tagName === 'SELECT' && ![...$(key).options].some(opt => opt.value === value) &&
         !(key === 'res-tier-select' && /^\d+x\d+$/.test(value))) throw Error();
     }
-    const item = {id:personalId(), model:raw.model, base:raw.base, fields, draft,
+    const edits = raw.edits || [];
+    if (!Array.isArray(edits) || !edits.every(e=>Number.isInteger(e.index) && typeof e.file==='string' &&
+      (e.removed === true || (Number.isFinite(e.strength) && Math.abs(e.strength)<=5)))) throw Error();
+    const item = {edits,id:personalId(), model:raw.model, base:raw.base, fields, draft,
       name:String(raw.name || 'Imported').slice(0,80), notes:String(raw.notes || '').slice(0,500),
       refs:refs.map(({path,name}) => ({path,name})), loras:loras.map(({file,multiplier}) => ({file,multiplier:Number(multiplier)}))};
     if (personal.some(p => p.name === item.name && p.model === item.model)) item.name += ' copy';
@@ -2319,7 +2537,13 @@ async function loadSchema(model, refresh = false) {
     rememberProfiles(schema);
     state.schemas.set(model, schema);
     const p = activeProfile();
-    state.loras = state.loras.filter(l => schema.loras.includes(l.file) && !(p?.inherited || p?.files || []).some(f => f.file === l.file));
+    if (!refresh && p && !state.restored) {
+      if (p.id || working[tuningKey()]) {
+        const draft = restoreWork(p);
+        for (const [id,value] of Object.entries(draft)) if (!promptKeys[id]) $(id).value = value;
+      } else patch = presetBase(p);
+      renderAttachmentChips();
+    } else if (!p || state.restored) patch = presetBase(p || defaultProfile);
     renderInspectorModel(schema);
     document.querySelectorAll('.inspector-section').forEach(el => el.classList.remove('hidden'));
     if (!p) toast('The selected preset is unavailable. Choose another preset.', 'error');
@@ -2338,6 +2562,13 @@ async function loadSchema(model, refresh = false) {
 }
 
 function setupProfiles() {
+  $('preset-update').onclick = () => {
+    const p = activeProfile();
+    editProfile(p,p.type === 'personal' ? 'edit' : 'override');
+  };
+  $('preset-version').onclick = () => editProfile(activeProfile(),'version');
+  $('preset-reset').onclick = () => applyProfile(activeProfile(),false,true);
+  $('preset-diff').onclick = () => alert(differences(activeProfile()).join('\n'));
   $('manage-profiles').onclick = $('profile-open').onclick = () => {
     inspecting = state.presetId;
     comparison = null;

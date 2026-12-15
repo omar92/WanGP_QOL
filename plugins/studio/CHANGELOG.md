@@ -4,6 +4,23 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.12.0 (2026-12-15)
+
+- Added separate editable preset prompts and negative prompts, removable preset LoRAs, numeric and slider controls, schedule scaling and missing-file recovery.
+- Added override indicators, individual resets, change summaries, Reset all, Update preset and Create new version. Preserved unsaved work locally and extended personal preset import and export.
+- Added preset prompts to model responses and validated LoRA edits to generation and enhancement requests.
+- Added backend tests for grouped removals, schedule scaling and mismatched files. Extended Chrome coverage for prompt composition, versioning, reload, queue submission, reset and updates.
+
+---
+
+## v0.11.1 (2026-12-15)
+
+- Fixed generation with extra Creative LoRAs on presets that use grouped weights. Studio preserves the accelerator and creative groups, existing schedules and default strengths.
+- Added a queue regression test that checks the submitted weights with WanGP's parser, including two-phase schedules, missing weights, duplicate files and empty groups.
+- Added a browser test that applies a grouped preset, adds a LoRA, changes its strength and checks the generation request.
+
+---
+
 ## v0.11.0 (2026-12-15)
 
 **Generation settings, video masks and live queue reliability**

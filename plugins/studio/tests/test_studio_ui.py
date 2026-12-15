@@ -91,6 +91,53 @@ class StudioBrowserTests(TestCase):
         page.wait_for_function("window.state?.schemas.has('demo') && document.querySelectorAll('.media-card').length === 2")
         self.assertFalse(self.errors)
 
+    def test_add_creative_lora_to_grouped_preset(self):
+        self.session.get_model_def.return_value["no_lora"] = False
+        self.session.list_loras.return_value = {"loras": ["turbo.safetensors", "art.safetensors"]}
+        self.session.get_model_settings.return_value = {
+            "settings": [{"id": "preset:Grouped.json", "type": "preset"}],
+            "content": {"activated_loras": ["turbo.safetensors"], "loras_multipliers": "0.5,0|", "prompt":"warm light"},
+        }
+        self.session.submit_task.return_value.result.return_value = SimpleNamespace(success=True)
+        page = self.page
+        page.locator("#profile-open").click()
+        page.locator(".profile-pick").filter(has_text="Grouped").click()
+        page.locator("#apply-profile").click()
+        page.locator("#prompt-input").fill("A hill at sunset")
+        page.locator("#profile-info input[type=number]").fill("0.6")
+        page.locator("#preset-version").click()
+        page.locator("#profile-form button[type=submit]").click()
+        page.reload()
+        page.wait_for_function("window.activeProfile?.()?.name === 'Grouped v2' && !state.loadingProfiles")
+        self.assertEqual(page.locator("#prompt-input").input_value(), "A hill at sunset")
+        page.select_option("#lora-select", "art.safetensors")
+        page.locator("#lora-add-btn").click()
+        page.locator("#active-loras input[type=range]").fill("0.4")
+        with page.expect_response("**/api/generate") as response:
+            page.locator("#generate-btn").click()
+        self.assertTrue(response.value.ok, response.value.text())
+        queued = self.session.submit_task.call_args.args[0]
+        self.assertEqual(queued["activated_loras"], ["turbo.safetensors", "art.safetensors"])
+        self.assertEqual(queued["loras_multipliers"], "0.3,0.0|0.4")
+        self.assertEqual(queued["prompt"], "A hill at sunset warm light")
+        page.locator("#preset-prompts button").click()
+        page.locator("#profile-info .section-head button").click()
+        with page.expect_response("**/api/generate") as second:
+            page.locator("#generate-btn").click()
+        self.assertTrue(second.value.ok, second.value.text())
+        changed = self.session.submit_task.call_args.args[0]
+        self.assertEqual(changed["activated_loras"], ["art.safetensors"])
+        self.assertEqual(changed["prompt"], "A hill at sunset")
+        page.locator("#preset-reset").click()
+        self.assertEqual(page.locator("#preset-prompts textarea").input_value(), "warm light")
+        self.assertEqual(page.locator("#profile-info input[type=number]").input_value(), "0.6")
+        page.locator("#preset-prompts textarea").fill("golden light")
+        page.locator("#preset-update").click()
+        page.locator("#profile-form button[type=submit]").click()
+        self.assertTrue(page.locator("#preset-actions").is_hidden())
+        self.assertEqual(page.locator("#preset-prompts textarea").input_value(), "golden light")
+        self.assertFalse(self.errors)
+
     def test_video_history_queue_and_reconnect(self):
         page = self.page
         for i in range(12):
