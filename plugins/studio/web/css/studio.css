@@ -537,7 +537,8 @@ textarea {
   gap: 8px;
 }
 
-.composer-dock.drag-over {
+.composer-dock.drag-over,
+.stage.drag-over {
   outline: 2px dashed var(--accent);
   outline-offset: -4px;
 }
@@ -1079,7 +1080,16 @@ button svg { vertical-align:-3px; margin-right:5px; }
 #preview .image-frame img { display:block; object-fit:contain; }
 @media(min-width:721px) and (max-width:1060px) { .workspace .inspector { grid-column:auto; } }
 
-.toast-stack,.toast { pointer-events:none; }
+.toast-stack { pointer-events:none; }
+.toast {
+  pointer-events:auto;
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:6px 8px;
+}
+.toast-actions { display:flex; flex-wrap:wrap; gap:5px; }
+.toast-btn { padding:3px 8px; font-size:11px; }
 
 #star-result,#only-stars { color:var(--accent); font-size:17px; padding:3px 8px; }
 #download-result { text-decoration:none; color:var(--text); }

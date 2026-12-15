@@ -1,30 +1,37 @@
 # WanGP Studio
 
-A task-first creative workspace plugin for [WanGP (Wan2GP)](https://github.com/deepbeepmeep/Wan2GP). Start from what you want to create — Video, Image, Audio, Speech, or 3D — and Studio matches compatible installed models, presets, and LoRAs for you.
+Choose what you want to make, attach your media and select a compatible model. Studio brings generation, editing, post-processing and history into one workspace for [WanGP](https://github.com/deepbeepmeep/Wan2GP). It uses WanGP’s native sessions, models and processors.
 
-## Install
+[Setup](#setup) · [Quick start](#quick-start) · [Inputs](#adding-media) · [Tasks](#media-modes--tasks) · [Gallery tools](#preview--lightbox-action-bars) · [Presets](#models-and-presets) · [Shortcuts](#shortcuts) · [Troubleshooting](#troubleshooting) · [API](#api-reference) · [Tests](#running-tests)
 
-In WanGP, open the **Plugin Manager**, choose **add from GitHub URL**, and paste:
+![Studio workspace with composer, preview, history and inspector](screenshot.png)
 
-```
-https://github.com/omar92/WanGP-Studio
-```
+## Setup
 
-Then enable **Studio** in the Plugins tab and restart WanGP. Studio appears as its own tab (also at `/studio-dev`).
+| Edition | How to open it | Standalone path |
+|---|---|---|
+| Public release | In WanGP’s Plugin Manager, choose **Add from GitHub URL**, enter `https://github.com/omar92/WanGP-Studio`, enable **Studio** and restart WanGP. | `/studio` |
+| Development checkout | If your checkout contains `plugins/studio/` with **Studio Dev** in [plugin_info.json](plugin_info.json), enable that plugin and restart WanGP. | `/studio-dev` |
 
-Manual install: clone this repo into WanGP's `plugins/` folder, enable Studio, and restart.
+Use the tab inside WanGP or append the matching path to your running server address. For manual installation, place the standalone plugin repository in its own folder under WanGP’s `plugins/`. Keep the two editions in separate folders. Development features can precede the public release.
 
-Tested with WanGP 21.21. No extra Python packages — Studio uses only what WanGP already ships.
+Studio uses WanGP’s runtime dependencies. Individual models, LoRAs and processors may need additional files. See the [changelog](CHANGELOG.md) for version history.
 
-![Studio workspace](screenshot.png)
+## Quick start
 
----
+1. Choose **Video**, **Image**, **Audio**, **Speech** or **3D**, then choose a task. You can also start with an item in **History**.
+2. Add the required media. Open the model picker to check compatibility and installation status. Select a preset if you want a starting configuration.
+3. Write a prompt, check the size or frame count and press **Generate**. Open **Queue** for progress and cancellation.
+4. Inspect the result in **History**. Use **Save** to download it, **Recreate this** to reopen its settings or **Edit** and **Tools** to continue working where available.
 
-**WanGP Studio** is a task-first creative workspace plugin for Wan2GP mounted at `/studio-dev` (and embedded as the **Studio** tab inside Wan2GP). Instead of choosing an internal model architecture first and hunting through its settings, you start by choosing what you want to create (**Video**, **Image**, **Audio**, **Speech**, or **3D**) and what task you want to perform — Studio automatically matches compatible installed models (prioritizing fast/accelerated models) and adapts your aspect ratio, resolution, duration, and inputs cleanly.
-
-All Studio code lives strictly inside [`plugins/studio/`](.) with **zero changes to core Wan2GP** (`wgp.py`, `models/`, `shared/`).
-
----
+| Goal | Start here |
+|---|---|
+| Change a scene, combine references, swap a character or transfer style | [Image editing](#image-editing) |
+| Make an image larger | [AI Upscale](#ai-upscale) for generated detail, [Upscale & Post-Process or Crop & Resize](#preview--lightbox-action-bars) for processor-based or conventional resizing |
+| Replace part of a picture or extend its edges | [Masks and canvas extension](#masks-and-canvas-extension) |
+| Animate a still, edit footage or continue a shot | [Video](#video) |
+| Generate a sound, reuse a voice or create a mesh | [Audio, speech and 3D](#audio-speech-and-3d) |
+| Repeat a result, change the seed or recover references | [Reuse and recovery](#reuse-and-recovery) |
 
 ## Workspace Layout
 
@@ -32,7 +39,7 @@ Studio is organized as a focused 3-column workspace (with collapsible sidebars a
 
 - **Top Bar**: Media mode tabs (**Video**, **Image**, **Audio**, **Speech**, **3D**), **Create** panel toggle, live **Queue** pill, **Settings** inspector toggle, and **Light / Dark** theme toggle.
 - **Left — Composer Dock**:
-  - **Task selector** & dynamic **Attachment slots** (drag-and-drop from gallery cards, drag from disk, paste from clipboard, or click to upload).
+  - **Task selector** & dynamic **Attachment slots** (drag-and-drop from gallery cards, drag from disk onto the composer or preview stage, paste from clipboard, or click to upload; dropping media on a text-only task auto-switches to the best matching task with quick-switch toast buttons).
   - **Contextual task subpanels** (appear only when relevant: *Overlap frames* for Extend, *Edit mode & Strength* for Video Edit / Image-to-Image, *Outpaint framing* for Image / Video Outpaint).
   - **Prompt** & collapsible **Negative prompt**, **✦ Enhance prompt** (with **Undo**), **Model picker**, **Generation preset** bar, universal **Size / Quality / Batch / Seed** controls, and live **Computed resolution / frame readout**.
 - **Center — Preview Stage & History Strip**:

@@ -4,7 +4,12 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
-## v0.22.0 (2026-12-15)
+## v0.23.0 (2026-12-15)
+
+- Added drop-anywhere file handling across both the composer and preview stage, with automatic task switching when dropping or pasting media onto a text-only or incompatible task.
+- Added interactive toast action buttons (with hover-pause) so auto-switched drops offer one-click shortcuts to alternative tasks (`Edit with refs`, `Inpaint`, `AI Upscale`, `Animate`, `Extend instead`, etc.).
+
+## v0.22.0 (2026-12-15) · `f208dc4`
 
 - Grouped image outpainting by native, masked and experimental AI editor methods. Added support for general reference editors and excluded specialist models.
 - Added one-click directional expansion, a larger canvas preview and size warnings. The output-size response includes source size, warnings and experimental placement.

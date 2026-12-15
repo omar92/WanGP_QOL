@@ -100,12 +100,37 @@ async function api(path, opts = {}) {
   return data;
 }
 
-function toast(message, kind = 'info') {
+function toast(message, kind = 'info', actions = []) {
   const el = document.createElement('div');
   el.className = `toast ${kind === 'error' ? 'error' : ''}`;
-  el.textContent = message;
+  const text = document.createElement('span');
+  text.textContent = message;
+  el.appendChild(text);
+  if (actions.length) {
+    const row = document.createElement('div');
+    row.className = 'toast-actions';
+    for (const action of actions) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'small-btn toast-btn';
+      btn.textContent = action.label;
+      btn.addEventListener('click', () => {
+        el.remove();
+        action.onClick?.();
+      });
+      row.appendChild(btn);
+    }
+    el.appendChild(row);
+  }
   $('toast-stack').appendChild(el);
-  setTimeout(() => el.remove(), 4200);
+  const ttl = actions.length ? 6800 : 4200;
+  let timer = setTimeout(() => el.remove(), ttl);
+  el.addEventListener('mouseenter', () => clearTimeout(timer));
+  el.addEventListener('mouseleave', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => el.remove(), 2400);
+  });
+  return el;
 }
 
 // Theme preference
@@ -1886,7 +1911,9 @@ function bindEvents() {
     e.preventDefault();
     dock.classList.add('drag-over');
   });
-  dock.addEventListener('dragleave', () => dock.classList.remove('drag-over'));
+  dock.addEventListener('dragleave', (e) => {
+    if (!dock.contains(e.relatedTarget)) dock.classList.remove('drag-over');
+  });
   dock.addEventListener('drop', e => {
     e.preventDefault();
     dock.classList.remove('drag-over');
@@ -1896,6 +1923,29 @@ function bindEvents() {
     if (!item && !file) return;
     const chip = e.target.closest('.attach-chip');
     receiveMedia(file, item, chip?.slotName || e.target.closest('[data-attach-slot]')?.dataset.attachSlot, chip?.attachment);
+  });
+  const stage = $('stage');
+  const isExternalFileDrop = (e) => !document.querySelector('dialog[open]')
+    && e.dataTransfer?.types?.includes('Files')
+    && !e.dataTransfer.types.includes('application/x-studio-gallery')
+    && !e.dataTransfer.types.includes('application/x-studio-index');
+  stage.addEventListener('dragover', (e) => {
+    if (!isExternalFileDrop(e)) return;
+    e.preventDefault();
+    stage.classList.add('drag-over');
+  });
+  stage.addEventListener('dragleave', (e) => {
+    if (!stage.contains(e.relatedTarget)) stage.classList.remove('drag-over');
+  });
+  stage.addEventListener('drop', (e) => {
+    stage.classList.remove('drag-over');
+    if (!isExternalFileDrop(e)) return;
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    e.preventDefault();
+    setFocus(false);
+    showComposer(true);
+    receiveMedia(file);
   });
   document.addEventListener('paste', e => {
     if (document.querySelector('dialog[open]')) return;
@@ -2199,30 +2249,109 @@ function decorateReference(chip, img, file, slot, label) {
   };
 }
 
+function taskSupports(mode, taskName) {
+  const target = tasks[mode]?.find(t => t[0] === taskName);
+  if (!target) return false;
+  return target[1].every(slot => modelsForMode(mode).some(m => m.capabilities[slotCapKey(slot, target)]));
+}
+
 async function receiveMedia(file, item, slot, replacement) {
   if (!task) return;
   const kind = item?.kind || uploadKind(file);
   if (!kind) return toast('Choose a supported image, video or audio file.', 'error');
+  const currentSlots = [...task[1], ...task[2]];
+  let autoSwitched = null;
+
   if (!slot) {
-    if (kind === 'video') slot = task[1].includes('video_guide') ? 'video_guide' : 'video_source';
-    else if (kind === 'audio') slot = 'audio_guide';
-    else if (task[1].includes('image_guide')) slot = (task[1].includes('image_mask') && hasInput('image_guide')) ? 'image_mask' : 'image_guide';
-    else if (task[1].includes('image_refs') || state.mode === 'image') slot = 'image_refs';
-    else slot = hasInput('image_start') && task[1].includes('image_end') ? 'image_end' : 'image_start';
+    if (kind === 'video') {
+      if (currentSlots.includes('video_guide')) slot = 'video_guide';
+      else if (currentSlots.includes('video_source')) slot = 'video_source';
+      else {
+        const targetTask = taskSupports('video', 'Edit a video') ? 'Edit a video' : 'Extend a video';
+        slot = targetTask === 'Edit a video' ? 'video_guide' : 'video_source';
+        autoSwitched = { mode: 'video', taskName: targetTask };
+      }
+    } else if (kind === 'audio') {
+      if (currentSlots.includes('audio_guide')) slot = 'audio_guide';
+      else {
+        const targetMode = state.mode === 'speech' ? 'speech'
+          : state.mode === 'audio' ? 'audio'
+          : taskSupports('video', 'Audio-driven video') ? 'video' : 'audio';
+        const targetTask = targetMode === 'speech' ? 'Voice reference'
+          : targetMode === 'audio' ? 'Audio variation' : 'Audio-driven video';
+        slot = 'audio_guide';
+        autoSwitched = { mode: targetMode, taskName: targetTask };
+      }
+    } else {
+      if (currentSlots.includes('image_guide')) slot = (task[1].includes('image_mask') && hasInput('image_guide')) ? 'image_mask' : 'image_guide';
+      else if (currentSlots.includes('image_refs')) slot = 'image_refs';
+      else if (currentSlots.includes('image_start') || currentSlots.includes('image_end')) {
+        slot = (hasInput('image_start') && currentSlots.includes('image_end')) ? 'image_end' : 'image_start';
+      } else if (state.mode === 'video') {
+        slot = 'image_start';
+        autoSwitched = { mode: 'video', taskName: 'Animate an image' };
+      } else if (state.mode === '3d' && taskSupports('3d', 'Image to 3D')) {
+        slot = 'image_refs';
+        autoSwitched = { mode: '3d', taskName: 'Image to 3D' };
+      } else {
+        const targetTask = taskSupports('image', 'AI Edit') ? 'AI Edit' : 'Edit with references';
+        slot = 'image_refs';
+        autoSwitched = { mode: 'image', taskName: targetTask };
+      }
+    }
   }
   if (!slotKinds(slot).includes(kind)) return toast('Wrong media type for this input.', 'error');
-  if (state.mode === 'video' && !task[1].length && slot === 'image_start') setMode('video', 'Animate an image');
-  if (state.mode === 'video' && !task[1].length && slot === 'video_source') setMode('video', 'Extend a video');
-  if (state.mode === 'image' && !task[1].length && slot === 'image_refs') setMode('image', 'Edit with references');
+  if (autoSwitched) {
+    if (!taskSupports(autoSwitched.mode, autoSwitched.taskName)) {
+      return toast(`No ${autoSwitched.mode} model supports "${autoSwitched.taskName}".`, 'error');
+    }
+    await setMode(autoSwitched.mode, autoSwitched.taskName);
+  }
   if (![...task[1], ...task[2]].includes(slot)) return toast('Choose a task that accepts this input.', 'error');
+
+  let attached = null;
   if (item) {
-    const ref = {path:item.path, name:item.name};
-    if (slot === 'image_refs') addReference(ref, replacement);
-    else setAttachment(state.attachments, slot, ref);
+    attached = { path: item.path, name: item.name };
+    if (slot === 'image_refs') addReference(attached, replacement);
+    else setAttachment(state.attachments, slot, attached);
     inputsChanged();
   } else {
-    try { await uploadFileForSlot(file, slot, replacement); }
-    catch (error) { toast(error.message, 'error'); }
+    try {
+      await uploadFileForSlot(file, slot, replacement);
+      attached = slot === 'image_refs' ? state.attachments.image_refs.at(-1) : state.attachments[slot];
+    } catch (error) {
+      toast(error.message, 'error');
+      return;
+    }
+  }
+
+  if (autoSwitched && attached?.path) {
+    const actions = [];
+    if (kind === 'image') {
+      if (autoSwitched.taskName !== 'Edit with references' && taskSupports('image', 'Edit with references')) {
+        actions.push({ label: 'Edit with refs', onClick: () => sendImageToTask(attached, 'image', 'Edit with references', 'image_refs', false, true) });
+      }
+      if (taskSupports('image', 'Inpaint')) {
+        actions.push({ label: 'Inpaint', onClick: () => sendImageToTask(attached, 'image', 'Inpaint', 'image_guide', true, true) });
+      }
+      if (taskSupports('image', 'AI Upscale')) {
+        actions.push({ label: 'AI Upscale', onClick: () => sendImageToAiUpscale(attached) });
+      }
+      if (autoSwitched.taskName !== 'Animate an image' && taskSupports('video', 'Animate an image')) {
+        actions.push({ label: 'Animate', onClick: () => sendImageToTask(attached, 'video', 'Animate an image', 'image_start', false, true) });
+      }
+      if (autoSwitched.taskName === 'Animate an image' && taskSupports('video', 'Reference to video')) {
+        actions.push({ label: 'Ref to video', onClick: () => sendImageToTask(attached, 'video', 'Reference to video', 'image_refs', false, true) });
+      }
+    } else if (kind === 'video') {
+      const alt = autoSwitched.taskName === 'Edit a video'
+        ? ['Extend a video', 'video_source', 'Extend instead']
+        : ['Edit a video', 'video_guide', 'Edit instead'];
+      if (taskSupports('video', alt[0])) {
+        actions.push({ label: alt[2], onClick: () => sendVideoToTask({ ...attached, kind: 'video' }, alt[0], alt[1]) });
+      }
+    }
+    toast(`Switched to ${autoSwitched.taskName}`, 'info', actions);
   }
 }
 
