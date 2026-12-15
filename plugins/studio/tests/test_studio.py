@@ -589,6 +589,70 @@ class StudioTests(TestCase):
             self.assertEqual(saved["image_edit_mode"], "VG")
             self.assertEqual(saved["denoising_strength"], 0.55)
 
+    def test_hidden_guide_selector_defaulting_off_is_not_image_edit(self):
+        # Fibo 2.0 Edit Turbo / Krea 2 Edit declare a hidden Control Image
+        # selector that defaults to off: plain image-to-image is rejected by
+        # the model ("requires Reference Images or a Control Image with a
+        # mask"), so Studio must not offer them as img2img models. They edit
+        # by reference (or masked inpaint) instead.
+        from plugins.studio.service import _capabilities_for, _image_edit_choices
+
+        fibo_def = {
+            "metadata": {"main_output": ["image"],
+                         "media_inputs": {"image": {"reference": True}}},
+            "image_outputs": True,
+            "inpaint_support": True,
+            "inpaint_video_prompt_type": "VA",
+            "guide_custom_choices_image": {
+                "choices": [["No Control Image", ""], ["Control Image", "V"]],
+                "letters_filter": "V", "default": "", "visible": False,
+            },
+            "image_ref_choices": {
+                "choices": [["First Reference Defines Output Dimensions", "KI"],
+                            ["Use References with Selected Output Dimensions", "I"]],
+                "letters_filter": "KI", "default": "KI",
+            },
+        }
+        caps = _capabilities_for(fibo_def, fibo_def["metadata"])
+        self.assertFalse(caps["image_edit"])
+        self.assertTrue(caps["ref_images"])
+        self.assertTrue(caps["inpaint"])
+        self.assertEqual(_image_edit_choices(fibo_def), [])
+
+        # A hidden selector that forces the guide on is a real control model.
+        forced_def = {
+            "metadata": {"main_output": ["image"]},
+            "image_outputs": True,
+            "guide_preprocessing": {"selection": ["V"], "labels": {"V": "Control Image"},
+                                    "visible": False},
+        }
+        self.assertTrue(_capabilities_for(forced_def, forced_def["metadata"])["image_edit"])
+
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            guide = service.upload_attachment("src.png", _png_bytes())
+            self.session.get_model_def.return_value = fibo_def
+            self.session.get_default_settings.return_value = {
+                "image_mode": 1, "video_prompt_type": "KI", "denoising_strength": 1.0,
+            }
+            # AI Upscale re-render route for reference editors: picture as a
+            # reference, edited at the selected (exact) size via mode "I".
+            settings, _, _ = service._prepare_settings(self.session, {
+                "model_type": "fibo2_edit_turbo", "task_name": "Edit with references",
+                "reference_mode": "I", "aspect": "9:16", "resolution_tier": "1088x1920",
+                "attachments": {"image_refs": [guide["path"]]},
+            })
+            self.assertEqual(settings["video_prompt_type"], "I")
+            self.assertEqual(settings["image_refs"], [guide["abs_path"]])
+            self.assertNotIn("image_guide", settings)
+            self.assertEqual(settings["resolution"], "1088x1920")
+
+            with self.assertRaisesRegex(ValueError, "does not support image-to-image"):
+                service._prepare_settings(self.session, {
+                    "model_type": "fibo2_edit_turbo", "task_name": "Image to image",
+                    "attachments": {"image_guide": guide["path"]},
+                })
+
     def test_crop_image_endpoint(self):
         with TemporaryDirectory() as directory:
             service = StudioService(session_override=self.session, outputs_dir_override=directory)

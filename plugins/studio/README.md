@@ -96,7 +96,7 @@ Quick workflows are grouped under consistent action bars in both the main Previe
 - **For Images** — `[ Animate ]  [ Edit ▾ ]  [ Tools ▾ ]`:
   - **Animate**: Sends image straight to `Video → Animate an image`.
   - **Edit ▾**: *Edit with references*, *Inpaint (paint mask)*, *Outpaint canvas*, *Image to image / Control*, *Turn into 3D*.
-  - **Tools ▾**: *Variations* (restores settings with `-1` seed), *Upscale / Face Refine*, *Crop & Resize* (interactive cropper with `Free`, `16:9`, `9:16`, `1:1`, `4:3`, `2.39:1` aspect locks, **Save copy**, and **Crop & Animate**).
+  - **Tools ▾**: *Variations* (restores settings with `-1` seed), *Upscale / Face Refine*, *AI Upscale (re-render)* (sets the picture up in the composer to be repainted at a 1080p-class size in its own aspect — as a control image at 0.65 strength on img2img models, or as a reference edited at the selected size on reference editors like Fibo Edit/Ming, which reject a plain control image; details may drift, unlike a true upscaler), *Crop & Resize* (interactive cropper with `Free`, `16:9`, `9:16`, `1:1`, `4:3`, `2.39:1` aspect locks, **Save copy**, and **Crop & Animate**).
 - **Universal Actions**: **Recreate this** (loads model, task, prompt, resolution, exact video frame count, LoRAs, outpaint/edit settings, and attached or missing-recoverable inputs across all media types), **Compare**, **Full size**, and **Delete** (safely moves media + `.json` / `.studio-sources` sidecars into `outputs/.studio-trash`).
 
 ---

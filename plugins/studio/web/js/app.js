@@ -42,6 +42,7 @@ const state = {
   schemas: new Map(),
   lastModelByMode: loadJson(STORAGE_MODELS, {}),
   activeModel: null,
+  referenceMode: '',
   attachments: { image_start: null, image_end: null, image_refs: [], video_source: null, audio_guide: null },
   loras: [],
   presetId: '',
@@ -183,6 +184,7 @@ function saveDraft() {
   drafts[task[0]] = {
     attachments: state.attachments,
     restored: state.restored,
+    referenceMode: state.referenceMode,
     outpaintMode,
     values: Object.fromEntries(draftFields.map(id => [id, $(id).value || $(id).dataset.pending || ''])),
   };
@@ -300,6 +302,7 @@ function setMode(mode, name, restoredDraft) {
   $('undo-enhance').classList.add('hidden');
   const draft = restoredDraft || drafts[task[0]];
   state.restored = draft?.restored;
+  state.referenceMode = draft?.referenceMode || '';
   outpaintMode = draft?.outpaintMode || 'ratio';
   const size = $('res-tier-select');
   size.querySelector('[data-exact]')?.remove();
@@ -1140,7 +1143,8 @@ function generationPayload() {
   const payload = {
     ...outputRequest(),
     image_controls: state.restored?.model === state.activeModel ? state.restored.controls : {},
-    reference_mode: state.restored?.model === state.activeModel ? state.restored.referenceMode : '',
+    reference_mode: state.referenceMode
+      || (state.restored?.model === state.activeModel ? state.restored.referenceMode : ''),
     prompt: $('prompt-input').value,
     negative_prompt: $('neg-prompt-input').disabled ? '' : $('neg-prompt-input').value,
     quality: state.presetId ? 'balanced' : $('quality-select').value,
@@ -2863,6 +2867,7 @@ function setupActionMenus() {
       else if (action === 'to-3d') sendImageToTask(item, '3d', 'Image to 3D', 'image_refs');
       else if (action === 'variation') imageAction(imgBtn, true);
       else if (action === 'upscale') openUpscaleDialog(item);
+      else if (action === 'ai-upscale') sendImageToAiUpscale(item);
       else if (action === 'crop') openCropDialog(item);
       return;
     }
@@ -3022,7 +3027,81 @@ function setupTaskControls() {
   }
 }
 
-async function sendImageToTask(item, mode, taskName, slot, openMask = false) {
+// AI Upscale: like the outpaint flow, set the picture up in the composer for
+// a re-render at higher resolution. The model repaints, so detail can
+// improve beyond a true upscaler, but small details may drift. Reference
+// editors (Fibo Edit, Ming) cannot take a plain control image — Fibo
+// rejects it with "requires Reference Images or a Control Image with a
+// mask" — so when the current model edits by reference, the picture goes
+// in as a reference at the selected size instead of as a control image.
+async function sendImageToAiUpscale(item) {
+  const dims = item?.path ? await loadImageSize(item.path) : null;
+  const current = modelsForMode('image').find(m => m.model_type === state.activeModel);
+  const anyControlModel = modelsForMode('image').some(m => m.capabilities.image_edit);
+  const useRefs = Boolean(
+    (current && !current.capabilities.image_edit && current.capabilities.ref_images) || !anyControlModel,
+  );
+  const taskName = useRefs ? 'Edit with references' : 'Image to image';
+  await sendImageToTask(item, 'image', taskName, useRefs ? 'image_refs' : 'image_guide', false, true);
+  if (!task || task[0] !== taskName) return;
+  // 'I' = edit the reference at the selected size; without it, reference
+  // editors default to keeping the source dimensions (no upscale).
+  state.referenceMode = useRefs ? 'I' : '';
+  $('prompt-input').value = 'Recreate this exact image at higher resolution. Same composition, same subject, same colors and lighting. Add fine detail and texture, sharp, photorealistic.';
+  if (!useRefs) {
+    const strength = $('video-edit-strength');
+    if (strength) {
+      strength.value = '0.65';
+      $('video-edit-strength-val').textContent = '0.65';
+    }
+  }
+  setAiUpscaleSize(dims);
+  inputsChanged();
+  renderReadout();
+  saveDraft();
+  const modelName = getActiveModelRecord()?.name;
+  toast(`AI re-render${modelName ? ' with ' + modelName : ''}: the model repaints at higher resolution; details may change.`);
+}
+
+function loadImageSize(path) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve([img.naturalWidth, img.naturalHeight]);
+    img.onerror = () => resolve(null);
+    img.src = 'api/file?path=' + encodeURIComponent(path);
+  });
+}
+
+// Target the source's own aspect at a 1080p-class short side (never smaller
+// than the source), as an exact size, so the re-render does not recompose
+// a portrait picture into the composer's leftover landscape aspect.
+function setAiUpscaleSize(dims) {
+  const size = $('res-tier-select');
+  if (!size) return;
+  if (!dims || !dims[0] || !dims[1]) {
+    if ([...size.options].some(o => o.value === '1080p')) size.value = '1080p';
+    return;
+  }
+  const [w, h] = dims;
+  let scale = Math.max(1, 1088 / Math.min(w, h));
+  scale = Math.min(scale, 8192 / Math.max(w, h), Math.sqrt((4096 * 4096) / (w * h)));
+  const exact = `${Math.max(16, Math.round(w * scale / 16) * 16)}x${Math.max(16, Math.round(h * scale / 16) * 16)}`;
+  size.querySelector('[data-exact]')?.remove();
+  const option = new Option(exact, exact);
+  option.dataset.exact = 'true';
+  size.add(option);
+  size.value = exact;
+  const aspect = $('aspect-select');
+  if (aspect) {
+    const ratio = w / h;
+    aspect.value = [...aspect.options].map(o => o.value).sort((a, b) => {
+      const dist = (v) => Math.abs(Math.log(ratio / (v.split(':')[0] / v.split(':')[1])));
+      return dist(a) - dist(b);
+    })[0];
+  }
+}
+
+async function sendImageToTask(item, mode, taskName, slot, openMask = false, clearOthers = false) {
   if (!item || !task) return;
   const capKey = slotCapKey(slot, [taskName]);
   if (!modelsForMode(mode).some(m => m.capabilities[capKey])) {
@@ -3031,6 +3110,13 @@ async function sendImageToTask(item, mode, taskName, slot, openMask = false) {
   setFocus(false);
   showComposer(true);
   await setMode(mode, taskName);
+  if (clearOthers) {
+    // A fresh setup for this picture: stale inputs from the task draft
+    // (an old mask, guide or references) must not hijack the generation.
+    state.attachments = { image_refs: [] };
+    state.restored = undefined;
+    state.referenceMode = '';
+  }
   const file = { path: item.path, name: item.name };
   if (slot === 'image_refs') state.attachments.image_refs = [file];
   else setAttachment(state.attachments, slot, file);

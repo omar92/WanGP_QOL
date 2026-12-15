@@ -208,6 +208,27 @@ def _classify_media_type(model_def: dict[str, Any], metadata: dict[str, Any]) ->
     return "video"
 
 
+def _guide_choices_enabled(choices_def: Any) -> bool:
+    """Whether a guide selector actually lets the user turn the guide on.
+
+    Some models (Fibo 2.0, Krea 2 Edit) declare a hidden Control Image
+    selector that defaults to off: in WanGP's own UI the control image only
+    exists in masked/inpaint mode, and plain image-to-image is rejected by
+    the model ("requires Reference Images or a Control Image with a mask").
+    A hidden selector still counts when it forces a guide mode on (a
+    non-empty default, or a selection with no "off" entry), as on
+    Qwen Image Layered or Lucy Edit.
+    """
+    if not isinstance(choices_def, dict):
+        return False
+    if choices_def.get("visible", True):
+        return True
+    if str(choices_def.get("default") or "").strip():
+        return True
+    selection = choices_def.get("selection") or ()
+    return bool(selection) and all(str(code or "").strip() for code in selection)
+
+
 def _video_edit_choices(model_def: dict[str, Any]) -> list[dict[str, str]]:
     if model_def.get("image_outputs") or str(model_def.get("model_type", "")).startswith("viggle_remake"):
         return []
@@ -222,12 +243,12 @@ def _video_edit_choices(model_def: dict[str, Any]) -> list[dict[str, str]]:
         choices.append({"label": str(label or val).strip(), "value": val})
 
     custom = model_def.get("guide_custom_choices")
-    if isinstance(custom, dict):
+    if _guide_choices_enabled(custom):
         for entry in custom.get("choices") or ():
             if isinstance(entry, (list, tuple)) and len(entry) >= 2:
                 add(entry[0], entry[1])
     prep = model_def.get("guide_preprocessing")
-    if isinstance(prep, dict):
+    if _guide_choices_enabled(prep):
         labels = prep.get("labels") or {}
         for code in prep.get("selection") or ():
             val = str(code or "").strip()
@@ -250,13 +271,16 @@ def _image_edit_choices(model_def: dict[str, Any]) -> list[dict[str, str]]:
         seen.add(val)
         choices.append({"label": str(label or val).strip(), "value": val})
 
-    custom = model_def.get("guide_custom_choices_image") or model_def.get("guide_custom_choices")
-    if isinstance(custom, dict):
+    # Match WanGP core: an image-specific selector replaces the generic one.
+    custom = model_def.get("guide_custom_choices_image")
+    if custom is None:
+        custom = model_def.get("guide_custom_choices")
+    if _guide_choices_enabled(custom):
         for entry in custom.get("choices") or ():
             if isinstance(entry, (list, tuple)) and len(entry) >= 2:
                 add(entry[0], entry[1])
     prep = model_def.get("guide_preprocessing")
-    if isinstance(prep, dict):
+    if _guide_choices_enabled(prep):
         labels = prep.get("labels") or {}
         for code in prep.get("selection") or ():
             val = str(code or "").strip()

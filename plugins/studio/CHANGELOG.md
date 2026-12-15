@@ -4,6 +4,16 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.16.0 (2026-12-15)
+
+**AI Upscale (re-render), and reference editors are no longer offered as img2img**
+
+- New image Tools action **AI Upscale (re-render)**: sets the picture up in the composer (like the outpaint flow) with a "recreate this exact image at higher resolution" prompt and an exact target size in the source's own aspect at a 1080p-class short side, never smaller than the source. The model repaints, so detail can improve beyond a true upscaler, but small details may drift.
+- Fix: models whose Control Image selector is hidden and defaults to off (Fibo 2.0 Edit Turbo, Krea 2 Edit) were classified as image-to-image models, but they reject a plain control image ("requires Reference Images or a Control Image with a mask"). They no longer appear under Image to image; a hidden selector that forces the guide on (Qwen Image Layered) still counts.
+- AI Upscale therefore routes by the current model: control image at 0.65 strength on img2img models, or the picture as a reference edited at the selected size (`I` mode) on reference editors like Fibo Edit/Ming. Stale draft inputs are cleared so an old mask/guide cannot hijack the setup.
+
+---
+
 ## v0.15.0 (2026-12-15)
 
 **Upscaler picker: grouped cards with output quality and download badges**
