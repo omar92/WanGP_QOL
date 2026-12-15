@@ -115,6 +115,22 @@ class StudioBrowserTests(TestCase):
         self.assertFalse(self.errors)
         return response.value.request.post_data_json, self.session.submit_task.call_args.args[0]
 
+    def test_editor_outpaint_directions(self):
+        self.open_image_action("outpaint")
+        page = self.page
+        page.wait_for_function("$('image-workflow-help').textContent.includes('Experimental')")
+        page.locator('#outpaint-directions [data-outpaint-preset="0 0 0 50"]').click()
+        page.wait_for_function("$('computed-readout').textContent.includes('80x80')")
+        self.assertEqual(page.locator("#outpaint-right").input_value(), "50")
+        self.assertEqual(page.locator("#outpaint-left").input_value(), "0")
+        self.assertEqual(page.locator("#outpaint-preview-inner").evaluate("e => e.style.left"), "0%")
+        payload = page.evaluate("generationPayload()")
+        self.assertEqual(payload["task_name"], "Outpaint image")
+        self.assertEqual(payload["video_outpaint_mode"], "margins")
+        self.assertEqual(payload["video_outpaint_margins"], "0 0 0 50")
+        self.assertEqual(payload["attachments"]["image_guide"], "first.png")
+        self.assertFalse(self.errors)
+
     def test_ai_upscale_gallery(self):
         self.open_image_action("ai-upscale")
         page = self.page

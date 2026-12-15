@@ -4,7 +4,14 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
-## v0.21.1 (2026-12-15)
+## v0.22.0 (2026-12-15)
+
+- Grouped image outpainting by native, masked and experimental AI editor methods. Added support for general reference editors and excluded specialist models.
+- Added one-click directional expansion, a larger canvas preview and size warnings. The output-size response includes source size, warnings and experimental placement.
+- Added padded reference generation, live preview blending, original image preservation, cancellation cleanup and recreation of editor outpaints.
+- Added backend coverage for routing, geometry, blending, cancellation and restoration, plus a Playwright gallery and direction check.
+
+## v0.21.1 (2026-12-15) · `95aed7c`
 
 - Added native WanGP JSON settings for blended PNGs and restored the AI Upscale workflow for both single-pass and tiled results, including source links, user prompt and detail controls.
 - Applied declared and verified image counts to model selection, reference input and generation. AI Upscale recommends fast reference editors and respects the remembered model.

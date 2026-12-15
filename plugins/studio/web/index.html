@@ -237,6 +237,12 @@
           </div>
           <div class="outpaint-body">
             <div class="outpaint-inputs">
+              <div id="outpaint-directions" class="outpaint-presets hidden" role="group" aria-label="Extend one side by 50 percent">
+                <button type="button" class="small-btn" data-outpaint-preset="0 0 50 0">← Left</button>
+                <button type="button" class="small-btn" data-outpaint-preset="50 0 0 0">↑ Top</button>
+                <button type="button" class="small-btn" data-outpaint-preset="0 50 0 0">↓ Bottom</button>
+                <button type="button" class="small-btn" data-outpaint-preset="0 0 0 50">Right →</button>
+              </div>
               <div id="outpaint-ratio-fields" class="outpaint-grid">
                 <label class="chip-control">
                   <span>Target ratio</span>
@@ -250,7 +256,7 @@
                 </label>
                 <label class="chip-control">
                   <span>Placement</span>
-                  <select id="outpaint-anchor" aria-label="Original video placement">
+                  <select id="outpaint-anchor" aria-label="Original placement">
                     <option value="0 0 50 50">Center</option>
                     <option value="0 0 0 100">Left</option>
                     <option value="0 0 100 0">Right</option>

@@ -252,11 +252,18 @@ function modelsForMode(mode = state.mode) {
   return state.models.filter(m => m.media_type === mode);
 }
 
+function outpaintMethod(caps) {
+  if (!caps.image_outpaint) return 'Unsupported';
+  if (caps.image_outpaint_native) return 'Native outpaint';
+  return caps.image_outpaint_editor ? 'AI editor · Experimental' : 'Masked outpaint';
+}
+
 function pickDefaultModel() {
   const candidates = modelsForMode().filter(m => modelCompatibility(m).compatible);
   const remembered = state.lastModelByMode[task[0]];
   if (candidates.some(m => m.model_type === remembered)) return remembered;
   const score = m => 8 * isModelAvailable(m)
+    + (task[0] === 'Outpaint image' && !m.capabilities.image_outpaint_editor ? 5 : 0)
     + 3 * (isUpscale() && recommendedUpscaler(m)) + 4 * isFastModel(m) + 2 * favorites.has(m.model_type) + Number(m.availability?.status === 'partial');
   return candidates.sort((a, b) => score(b) - score(a))[0]?.model_type || null;
 }
@@ -464,6 +471,7 @@ const requestReadout = debounce(async (version, body, fps) => {
     }
     const parts = [result.source ? result.source + ' → ' + result.resolution + ' target' : result.resolution];
     if (result.adjusted_from) parts.push('Adjusted from ' + result.adjusted_from);
+    if (result.warnings?.length) parts.push(...result.warnings);
     if (result.video_length) parts.push(result.video_length + 'f @ ' + fps + 'fps');
     $('computed-readout').textContent = parts.join(' · ');
   } catch (err) {
@@ -502,7 +510,7 @@ function renderReadout() {
   if (editKind() && !hasInput('image_refs')) return;
   if (sourceFraming() && !hasInput(task[1][0])) return;
   const request = outputRequest();
-  if (request.video_outpaint_mode === 'margins') {
+  if (request.video_outpaint_mode === 'margins' || task[0] === 'Outpaint image') {
     const key = state.mode + '_guide';
     request.attachments = { [key]: state.attachments[key]?.path };
   }
@@ -797,6 +805,7 @@ function renderModelPickerList() {
   const groupMap = new Map();
   for (const item of items) {
     const family = editKind() ? editorGroup(item.model, item.compatible) : isUpscale() ? upscaleGroup(item.model, item.compatible)
+      : task[0] === 'Outpaint image' ? outpaintMethod(item.model.capabilities)
       : item.model.family_label || item.model.family || 'Other';
     let group = groupMap.get(family);
     if (!group) {
@@ -854,7 +863,7 @@ function renderModelPickerList() {
         const limits = model.upscale_limits;
         if (limits) badges.push('<span class="badge">' + (limits.pixels / 1e6).toFixed(2) + (limits.fallback ? ' MP default' : ' MP recommended') + '</span>');
         if (task[0] === 'Outpaint image' && compatible)
-          badges.push('<span class="badge">' + (caps.image_outpaint_native ? 'Native extension' : 'Padded inpaint') + '</span>');
+          badges.push('<span class="badge">' + outpaintMethod(caps) + '</span>');
         if (caps.single_reference && caps.ref_images) badges.push('<span class="badge">One reference</span>');
       }
       if (editKind()) {
@@ -3298,8 +3307,10 @@ function renderImageWorkflow() {
     'Image to image':strength ? 'Lower strength preserves more of the input. Higher strength gives the model more freedom.' :
       'This control mode does not use adjustable denoising. Choose a mode that supports it to change strength.',
     'Inpaint':'Paint the region to replace, then describe what should appear there. Reopen Paint mask to refine it.',
-    'Outpaint image':(caps.image_outpaint_native ? 'Native canvas extension. ' : 'Studio pads the image and masks the new area. ') +
-      'Choose a wider or taller canvas, or set each margin as a percentage of the original.',
+    'Outpaint image':outpaintMethod(caps) + ' · ' + (caps.image_outpaint_editor
+      ? 'The editor fills blurred borders. Studio blends the original back in. Edges may show seams.'
+      : caps.image_outpaint_native ? 'The model extends the canvas directly.' : 'Studio masks the new area for inpainting.') +
+      ' Pick a direction for 50% more space or adjust the framing.',
     'Image to 3D':'Use a clear subject with a simple background. Include the full silhouette and avoid cropped edges.',
     'Animate an image':'The picture becomes the first frame. Describe subject motion, camera movement and timing.',
   }[name];
@@ -3319,6 +3330,8 @@ function renderTaskControls() {
   $('extend-controls').classList.toggle('hidden', name !== 'Extend a video');
   $('video-edit-controls').classList.toggle('hidden', !isEditTask);
   $('video-outpaint-controls').classList.toggle('hidden', !isOutpaintTask);
+  $('video-outpaint-controls').classList.toggle('image-canvas', name === 'Outpaint image');
+  $('outpaint-directions').classList.toggle('hidden', name !== 'Outpaint image');
   const automatic = sourceFraming() && $('image-framing').value !== 'manual';
   $('aspect-select').closest('.chip-control')?.classList.toggle('hidden', automatic || isOutpaintTask || isUpscale() || !!editKind() || !['video','image'].includes(state.mode));
   $('res-tier-select').closest('.chip-control').classList.toggle('hidden', automatic || isUpscale() || !!editKind() || !['video','image'].includes(state.mode));
@@ -3395,9 +3408,9 @@ function renderOutpaintPreview() {
   inner.style.backgroundImage = path ? 'url("api/file?path=' + encodeURIComponent(path) + '")' : '';
   const src = outpaintSourceAspect(); // source width/height
   const fit = (outerW, outerH) => {
-    const scale = Math.min(82 / outerW, 72 / outerH);
-    canvas.style.width = Math.max(18, Math.round(outerW * scale)) + 'px';
-    canvas.style.height = Math.max(18, Math.round(outerH * scale)) + 'px';
+    const scale = Math.min((image ? 118 : 82) / outerW, (image ? 104 : 72) / outerH);
+    canvas.style.width = Math.max(image ? 1 : 18, Math.round(outerW * scale)) + 'px';
+    canvas.style.height = Math.max(image ? 1 : 18, Math.round(outerH * scale)) + 'px';
   };
   if (outpaintMode === 'margins') {
     const top = Math.max(0, parseInt($('outpaint-top').value || '0', 10) || 0);
@@ -3462,12 +3475,12 @@ function setupTaskControls() {
   for (const btn of document.querySelectorAll('[data-outpaint-preset]')) {
     btn.addEventListener('click', () => {
       clearExactSize();
+      outpaintMode = 'margins';
       const parts = btn.dataset.outpaintPreset.split(' ');
       ['outpaint-top', 'outpaint-bottom', 'outpaint-left', 'outpaint-right'].forEach((id, i) => {
         $(id).value = parts[i];
       });
-      renderOutpaintPreview();
-      renderReadout();
+      renderTaskControls();
       saveDraft();
     });
   }

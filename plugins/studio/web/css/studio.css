@@ -1205,6 +1205,17 @@ dialog.upscale-dialog { width: min(500px, 92vw); }
   gap: 10px;
   align-items: center;
 }
+#outpaint-directions { flex-wrap: wrap; margin: 0 0 8px; }
+.outpaint-panel.image-canvas .outpaint-body { grid-template-columns: minmax(0, 1fr) 124px; }
+.image-canvas .outpaint-preview-wrap { height: 110px; }
+.image-canvas .outpaint-canvas {
+  max-width: 120px;
+  max-height: 106px;
+  background: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--accent) 15%, transparent) 5px 9px);
+}
+@media (max-width: 680px) {
+  .outpaint-panel.image-canvas .outpaint-body { grid-template-columns: 1fr; }
+}
 .outpaint-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 from zipfile import BadZipFile
 
+from .outpaint import EditorOutpaintJob, placement
 from .upscale import TileJob, positions
 from shared.api import _declared_choice_values, apply_media_flag_defaults
 from shared.utils.media_settings import has_wangp_settings, media_settings_stamp, read_media_settings
@@ -514,6 +515,11 @@ def _capabilities_for(model_def: dict[str, Any], metadata: dict[str, Any]) -> di
     vgo = model_def.get("video_guide_outpainting") or ()
     editor = _editor(model_def, metadata)
     kind = editor.get("kind")
+    native = media_type == "image" and any(m in vgo for m in (1, 2))
+    masked = media_type == "image" and bool(model_def.get("inpaint_support"))
+    # Specialists cannot follow arbitrary scene extension instructions.
+    allowed = kind in (None, "general") and not (inputs.get("custom_file") or {}).get("required")
+    experimental = allowed and not (native or masked) and editor.get("route") in ("KI", "I")
     return {
         "ai_edit": kind == "general",
         "style_transfer": kind == "general" and editor["limit"] > 1,
@@ -525,8 +531,9 @@ def _capabilities_for(model_def: dict[str, Any], metadata: dict[str, Any]) -> di
         "fixed_steps": bool(model_def.get("lock_inference_steps")),
         "inpaint": bool(model_def.get("inpaint_support")),
         "image_edit": bool(media_type == "image" and bool(_image_edit_choices(model_def))),
-        "image_outpaint_native": bool(media_type == "image" and any(m in vgo for m in (1, 2))),
-        "image_outpaint": bool(media_type == "image" and (bool(model_def.get("inpaint_support")) or any(m in vgo for m in (1, 2)))),
+        "image_outpaint_native": allowed and native,
+        "image_outpaint_editor": experimental,
+        "image_outpaint": allowed and (native or masked or experimental),
         "remake": remake,
         "video_edit": bool(not remake and media_type == "video" and (video.get("control") or bool(_video_edit_choices(model_def)))),
         "video_outpaint": bool(media_type == "video" and 0 in vgo
@@ -1158,6 +1165,21 @@ class StudioService:
         settings["resolution"] = f"{w}x{h}"
         if (width, height) != (w, h):
             settings["adjusted_from"] = f"{width}x{height}"
+        if media_type == "image" and mode:
+            limits = _upscale_limits(model_def)
+            warnings = []
+            if limits["allowed"] is not None and settings["resolution"] not in limits["allowed"]:
+                warnings.append("Outside this model’s fixed sizes. WanGP may resize or reject it.")
+            elif w*h < limits["minimum"]:
+                warnings.append("Below this model’s recommended minimum.")
+            if (payload.get("attachments") or {}).get("image_guide"):
+                source = self._guide_size(payload, media_type)
+                settings["source"] = f"{source[0]}x{source[1]}"
+                if _capabilities_for(model_def, model_def.get("metadata") or {})["image_outpaint_editor"]:
+                    settings["placement"] = placement(source, ratio, margins, settings["resolution"])
+                    if settings["placement"][2] * settings["placement"][3] < w*h / 2:
+                        warnings.append("More than half the canvas is new. Large extensions may drift.")
+            settings["warnings"] = warnings
         if media_type == "video":
             duration_s = float(payload.get("duration_s") or 5.0)
             if not math.isfinite(duration_s) or not 0 < duration_s <= MAX_DURATION_S:
@@ -1318,7 +1340,18 @@ class StudioService:
             if not prompt:
                 settings["prompt"] = "generate an image"
             src_path = attachment_path("image_guide", attachments["image_guide"])
-            if caps["image_outpaint_native"]:
+            if caps["image_outpaint_editor"]:
+                if task_name != "Outpaint image":
+                    raise ValueError("Choose Outpaint image to extend a canvas with a reference editor.")
+                route = _editor(model_def, meta)["route"]
+                settings.update(image_mode=1, image_prompt_type="", video_prompt_type=route,
+                                image_refs=[src_path], spatial_upsampling="", temporal_upsampling="",
+                                video_guide_outpainting="", video_guide_outpainting_ratio="")
+                settings["prompt"] = (
+                    "Extend this scene into the blurred borders. Replace the blur with a natural continuation "
+                    "of the scene, matching perspective, lighting and texture. Keep the sharp original region "
+                    "in its exact position. Do not add a frame or duplicate the subject. " + prompt).strip()
+            elif caps["image_outpaint_native"]:
                 vgo = model_def.get("video_guide_outpainting") or ()
                 settings["image_mode"] = 1 if 1 in vgo else 2
                 settings["image_guide"] = src_path
@@ -1614,6 +1647,9 @@ class StudioService:
         prompt = settings.get("prompt", "")
 
         upscale = payload.get("task_name") == "AI Upscale"
+        editor_outpaint = None
+        if payload.get("task_name") == "Outpaint image" and settings.get("image_refs"):
+            editor_outpaint = self._resolve_output(payload, model_def, media_type).get("placement")
         tile = None
         if upscale and payload.get("upscale_tiled"):
             width, height = map(int, settings["resolution"].split("x"))
@@ -1648,6 +1684,8 @@ class StudioService:
             elif media_type == "image" and payload.get("task_name") in ("Edit with references", "Image to image", "Inpaint"):
                 inputs = payload.get("attachments") or {}
                 record["edit_source"] = inputs.get("image_guide") or (inputs.get("image_refs") or [None])[0]
+            if editor_outpaint:
+                record["edit_source"] = payload["attachments"]["image_guide"]
             if upscale:
                 record.update(upscale_source=payload["attachments"]["image_guide"], upscale_target=settings["resolution"])
             with self._lock:
@@ -1656,7 +1694,11 @@ class StudioService:
 
             try:
                 callbacks = self._job_callbacks(job_id, media_type)
-                if tile:
+                if editor_outpaint:
+                    with _load_image(settings["image_refs"][0]) as source:
+                        handle = EditorOutpaintJob(session, merged, self.outputs_dir(), callbacks,
+                                                   source, editor_outpaint)
+                elif tile:
                     handle = TileJob(session, merged, self.outputs_dir(), callbacks, tile)
                 else:
                     handle = session.submit_task(merged, callbacks=callbacks)
@@ -1699,6 +1741,9 @@ class StudioService:
                     "prompt": payload.get("prompt", ""),
                 }
             if payload.get("task_name") in ("Outpaint image", "Outpaint a video"):
+                if editor_outpaint:
+                    sources = {"image_guide": payload["attachments"]["image_guide"],
+                               "editor_prompt": payload.get("prompt", "")}
                 sources["outpaint"] = {
                     "mode": str(payload.get("video_outpaint_mode") or "ratio"),
                     "ratio": str(payload.get("video_outpaint_ratio") or ""),
@@ -2037,6 +2082,7 @@ class StudioService:
                 task = "Character Swap"
             elif (has_src("image_guide") or sources.get("image_guide")) and is_outpainting:
                 task = "Outpaint image"
+                refs = []
             elif has_src("image_mask") or saved.get("image_mode") == 2 or ("V" in flags and "A" in flags):
                 task = "Inpaint"
             elif has_src("image_guide"):
@@ -2105,6 +2151,7 @@ class StudioService:
                 if saved.get("denoising_strength") is not None:
                     extra["denoising_strength"] = float(saved["denoising_strength"])
             elif task == "Outpaint image":
+                values["prompt"] = sources.get("editor_prompt", values["prompt"])
                 mode = str(outpaint_meta.get("mode") or ("ratio" if outpaint_ratio_val else "margins"))
                 extra["video_outpaint_mode"] = mode
                 if mode == "ratio":
@@ -2356,7 +2403,7 @@ class StudioService:
         out_root = self.outputs_dir()
         entries: list[tuple[float, int, int, Path, str]] = []
         for entry in out_root.iterdir():
-            if entry.name in EXCLUDED_DIRS or entry.name.startswith(".") or re.match(r"studioTile_[0-9a-f]{32}", entry.name):
+            if entry.name in EXCLUDED_DIRS or entry.name.startswith(".") or re.match(r"studio(?:Tile|Outpaint)_[0-9a-f]{32}", entry.name):
                 continue
             if entry.is_file():
                 kind = _kind_from_suffix(entry)
@@ -2428,35 +2475,10 @@ class StudioService:
         resolution: str,
     ) -> tuple[str, str]:
         from PIL import Image, ImageFilter
-        from shared.utils.utils import resolve_outpainting_dims
-
-        dims = [int(v) for v in margins.split()] if margins else [0, 0, 50, 50]
         with _load_image(source_path) as src:
-            w, h = src.size
-            top_pct, bottom_pct, left_pct, right_pct = resolve_outpainting_dims(h, w, dims, ratio)
-            top_px = max(0, round(h * top_pct / 100.0))
-            bottom_px = max(0, round(h * bottom_pct / 100.0))
-            left_px = max(0, round(w * left_pct / 100.0))
-            right_px = max(0, round(w * right_pct / 100.0))
-            if top_px == 0 and bottom_px == 0 and left_px == 0 and right_px == 0:
-                raise ValueError("The source image already matches this aspect ratio. Choose another aspect ratio or use Custom margins.")
-            new_w = max(16, w + left_px + right_px)
-            new_h = max(16, h + top_px + bottom_px)
-
             out_w, out_h = map(int, resolution.split("x"))
-            uniform_s = min(out_w / max(1, new_w), out_h / max(1, new_h))
-            dst_w = max(1, min(out_w, round(w * uniform_s)))
-            dst_h = max(1, min(out_h, round(h * uniform_s)))
-
-            pad_x = max(0, out_w - dst_w)
-            pad_y = max(0, out_h - dst_h)
-            total_x_pad = left_px + right_px
-            total_y_pad = top_px + bottom_px
-            dst_x = (pad_x // 2 if total_x_pad == 0 else round(pad_x * left_px / total_x_pad)) if pad_x else 0
-            dst_y = (pad_y // 2 if total_y_pad == 0 else round(pad_y * top_px / total_y_pad)) if pad_y else 0
-            dst_x = max(0, min(out_w - dst_w, dst_x))
-            dst_y = max(0, min(out_h - dst_h, dst_y))
-
+            dst_x, dst_y, dst_w, dst_h = placement(src.size, ratio, margins, resolution)
+            w, h = src.size
             rgb = src.convert("RGB")
             if (dst_w, dst_h) != (w, h):
                 rgb = rgb.resize((dst_w, dst_h), Image.Resampling.LANCZOS)

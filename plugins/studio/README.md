@@ -94,8 +94,12 @@ Select **AI Edit** beside the preview to start from the displayed picture, or op
   - With **Follow generation** enabled, a visible completed result opens against the source in slider comparison. Drag the divider, choose **Side by side**, or use **Exit comparison**. **Upscale & Post-Process** remains available separately.
 - **Inpaint**: Interactive **Mask Painter** (`Paint mask`) supporting brush/eraser, pixel size, adjustable overlay opacity, pointer-down single-click dabs, undo (Ctrl+Z), redo (Ctrl+Y or Ctrl+Shift+Z), clear, invert, empty selection checks, mask persistence when reopening, and automatic server-side RGBA-to-grayscale normalization (`_normalize_mask_image`).
 - **Outpaint image**: Expand an image canvas cleanly to your selected **Size** tier (`480p` / `720p` / `1080p`) using **Outpaint framing** (Target aspect + anchor, or Custom margins):
-  - Uses native `video_guide_outpainting` on models that support it (`Flux`, `Flux 2`, `Krea 2`, etc.).
-  - Automatically builds a blurred-border padded canvas and grayscale border mask (`_build_padded_outpaint_inputs`) for inpaint-capable models (`Fibo 2.0 Dev`, `Fibo 2.0 Edit Turbo`), scaling the source image proportionally (`LANCZOS`) and capping output dimensions to the model's `resolution_budget`, `max_width`/`max_height`, and `vae_block_size`.
+  - Choose **Left**, **Right**, **Top** or **Bottom** to extend that side by 50% and reset the other sides. Fine-tune the percentages in **Custom margins**. The hatched preview shows the area to generate. Size feedback includes model-specific warnings and the adjusted target.
+  - The picker groups models by method. Your last compatible choice takes priority. Otherwise Studio favors installed native and masked models. Dedicated cutout, swap and layer tools are excluded.
+  - **AI editor · Experimental** uses a general reference editor (including Ming Image Design and H3 Image) when native outpainting and masks are unavailable. Studio submits one blurred-border canvas, blends the fitted original back over the generated interior and softens up to 12 pixels at the join. Describe the desired surroundings. Large extensions can produce seams or inconsistent geometry. The original file stays untouched.
+  - **Follow generation** shows the padded canvas when progress starts and composites incoming image previews. **Recreate this** uses the final PNG, WanGP JSON and local source link to restore the source, user prompt, seed and framing.
+  - **Native outpaint** uses `video_guide_outpainting` on models that support it (`Flux`, `Flux 2`, `Krea 2`, etc.).
+  - **Masked outpaint** automatically builds a blurred-border padded canvas and grayscale border mask (`_build_padded_outpaint_inputs`) for inpaint-capable models (`Fibo 2.0 Dev`, `Fibo 2.0 Edit Turbo`), scaling the source image proportionally (`LANCZOS`) and capping output dimensions to the model's `resolution_budget`, `max_width`/`max_height`, and `vae_block_size`.
 
 ### 3. Audio, Speech & 3D Modes
 - **Audio**: `Text to audio`, `Audio variation` (`audio_guide`).
@@ -144,6 +148,7 @@ Quick workflows are grouped under consistent action bars in both the main Previe
 | [`plugin.py`](plugin.py) | WanGP plugin registration (`WEB_PATH = "/studio-dev"`, embedded Gradio tab) |
 | [`plugin_info.json`](plugin_info.json) | Plugin metadata & current Studio version |
 | [`api.py`](api.py) | FastAPI routes, Pydantic request schemas, WebSocket `/api/events` |
+| [`outpaint.py`](outpaint.py) | Canvas placement, experimental reference jobs, preview and final image blending |
 | [`upscale.py`](upscale.py) | Cancellable native tile jobs, overlap planning, blending and temporary file cleanup |
 | [`service.py`](service.py) | Catalog/capability discovery, settings resolution, mask/outpaint/crop/frame helpers, generation queue, trash/restore |
 | [`web/index.html`](web/index.html) | Workspace shell, composer panels, preview/lightbox bars, Crop & Mask Painter & Upscale/Preset dialogs |

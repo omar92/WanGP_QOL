@@ -484,6 +484,66 @@ class StudioTests(TestCase):
             with Image.open(service.resolve_safe_file(resp.json()["path"])) as image:
                 self.assertEqual(image.convert("RGB").getpixel((0, 0)), (0, 255, 0))
 
+    def test_editor_outpaint_preview_composite_restore_and_cancel(self):
+        from plugins.studio.service import _capabilities_for
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            md = self.session.get_model_def.return_value
+            md.update(image_ref_choices={"choices": [["Main", "KI"], ["Reference", "I"]]})
+            meta = md["metadata"]
+            meta["media_inputs"] = {"image": {"reference": True}}
+            self.assertTrue(_capabilities_for(md, meta)["image_outpaint_editor"])
+            self.assertFalse(_capabilities_for(dict(md, matting=True, inpaint_support=True), meta)["image_outpaint"])
+            self.assertFalse(_capabilities_for(dict(md, inpaint_support=True), meta)["image_outpaint_editor"])
+            self.assertFalse(_capabilities_for(dict(md, video_guide_outpainting=[1]), meta)["image_outpaint_editor"])
+            Image.new("RGB", (160, 160), "red").save(root / "scene.png")
+            data = dict(model_type="editor", task_name="Outpaint image", prompt="Continue the sky",
+                        attachments={"image_guide": "scene.png"}, resolution_tier="320x160",
+                        video_outpaint_mode="margins", video_outpaint_margins="0 0 0 100")
+            self.assertEqual(service.preview_output(data)["placement"], (0, 0, 160, 160))
+            left = dict(data, video_outpaint_mode="ratio", video_outpaint_ratio="2:1",
+                        video_outpaint_margins="0 0 100 0")
+            self.assertEqual(service.preview_output(left)["placement"], (160, 0, 160, 160))
+            with self.assertRaisesRegex(ValueError, "already matches"):
+                service.preview_output(dict(left, video_outpaint_ratio="1:1"))
+            events = []
+            service.subscribe(events.append)
+            def submit(settings, callbacks):
+                self.assertEqual(settings["video_prompt_type"], "KI")
+                self.assertIn("Continue the sky", settings["prompt"])
+                with Image.open(settings["image_refs"][0]) as guide:
+                    self.assertEqual(guide.size, (320, 160))
+                raw = root / (settings["output_filename"] + ".png")
+                img = Image.new("RGB", (320, 160), "blue")
+                img.save(raw)
+                callbacks.on_progress(SimpleNamespace(progress=1))
+                callbacks.on_preview(SimpleNamespace(image=img))
+                return SimpleNamespace(cancel=Mock(), result=lambda: SimpleNamespace(success=True, generated_files=[str(raw)]))
+            self.session.submit_task.side_effect = submit
+            for cancel in (True, False):
+                with patch("plugins.studio.service.threading.Thread") as thread:
+                    job = service.generate(data)["jobs"][0]
+                if cancel:
+                    service.cancel_job(job["id"])
+                service._watch_job(*thread.call_args.kwargs["args"])
+                record = service._jobs[job["id"]]
+                self.assertEqual(record["status"], "cancelled" if cancel else "done", record["error"])
+                self.assertFalse(list(root.glob("studioOutpaint_*")))
+                self.assertFalse(list(root.glob(".studio-outpaint-*")))
+            self.assertTrue(any(e["type"] == "preview" for e in events))
+            result = Path(record["outputs"][0])
+            with Image.open(result) as img:
+                self.assertEqual(img.getpixel((0, 0)), (255, 0, 0))
+                self.assertEqual(img.getpixel((250, 80)), (0, 0, 255))
+                self.assertTrue(0 < img.getpixel((159, 80))[0] < 255)
+            saved = service.image_settings(result.name, str(result.stat().st_mtime_ns))
+            self.assertEqual(saved["task"], "Outpaint image")
+            self.assertEqual(saved["prompt"], data["prompt"])
+            self.assertEqual(saved["attachments"]["image_guide"]["path"], "scene.png")
+            self.assertNotIn("image_refs", saved["attachments"])
+            self.assertEqual(saved["video_outpaint_margins"], "0 0 0 100")
+
     def test_image_outpaint_native_and_inpaint_padded_fallback(self):
         from io import BytesIO
         from plugins.studio.service import _capabilities_for
