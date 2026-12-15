@@ -1429,6 +1429,56 @@ class StudioService:
 
         return settings
 
+    @staticmethod
+    def _submitted_prompt(payload, defaults, sizing, caps, media_type):
+        prompt = (payload.get("prompt") or "").strip()
+        task = payload.get("task_name")
+        if task == "Remove Background":
+            return defaults.get("prompt") or "Remove the background."
+        if task == "Layer Decomposition" and not prompt:
+            return defaults.get("prompt") or "Decompose this image into 4 layers."
+        if task == "Style Transfer":
+            instruction = "Apply the style of image 2 to image 1. Preserve the composition and subjects of image 1."
+            if not prompt.startswith(instruction):
+                return (instruction + " " + prompt).strip()
+        if "route" in sizing:
+            preset = payload.get("upscale_detail", "balanced")
+            detail = {"faithful": "Restore only existing edges and textures. Avoid invented detail.",
+                      "balanced": "Refine existing textures and fine edges naturally.",
+                      "creative": "Add plausible fine textures and intricate surface detail."}
+            preserve = {"composition": "framing and composition", "style": "art style, colors and lighting",
+                        "identity": "facial identity and expression"}
+            keep = [preserve[k] for k in payload.get("upscale_preserve", list(preserve)) if k in preserve]
+            subject = "this local crop without adding whole objects" if "tile" in sizing else "this image"
+            instructions = [f"Recreate {subject} at higher resolution.", detail[preset]]
+            if keep:
+                instructions.append("Preserve " + ", ".join(keep) + ".")
+            return " ".join(instructions + [prompt]).strip()
+        if sizing.get("mode"):
+            if media_type == "video":
+                return prompt or "generate a video"
+            if caps.get("image_outpaint_editor"):
+                return (
+                    "Extend this scene into the blurred borders. Replace the blur with a natural continuation "
+                    "of the scene, matching perspective, lighting and texture. Keep the sharp original region "
+                    "in its exact position. Do not add a frame or duplicate the subject. " + prompt).strip()
+            return prompt or "generate an image"
+        return prompt
+
+    def preview_prompt(self, payload):
+        session = self._session()
+        model = payload["model_type"]
+        definition = session.get_model_def(model)
+        if not definition:
+            raise ValueError("Unknown model.")
+        meta = definition.get("metadata") or {}
+        media = _classify_media_type(definition, meta)
+        sizing = {} if payload.get("task_name") == "Remove Background" else self._resolve_output(payload, definition, media)
+        prompt = self._submitted_prompt(payload, session.get_default_settings(model), sizing,
+                                        _capabilities_for(definition, meta), media)
+        original = (payload.get("prompt") or "").strip()
+        return {"prompt": prompt, "task": prompt.removesuffix(original).strip() if original else prompt}
+
     def _prepare_settings(self, session, payload):
         model_type = str(payload.get("model_type") or "").strip()
         if not model_type:
@@ -1461,11 +1511,11 @@ class StudioService:
             settings["model_type"] = model_type
 
         prompt = str(payload.get("prompt") or "").strip()
-        settings["prompt"] = prompt
         if caps["negative"]:
             settings["negative_prompt"] = str(payload.get("negative_prompt") or "").strip()
 
         sizing = self._resolve_output(payload, model_def, media_type)
+        settings["prompt"] = self._submitted_prompt(payload, defaults, sizing, caps, media_type)
         for key in ("resolution", "video_length"):
             if key in sizing:
                 settings[key] = sizing[key]
@@ -1502,17 +1552,11 @@ class StudioService:
                 if not prompt:
                     raise ValueError("Describe who to replace or build a swap prompt.")
             elif edit_task == "Remove Background":
-                settings.update(prompt=defaults.get("prompt") or "Remove the background.", num_inference_steps=4,
+                settings.update(num_inference_steps=4,
                                 guidance_scale=1)
                 settings["custom_settings"] = {**(settings.get("custom_settings") or {}), "rgba": "Enabled"}
                 for key in ("rgba", "num_inference_steps", "guidance_scale"):
                     advanced.pop(key, None)
-            elif edit_task == "Layer Decomposition" and not prompt:
-                settings["prompt"] = defaults.get("prompt") or "Decompose this image into 4 layers."
-            elif edit_task == "Style Transfer":
-                instruction = "Apply the style of image 2 to image 1. Preserve the composition and subjects of image 1."
-                if not prompt.startswith(instruction):
-                    settings["prompt"] = (instruction + " " + prompt).strip()
         if "route" in sizing:
             route = sizing["route"]
             source = attachments["image_guide"]
@@ -1528,17 +1572,6 @@ class StudioService:
                     raise ValueError("Model lacks denoising strength. Choose another editor.")
                 if payload["denoising_strength"] is None:
                     payload["denoising_strength"] = {"faithful": 0.2, "balanced": 0.3, "creative": 0.55}[preset]
-            detail = {"faithful": "Restore only existing edges and textures. Avoid invented detail.",
-                      "balanced": "Refine existing textures and fine edges naturally.",
-                      "creative": "Add plausible fine textures and intricate surface detail."}
-            preserve = {"composition": "framing and composition", "style": "art style, colors and lighting",
-                        "identity": "facial identity and expression"}
-            keep = [preserve[k] for k in payload.get("upscale_preserve", list(preserve)) if k in preserve]
-            subject = "this local crop without adding whole objects" if "tile" in sizing else "this image"
-            instructions = [f"Recreate {subject} at higher resolution.", detail[preset]]
-            if keep:
-                instructions.append("Preserve " + ", ".join(keep) + ".")
-            settings["prompt"] = " ".join(instructions + [prompt]).strip()
         if media_type == "image" and not any(attachments.values()):
             if not caps["text"]:
                 raise ValueError("Choose an image editing task and add the required input, or select a text-to-image model.")
@@ -1568,8 +1601,6 @@ class StudioService:
         elif is_image_outpaint:
             if not caps["image_outpaint"] or not attachments.get("image_guide"):
                 raise ValueError("Image outpainting requires a supported model and a source image.")
-            if not prompt:
-                settings["prompt"] = "generate an image"
             src_path = attachment_path("image_guide", attachments["image_guide"])
             if caps["image_outpaint_editor"]:
                 if task_name != "Outpaint image":
@@ -1578,10 +1609,6 @@ class StudioService:
                 settings.update(image_mode=1, image_prompt_type="", video_prompt_type=route,
                                 image_refs=[src_path], spatial_upsampling="", temporal_upsampling="",
                                 video_guide_outpainting="", video_guide_outpainting_ratio="")
-                settings["prompt"] = (
-                    "Extend this scene into the blurred borders. Replace the blur with a natural continuation "
-                    "of the scene, matching perspective, lighting and texture. Keep the sharp original region "
-                    "in its exact position. Do not add a frame or duplicate the subject. " + prompt).strip()
             elif caps["image_outpaint_native"]:
                 vgo = model_def.get("video_guide_outpainting") or ()
                 settings["image_mode"] = 1 if 1 in vgo else 2
@@ -1637,8 +1664,6 @@ class StudioService:
         elif is_video_outpaint:
             if not caps["video_outpaint"] or not attachments.get("video_guide"):
                 raise ValueError("Video outpainting requires a supported model and a source video.")
-            if not prompt:
-                settings["prompt"] = "generate a video"
             settings["video_guide"] = attachment_path("video_guide", attachments["video_guide"])
             settings["video_prompt_type"] = _default_outpaint_video_prompt_type(model_def)
             if "denoising_strength" in defaults:
@@ -1813,7 +1838,43 @@ class StudioService:
 
         apply_media_flag_defaults(settings, model_def)
         settings["seed"] = int(payload.get("seed") if payload.get("seed") is not None else -1)
+        if payload.get("task_name") in {
+            "AI Edit", "Character Swap", "Style Transfer", "Edit with references", "Image to image",
+            "Animate an image", "Reference to video", "Edit a video", "Outpaint a video",
+            "Remake a video", "Audio-driven video",
+        } or payload.get("prompt_parts") or payload.get("prompt_raw"):
+            refs = settings.get("image_refs") or []
+            if "V" in sizing.get("edit_route", "") and settings.get("image_guide"):
+                refs = [settings["image_guide"]]
+            self._validate_mentions(payload, len(refs))
         return settings, model_def, media_type
+
+    @staticmethod
+    def _validate_mentions(payload, count):
+        raw = payload.get("prompt_raw") or ""
+        submitted = payload.get("prompt") or ""
+        parts = payload.get("prompt_parts")
+        token = re.compile(r"(?<![\w@])@Image([1-9]\d*)(?!\w)", re.ASCII)
+        if token.search(submitted) or re.search(r"(?<![\w@])@MissingImage\d+\b", raw + " " + submitted, re.ASCII):
+            raise ValueError("Repair unresolved image mentions before generating.")
+        if parts is not None:
+            fields = [parts.get(k, "") for k in ("instructions", "authored", "preset")]
+            if not all(isinstance(x, str) for x in fields) or raw != " ".join(dict.fromkeys(x.strip() for x in fields if x.strip())):
+                raise ValueError("Prompt parts do not match the composed prompt.")
+        if raw and token.sub(r"image \1", raw).strip() != submitted.strip():
+            raise ValueError("Submitted prompt does not match image mentions.")
+        meta = payload.get("image_ref_meta") or []
+        expected = {}
+        for n in token.findall(raw):
+            if int(n) > count:
+                raise ValueError(f"@Image{n} is not attached.")
+            if parts is not None:
+                uid = meta[int(n)-1].get("uid") if len(meta) >= int(n) else None
+                if not uid or len(meta) != count or sum(item.get("uid") == uid for item in meta) != 1:
+                    raise ValueError("Missing or duplicate reference identity.")
+                expected[n] = uid
+        if parts is not None and parts.get("bindings") != expected:
+            raise ValueError("Image bindings do not match attached references.")
 
     def enhance(self, payload: dict[str, Any]) -> dict[str, str]:
         from shared.gradio.progress import WangpProgress
@@ -1986,12 +2047,15 @@ class StudioService:
             raw_meta = payload.get("image_ref_meta") or []
             if isinstance(raw_meta, list) and sources.get("image_refs"):
                 clean_meta = [
-                    {k: str(v)[:160] for k, v in item.items() if k in ("role", "who", "uid") and v}
+                    {k: str(v)[:160] for k, v in item.items() if k in ("role", "who", "uid", "label") and v}
                     if isinstance(item, dict) else {}
                     for item in raw_meta[:32]
                 ]
                 if any(clean_meta):
                     sources["image_ref_meta"] = clean_meta
+            if payload.get("prompt_parts"):
+                sources["prompt_parts"] = payload["prompt_parts"]
+                sources["effective_prompt"] = prompt
             prompt_raw = payload.get("prompt_raw")
             if isinstance(prompt_raw, str) and prompt_raw.strip() and not upscale and not editor_outpaint:
                 sources["prompt_raw"] = prompt_raw[:20_000]
@@ -2515,12 +2579,16 @@ class StudioService:
             raw_meta = sources.get("image_ref_meta") if isinstance(sources.get("image_ref_meta"), list) else []
             for idx, entry in enumerate(restored_refs):
                 meta_item = raw_meta[idx] if idx < len(raw_meta) and isinstance(raw_meta[idx], dict) else {}
-                for key in ("role", "who", "uid"):
+                for key in ("role", "who", "uid", "label"):
                     if isinstance(meta_item.get(key), str) and meta_item[key]:
                         entry[key] = meta_item[key]
             attachments["image_refs"] = restored_refs
+        extra: dict[str, Any] = {}
         if isinstance(sources.get("prompt_raw"), str) and sources["prompt_raw"].strip() and task != "AI Upscale":
             values["prompt"] = sources["prompt_raw"]
+        if isinstance(sources.get("prompt_parts"), dict):
+            extra["prompt_parts"] = sources["prompt_parts"]
+            extra["effective_prompt"] = sources.get("effective_prompt", saved.get("prompt"))
         for slot, expected in (("image_guide", "image"), ("image_mask", "image"), ("image_start", "image"), ("image_end", "image"),
                                ("video_source", "video"), ("video_guide", "video"), ("video_mask", ("image", "video")), ("audio_guide", "audio")):
             if task != "AI Upscale" and task not in EDIT_TASKS and (has_src(slot) or (task == "Inpaint" and slot in ("image_guide", "image_mask"))):
@@ -2530,7 +2598,6 @@ class StudioService:
             fps = float(model_def.get("fps") or 16)
             values["video_length"] = int(saved["video_length"])
             duration_s = values["video_length"] / max(1.0, fps)
-        extra: dict[str, Any] = {}
         if media_type == "image":
             if task == "AI Upscale":
                 attachments = {"image_guide": self._restore_source(path, sources.get("image_guide"))}

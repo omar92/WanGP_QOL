@@ -36,6 +36,7 @@ class GenerateRequest(BaseModel):
     preset_revision: str | None = Field(default=None, max_length=200)
     attachments: dict[str, Any] = Field(default_factory=dict, max_length=32)
     image_ref_meta: list[dict[str, Any]] = Field(default_factory=list, max_length=32)
+    prompt_parts: dict[str, Any] | None = None
     prompt_raw: str | None = Field(default=None, max_length=20_000)
     preset_lora_edits: list[dict[str, Any]] = Field(default_factory=list, max_length=128)
     loras: list[Any] = Field(default_factory=list, max_length=32)
@@ -166,6 +167,10 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
     @app.post("/api/output-size")
     async def output_size(request: GenerateRequest):
         return await submit(service.preview_output, request)
+
+    @app.post("/api/prompt-preview")
+    async def prompt_preview(request: GenerateRequest):
+        return await submit(service.preview_prompt, request)
 
     @app.post("/api/generate")
     async def generate(request: GenerateRequest):

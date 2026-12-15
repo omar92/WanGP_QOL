@@ -501,6 +501,7 @@ class StudioTests(TestCase):
             data = dict(model_type="editor", task_name="Outpaint image", prompt="Continue the sky",
                         attachments={"image_guide": "scene.png"}, resolution_tier="320x160",
                         video_outpaint_mode="margins", video_outpaint_margins="0 0 0 100")
+            self.assertEqual(service.preview_prompt(data)["prompt"], service._prepare_settings(self.session, data)[0]["prompt"])
             self.assertEqual(service.preview_output(data)["placement"], (0, 0, 160, 160))
             left = dict(data, video_outpaint_mode="ratio", video_outpaint_ratio="2:1",
                         video_outpaint_margins="0 0 100 0")
@@ -1027,6 +1028,29 @@ class StudioTests(TestCase):
                 self.assertEqual(third[0]["settings"]["prompt"], "a forest")
                 self.assertEqual(reader.call_count, 4)
 
+    def test_enhance_input_order_and_visual_fallback(self):
+        host = Mock(server_config={"enhancer_enabled": 1})
+        host.get_model_def.return_value = {}
+        host.enhance_prompt.return_value = ("enhanced", None, None)
+        session = Mock()
+        session._state = {}
+        session.merge_settings_with_defaults.side_effect = dict
+        service = StudioService(plugin=host, session_override=session)
+        settings = dict(model_type="example", image_start="start.png", image_end="end.png",
+                        image_refs=["a.png","b.png"], image_mode=0, video_prompt_type="I",
+                        image_prompt_type="SE", audio_prompt_type="", multi_images_gen_type=0,
+                        multi_prompts_gen_type=0)
+        for choices, expected in [([("Text","T"),("Visual","TI")],"TI"), ([("Text","T")],"T")]:
+            host.get_prompt_enhancer_choices.return_value = (choices, expected, None)
+            with patch.object(service, "_prepare_settings", return_value=(settings, {}, "video")):
+                service.enhance({"prompt":"Use image 1"})
+            args = host.enhance_prompt.call_args.args
+            self.assertEqual(args[3], expected)
+            inputs = args[0]["all_settings"]["example"]
+            self.assertEqual(inputs["image_start"], [("start.png",None)])
+            self.assertEqual(inputs["image_end"], [("end.png",None)])
+            self.assertEqual(inputs["image_refs"], [("a.png",None),("b.png",None)])
+
     def test_enhance_rejects_concurrent_before_prepare(self):
         self.assertTrue(self.service._enhance_lock.acquire(blocking=False))
         try:
@@ -1333,6 +1357,7 @@ class StudioTests(TestCase):
             self.assertEqual(settings["image_refs"], [guide["abs_path"]])
             self.assertEqual(settings["video_prompt_type"], "I")
             self.assertNotIn("image_guide", settings)
+            self.assertEqual(service.preview_prompt(data)["prompt"], settings["prompt"])
             self.assertIn("art style", settings["prompt"])
             self.assertNotIn("facial identity", settings["prompt"])
             self.assertIn("Retain ink.", settings["prompt"])
@@ -1559,8 +1584,10 @@ class StudioTests(TestCase):
             image = service.upload_attachment("source.png", _png_bytes((512, 320)))["path"]
             data = dict(model_type="editor", task_name="AI Edit", prompt="Change the sky", attachments={"image_refs": [image]})
             def settings(task, refs=None):
-                return service._prepare_settings(self.session, dict(data, task_name=task,
-                    attachments={"image_refs": refs or [image]}))[0]
+                request = dict(data, task_name=task, attachments={"image_refs": refs or [image]})
+                prepared = service._prepare_settings(self.session, request)[0]
+                self.assertEqual(service.preview_prompt(request)["prompt"], prepared["prompt"])
+                return prepared
             self.assertEqual(settings("AI Edit")["resolution"], "512x320")
             with self.assertRaisesRegex(ValueError, "style reference"):
                 settings("Style Transfer")
@@ -1585,6 +1612,10 @@ class StudioTests(TestCase):
             self.assertNotIn("image_refs", layers)
             md.pop("specialities")
             self.assertEqual(settings("AI Edit")["video_prompt_type"], "V")
+            data.update(prompt="Use image 1", prompt_raw="Use @Image1",
+                        image_ref_meta=[{"uid":"original"}],
+                        prompt_parts={"authored":"Use @Image1", "bindings":{"1":"original"}})
+            self.assertIn("image_guide", settings("AI Edit"))
 
     def test_source_framing_and_manual_override(self):
         with TemporaryDirectory() as directory:
@@ -1896,9 +1927,12 @@ class StudioTests(TestCase):
                 })
             # Persist sources cleanly and verify Recreate (image_settings) restores role/who/uid + unresolved prompt_raw.
             sources_payload = {
+                "prompt_parts": {"authored":"Apply @Image2 costume", "preset":"to @Image1", "custom":True,
+                                 "bindings":{"1":"u1","2":"u2"}},
+                "effective_prompt": "Apply image 2 costume to image 1",
                 "edit_task": "AI Edit",
                 "image_refs": ["a.png", "b.png"],
-                "image_ref_meta": [{"uid": "u1"}, {"role": "character", "who": "hero", "uid": "u2"}],
+                "image_ref_meta": [{"uid": "u1"}, {"role": "character", "label": "Hero", "who": "hero", "uid": "u2"}],
                 "prompt_raw": "Apply @Image2 costume to @Image1",
             }
             service._save_sources(out, sources_payload)
@@ -1914,6 +1948,9 @@ class StudioTests(TestCase):
             self.assertEqual(restored["prompt"], "Apply @Image2 costume to @Image1")
             self.assertEqual(restored["attachments"]["image_refs"][1]["role"], "character")
             self.assertEqual(restored["attachments"]["image_refs"][1]["who"], "hero")
+            self.assertEqual(restored["attachments"]["image_refs"][1]["label"], "Hero")
+            self.assertEqual(restored["prompt_parts"], sources_payload["prompt_parts"])
+            self.assertEqual(restored["effective_prompt"], sources_payload["effective_prompt"])
             self.assertEqual(restored["attachments"]["image_refs"][1]["uid"], "u2")
 
             # Backwards compatibility: old plain-path sources without image_ref_meta still restore cleanly.
@@ -1925,6 +1962,15 @@ class StudioTests(TestCase):
                 legacy = service.image_settings(out.name, str(out.stat().st_mtime_ns))
             self.assertEqual([r["name"] for r in legacy["attachments"]["image_refs"]], ["a.png", "b.png"])
             self.assertEqual(legacy["prompt"], "Legacy prompt")
+
+    def test_invalid_mention_payloads(self):
+        for payload in [dict(prompt="@Image1"), dict(prompt="@MissingImage2"),
+                        dict(prompt="image 2", prompt_raw="@Image2"),
+                        dict(prompt="image 2", prompt_raw="@Image1"),
+                        dict(prompt="image 1", prompt_raw="@Image1", image_ref_meta=[{"uid":"a"}],
+                             prompt_parts={"preset":"@Image1", "bindings":{"1":"b"}})]:
+            with self.assertRaises(ValueError):
+                StudioService._validate_mentions(payload, 1)
 
     def test_mentions_pass_through_all_reference_tasks(self):
         import wave
@@ -1976,6 +2022,7 @@ class StudioTests(TestCase):
                     **(extra[0] if extra else {}),
                 }
                 settings, _, _ = service._prepare_settings(self.session, payload)
+                self.assertEqual(service.preview_prompt(payload)["prompt"], settings["prompt"])
                 self.assertEqual([Path(p).name for p in settings["image_refs"]], ["ref1.png", "ref2.png"], task_name)
                 with patch("plugins.studio.service.threading.Thread") as th:
                     out = root / f"{task_name.replace(' ', '_').lower()}.png"

@@ -2143,3 +2143,42 @@ kbd {
 #preview.wiping:has(.image-frame > video)::after {
   pointer-events: none;
 }
+
+#instruction-row[hidden], #fixed-prompt[hidden], #enhance-review[hidden] { display:none; }
+#instruction-row { font-size:12px; align-items:center; }
+#submitted, #fixed-prompt, #enhance-review { font-size:12px; overflow-wrap:anywhere; line-height:1.45; }
+#submitted summary { cursor:pointer; color:var(--muted); }
+#submitted-text, #fixed-prompt, #enhance-review {
+  padding:8px; background:var(--elev); border:1px solid var(--border); border-radius:8px;
+  white-space:pre-wrap; max-height:220px; overflow:auto;
+}
+#submitted dt { font-weight:600; color:var(--muted); }
+#submitted dd { margin:0 0 5px; }
+.ref-card-head { flex-wrap:wrap; }
+.ref-card .ref-badge { max-width:100%; }
+.ref-card-actions { margin-left:auto; }
+
+.attach-chip.visual.ref-card { display:flex; align-items:stretch; }
+.ref-card .ref-card-head { flex:none; }
+.attach-chip.visual.ref-card .ref-card-actions button { font-size:12px; }
+.ref-card .ref-media-box { flex:none; }
+.ref-card .ref-field { min-width:0; }
+
+.ref-tray-head { flex-wrap:wrap; justify-content:flex-start; }
+#ref-tools:not([hidden]) { display:flex; gap:8px; flex-wrap:wrap; }
+#ref-tools details[open], #ref-empty { flex-basis:100%; }
+#ref-tools, #ref-tools select { max-width:100%; }
+#ref-tools summary, .ref-badge[role=button] { cursor:pointer; color:var(--accent); }
+#ref-tools summary { padding:4px 0; }
+#mention-hint { align-self:flex-start; }
+#mention-hint[hidden], #ref-tools[hidden], #ref-empty[hidden] { display:none; }
+.attach-chip.visual.ref-card .ref-mention-badge { font-size:11px; padding:2px; }
+.mention-picker small { display:block; padding:6px; color:var(--muted); }
+.mention-option { overflow-wrap:anywhere; }
+
+.ref-tray-head, .ref-tray-list { width:100%; }
+.ref-tray-list { grid-template-columns:repeat(auto-fill,minmax(min(100%,155px),1fr)); align-items:start; }
+.mention-status.linked { background:transparent; border:0; padding:0; color:var(--muted); }
+.ref-card-head .ref-badge { white-space:normal; overflow-wrap:anywhere; }
+
+#studio-dialog-message { white-space:pre-line; overflow-wrap:anywhere; max-height:50vh; overflow:auto; }

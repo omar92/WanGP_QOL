@@ -4,6 +4,13 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.34.0 (2026-12-15)
+
+- Unified authored text, editor instructions and presets for generation, submitted prompt preview and Recreate. Added server validation, explicit missing links, persistent card identities, automatic renumbering and reference Undo.
+- Enabled Enhance with linked references, conservative recovery including WanGP visual tags, repair review and Undo across edits and moves.
+- Added searchable labels, keyboard navigation, mention counts, pinned-slot hints, Add and Sets controls, history restoration and task-aware set management.
+- Added backend validation and preview comparisons plus browser regressions for mutations, recovery, embedded keyboard use, saved sets and history.
+
 ## v0.33.1 (2026-12-15)
 
 **Capability-Driven `@ImageN` Mentions Across All Reference-Taking Tasks**

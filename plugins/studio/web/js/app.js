@@ -305,7 +305,7 @@ function saveDraft() {
     attachments: state.attachments,
     restored: state.restored,
     referenceMode: state.referenceMode,
-    builtPrompt: editKind() && $('prompt-input').dataset.built === $('prompt-input').value,
+    customInstructions, dismissedUnmentioned,
     upscale: isUpscale() ? upscaleValues() : undefined,
     outpaintMode,
     values: Object.fromEntries(draftFields.map(id => [id, $(id).value || $(id).dataset.pending || ''])),
@@ -319,10 +319,10 @@ function hasInput(slot) {
   return slot === 'image_refs' ? input.length > 0 && input.every(item => item.path) : !!input?.path;
 }
 
-let refUidSeq = 0;
+let customInstructions = false;
 function ensureRefUid(ref) {
   if (ref && typeof ref === 'object' && !ref.uid) {
-    ref.uid = `r_${++refUidSeq}_${Math.random().toString(36).slice(2, 6)}`;
+    ref.uid = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8,"0")).join("");
   }
   return ref;
 }
@@ -362,7 +362,7 @@ const MENTION_EXCLUDED_TASKS = new Set([
 ]);
 const MENTION_EDITOR_TASKS = new Set(['AI Edit', 'Style Transfer', 'Character Swap']);
 const MENTION_TOKEN_RE = /(^|[^\w@])@Image([1-9]\d*)(?![\w])/g;
-let pendingMentionPerm = null;
+let draftRevision = 0;
 let dismissedUnmentioned = false;
 let mentionPickerState = { open: false, start: 0, end: 0, items: [], index: 0 };
 
@@ -403,50 +403,61 @@ function resolveMentions(text) {
   return text.replace(MENTION_TOKEN_RE, (_, lead, num) => `${lead}image ${num}`);
 }
 
-function applyMentionPermutation(beforeUids) {
-  if (!mentionsEnabledForTask()) return;
-  const prompt = $('prompt-input')?.value || '';
-  const mentions = parseMentions(prompt);
-  if (!mentions.length) {
-    pendingMentionPerm = null;
-    $('mention-banner')?.classList.add('hidden');
-    return;
-  }
-  const afterUids = state.attachments.image_refs.map(r => r.uid);
-  const perm = new Map();
-  let changed = false;
-  beforeUids.forEach((uid, i) => {
-    const oldPos = i + 1;
-    const newIdx = afterUids.indexOf(uid);
-    const newPos = newIdx >= 0 ? newIdx + 1 : null;
-    perm.set(oldPos, newPos);
-    if (mentions.some(m => m.index === oldPos) && newPos !== oldPos) {
-      changed = true;
-    }
-  });
-  if (!changed) {
-    pendingMentionPerm = null;
-    $('mention-banner')?.classList.add('hidden');
-    return;
-  }
-  pendingMentionPerm = perm;
-  $('mention-banner-text').textContent = 'References changed order — update @Image numbers in your prompt to keep pointing at the moved cards?';
-  $('mention-banner').classList.remove('hidden');
+function removeToken(token) {
+  const clean = text => (text || '').replace(/(?<![\w@])@(?:Missing)?Image\d+\b/g, hit => hit === token ? '' : hit);
+  $('prompt-input').value = clean($('prompt-input').value);
+  patch.prompts.prompt = clean(patch.prompts.prompt);
+  inputsChanged();
 }
 
-function rewritePromptWithPerm() {
-  if (!pendingMentionPerm) return;
+function mutateRefs(op) {
+  const refs = state.attachments.image_refs;
   const input = $('prompt-input');
-  input.value = input.value.replace(MENTION_TOKEN_RE, (full, lead, num) => {
-    const oldPos = Number(num);
-    const newPos = pendingMentionPerm.get(oldPos);
-    return newPos ? `${lead}@Image${newPos}` : full;
-  });
-  pendingMentionPerm = null;
-  $('mention-banner').classList.add('hidden');
-  saveDraft();
-  renderActiveModelBar();
-  updateMentionBadgesAndHighlight();
+  const old = structuredClone(refs.map(ensureRefUid));
+  const text = input.value;
+  const preset = patch.prompts.prompt;
+  const mode = customInstructions;
+  draftRevision++;
+  $('enhance-review').hidden = true;
+  if (op.refs) refs.splice(0, refs.length, ...structuredClone(op.refs));
+  op.change?.(refs);
+  const seen = new Set();
+  for (const ref of refs) {
+    if (seen.has(ref.uid)) delete ref.uid;
+    seen.add(ensureRefUid(ref).uid);
+  }
+  if (op.type === 'restore') return;
+  if (mentionsEnabledForTask()) {
+    input.value = remapText(op.text ?? text, op.origin ?? old, refs);
+    patch.prompts.prompt = remapText(preset, op.presetOrigin ?? old, refs);
+    if (hasMentions(op.text) || (op.presetOrigin && hasMentions(preset))) customInstructions = true;
+  } else if (op.text != null) input.value = op.text;
+  if (op.type === 'append' && refs.length === 2 && mentionsSupportedByModel() && !loadJson('studio.mentionTip', false)) {
+    toast('Type @ to mention a reference, or click its badge.');
+    saveJson('studio.mentionTip', true);
+  }
+  if (op.quiet || op.type === 'append') return;
+  const message = op.type === 'replace' ? 'Image ' + (op.index + 1) + ' replaced — mentions now point to the new image'
+    : op.type === 'move' ? 'References reordered — mentions updated'
+    : 'References updated' + (composePrompt().errors.length ? ' — repair missing mentions' : '');
+  const owner = state.attachments;
+  const revision = draftRevision;
+  const actions = [{label:'Undo', onClick:async () => {
+    if (owner !== state.attachments || draftRevision !== revision) return toast('Draft changed. Undo unavailable.');
+    if (input.value !== after && !await studioConfirm('Undo reference change', 'Discard later text edits?', 'Undo')) return;
+    mutateRefs({type:'restore', refs:old});
+    input.value = text;
+    patch.prompts.prompt = preset;
+    customInstructions = mode;
+    inputsChanged();
+  }}];
+  const after = input.value;
+  const token = '@MissingImage' + (op.index + 1);
+  if (op.type === 'remove' && composePrompt().errors.includes(token))
+    actions.push({label:'Remove @Image' + (op.index + 1) + ' from prompt', onClick:() => {
+      if (owner === state.attachments) removeToken(token);
+    }});
+  toast(message, 'info', actions);
 }
 
 function closeMentionPicker() {
@@ -460,16 +471,39 @@ function closeMentionPicker() {
   if (input) input.setAttribute('aria-expanded', 'false');
 }
 
+function insertAtCaret(pos) {
+  const input = $('prompt-input');
+  const space = input.selectionStart && !/\s/.test(input.value[input.selectionStart-1]) ? ' ' : '';
+  input.setRangeText(space + '@', input.selectionStart, input.selectionEnd, 'end');
+  input.focus();
+  updateMentionPicker();
+  if (pos) insertMentionToken(pos);
+  else saveDraft();
+}
+
+function findMention(pos) {
+  const inputs = [$('prompt-input'), document.querySelector('#preset-prompts textarea[aria-label="Preset prompt"]')].filter(Boolean);
+  const hits = inputs.flatMap(el => parseMentions(el.value).filter(m => m.index === pos).map(m => ({...m,el})));
+  if (!hits.length) return;
+  const hit = hits[(findMention.next?.pos === pos ? findMention.next.at : 0) % hits.length];
+  findMention.next = {pos, at:hits.indexOf(hit)+1};
+  hit.el.focus();
+  hit.el.setSelectionRange(hit.start, hit.end);
+  hit.el.scrollIntoView({block:'nearest'});
+  updateMentionBadgesAndHighlight();
+}
+
 function insertMentionToken(pos) {
   const input = $('prompt-input');
   if (!input || !mentionPickerState.open) return;
   const token = `@Image${pos} `;
   const before = input.value.slice(0, mentionPickerState.start);
   const after = input.value.slice(mentionPickerState.end);
+  draftRevision++;
   input.value = before + token + after;
   const nextCaret = before.length + token.length;
   input.setSelectionRange(nextCaret, nextCaret);
-  delete input.dataset.built;
+  customInstructions = true;
   closeMentionPicker();
   saveDraft();
   renderActiveModelBar();
@@ -486,7 +520,7 @@ function updateMentionPicker() {
   }
   const caret = input.selectionStart ?? input.value.length;
   const upto = input.value.slice(0, caret);
-  const match = /(^|[\s(\[{"',;:])@([A-Za-z0-9_]*)$/.exec(upto);
+  const match = /(^|[\s(\[{"',;:])@([\p{L}\p{N}_.-]*)$/u.exec(upto);
   if (!match) {
     closeMentionPicker();
     return;
@@ -495,7 +529,8 @@ function updateMentionPicker() {
   const candidates = state.attachments.image_refs.map((ref, idx) => {
     const pos = idx + 1;
     const roleLabel = editKind() ? editLabel(idx) : (ref.role || 'Reference');
-    const detail = [roleLabel, ref.who, ref.name].filter(Boolean).join(' · ');
+    const count = parseMentions(composePrompt().raw).filter(m => m.index === pos).length;
+    const detail = [ref.label, roleLabel, ref.role !== roleLabel && ref.role, ref.who, ref.name, 'mentioned ×' + count].filter(Boolean).join(' · ');
     return { pos, ref, detail, hay: `image${pos} @image${pos} ${detail}`.toLowerCase() };
   }).filter(item => !q || item.hay.includes(q));
   if (!candidates.length) {
@@ -531,6 +566,9 @@ function updateMentionPicker() {
     });
     picker.appendChild(btn);
   });
+  const footer = document.createElement('small');
+  footer.textContent = '↑ ↓ Choose · Enter / Tab Insert · Esc Close';
+  picker.append(footer);
   picker.classList.remove('hidden');
   input.setAttribute('aria-expanded', 'true');
 }
@@ -543,7 +581,8 @@ function updateMentionBadgesAndHighlight() {
   const enabled = mentionsEnabledForTask();
   const modelSupportsRefs = mentionsSupportedByModel();
   const refs = state.attachments.image_refs;
-  const mentions = enabled ? parseMentions(input.value) : [];
+  const composition = composePrompt();
+  const mentions = enabled ? parseMentions(composition.raw) : [];
   const counts = new Map();
   if (modelSupportsRefs) {
     for (const m of mentions) counts.set(m.index, (counts.get(m.index) || 0) + 1);
@@ -552,27 +591,55 @@ function updateMentionBadgesAndHighlight() {
   const selEnd = input.selectionEnd ?? -1;
   const focusedInPrompt = document.activeElement === input;
   const activeMentionIdx = (focusedInPrompt && modelSupportsRefs)
-    ? mentions.find(m => selStart <= m.end && selEnd >= m.start)?.index || null
+    ? parseMentions(input.value).find(m => selStart <= m.end && selEnd >= m.start)?.index || null
     : null;
 
   refs.forEach((ref, idx) => {
     const card = ref.uid ? container.querySelector(`[data-tray-key="${CSS.escape(ref.uid)}"]`) : null;
     if (!card) return;
     const pos = idx + 1;
+    if (activeMentionIdx === pos && !card.classList.contains('mention-active')) {
+      const bounds = container.getBoundingClientRect(), box = card.getBoundingClientRect();
+      if (box.top < bounds.top || box.bottom > bounds.bottom) container.scrollTop += box.top - bounds.top;
+    }
     card.classList.toggle('mention-active', activeMentionIdx === pos);
+    const {badge, rm} = card._els;
+    if (rm) rm.title = counts.has(pos) ? 'Removing @Image' + pos + ' breaks its mentions' : 'Remove ' + card.slotLabel;
+    if (enabled) {
+      badge.tabIndex = modelSupportsRefs && ref.path ? 0 : -1;
+      badge.setAttribute('role','button');
+      badge.title = 'Insert ' + cardName(ref,idx);
+      badge.onclick = () => { if (modelSupportsRefs && ref.path) insertAtCaret(pos); };
+      badge.onkeydown = e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); badge.click(); }
+      };
+    }
     const notesRow = card._els?.notesRow;
     if (notesRow) {
-      notesRow.querySelector('.ref-mention-badge')?.remove();
+      const existing = notesRow.querySelector('.ref-mention-badge');
       const cnt = counts.get(pos) || 0;
+      if (!cnt) existing?.remove();
       if (cnt > 0) {
-        const badge = document.createElement('span');
+        const badge = existing || document.createElement('button');
+        badge.type = 'button';
+        badge.title = 'Find next mention';
+        badge.onclick = () => findMention(pos);
         badge.className = 'ref-mention-badge';
-        badge.textContent = `mentioned ×${cnt}`;
-        notesRow.append(badge);
+        badge.textContent = 'Find · mentioned ×' + cnt;
+        if (!existing) notesRow.append(badge);
       }
     }
   });
 
+  const showHint = modelSupportsRefs && refs.length > 0;
+  $('mention-hint').hidden = !showHint;
+  if (showHint) {
+    if (!input.dataset.beforeHint) input.dataset.beforeHint = input.placeholder;
+    input.placeholder = 'Describe… type @ to mention a reference';
+  } else if (input.dataset.beforeHint) {
+    if (input.placeholder.includes('type @')) input.placeholder = input.dataset.beforeHint;
+    delete input.dataset.beforeHint;
+  }
   if (!statusEl) return;
   if (enabled && mentions.length && !modelSupportsRefs) {
     statusEl.replaceChildren();
@@ -584,23 +651,29 @@ function updateMentionBadgesAndHighlight() {
     statusEl.classList.remove('hidden');
     return;
   }
-  const broken = enabled
-    ? [...new Set(mentions.filter(m => m.index < 1 || m.index > refs.length || refs[m.index - 1]?.missing).map(m => m.index))]
-    : [];
-  const unmentioned = (enabled && MENTION_EDITOR_TASKS.has(task?.[0]) && mentions.length && !dismissedUnmentioned)
-    ? refs.map((r, i) => ({ r, pos: i + 1 })).filter(({ r, pos }) => pos >= 2 && r.path && !counts.has(pos)).map(({ pos }) => `@Image${pos}`)
+  const broken = composition.errors;
+  const unmentioned = (enabled && mentions.length && !dismissedUnmentioned)
+    ? refs.map((r, i) => ({ r, pos: i + 1 })).filter(({ r, pos }) => !isRefPinned(pos - 1) && r.path && !counts.has(pos)).map(({ pos }) => `@Image${pos}`)
     : [];
   statusEl.replaceChildren();
-  if (!broken.length && !unmentioned.length) {
+  if (!broken.length && !unmentioned.length && !counts.size) {
     statusEl.classList.add('hidden');
     return;
   }
   const msg = document.createElement('span');
   const parts = [];
-  if (broken.length) parts.push(`Broken mention${broken.length > 1 ? 's' : ''}: ${broken.map(n => `@Image${n}`).join(', ')} not attached`);
+  if (!broken.length && counts.size) parts.push(counts.size + (counts.size === 1 ? ' reference used' : ' references used') + ' · All mentions linked');
+  if (broken.length) parts.push(`Broken mention${broken.length > 1 ? 's' : ''}: ${broken.join(', ')} not attached`);
   if (unmentioned.length) parts.push(`Unmentioned reference${unmentioned.length > 1 ? 's' : ''}: ${unmentioned.join(', ')}`);
   msg.textContent = parts.join(' · ');
   statusEl.append(msg);
+  for (const token of broken) {
+    const remove = document.createElement('button');
+    remove.className = 'small-btn';
+    remove.textContent = 'Remove ' + token;
+    remove.onclick = () => removeToken(token);
+    statusEl.append(remove);
+  }
   if (!broken.length && unmentioned.length) {
     const dis = document.createElement('button');
     dis.type = 'button';
@@ -608,6 +681,7 @@ function updateMentionBadgesAndHighlight() {
     dis.textContent = 'Dismiss';
     dis.onclick = () => {
       dismissedUnmentioned = true;
+      saveDraft();
       updateMentionBadgesAndHighlight();
     };
     statusEl.append(dis);
@@ -624,12 +698,9 @@ function canMoveRefCard(from, to, refs = state.attachments.image_refs, kind = ed
 function moveReferenceCard(from, to) {
   const refs = state.attachments.image_refs;
   if (!canMoveRefCard(from, to, refs)) return false;
-  const beforeUids = refs.map(r => r.uid);
   const hadFirstChange = !editKind() && (from === 0 || to === 0);
-  const moved = refs.splice(from, 1)[0];
-  refs.splice(to, 0, moved);
+  mutateRefs({type:'move', change:list => list.splice(to, 0, list.splice(from, 1)[0])});
   announceTray(`Moved to position ${to + 1}`);
-  applyMentionPermutation(beforeUids);
   inputsChanged();
   if (hadFirstChange && $('image-framing')?.value !== 'manual' && task?.[0] === 'Edit with references') {
     toast('Image 1 sets output size and aspect in Match original framing.');
@@ -639,17 +710,19 @@ function moveReferenceCard(from, to) {
 
 function addReference(item, replace = null) {
   const refs = state.attachments.image_refs;
-  const entry = ensureRefUid({ ...item });
+  const entry = ensureRefUid({ ...item, uid:null });
   const index = replace ? refs.indexOf(replace) : refs.findIndex(ref => ref.missing);
   if (index >= 0) {
     const prev = refs[index];
-    refs[index] = { ...entry, uid: prev.uid || entry.uid, role: prev.role, who: prev.who };
+    mutateRefs({type:'replace', index, change:list => {
+      list[index] = {...entry, uid:prev.uid, role:prev.role, who:prev.who, label:prev.label};
+    }});
     announceTray(`Updated ${editKind() ? editLabel(index) : `Image ${index + 1}`}`);
   } else if (refs.length >= referenceLimit()) {
     toast('Reference limit reached. Switch models to add more images.', 'error');
     return false;
   } else {
-    refs.push(entry);
+    mutateRefs({type:'append', change:list => list.push(entry)});
     announceTray(`Added Image ${refs.length}`);
   }
   return true;
@@ -708,20 +781,42 @@ function pickDefaultModel() {
   return candidates.sort((a, b) => score(b) - score(a))[0]?.model_type || null;
 }
 
-function syncBuiltPrompt() {
-  const input = $('prompt-input');
-  if (mentionsEnabledForTask() && hasMentions(input.value)) return;
-  if (editKind() && input.dataset.built && input.value === input.dataset.built) {
-    input.value = state.attachments.image_refs.length > 1 ? buildEditPrompt() :
-      editKind() === 'character_swap' ? '' : editPromptBody();
-    input.dataset.built = input.value;
+function remapText(text, before, after) {
+  return (text || '').replace(MENTION_TOKEN_RE, (_, lead, n) => {
+    const uid = before[n - 1]?.uid;
+    const pos = uid ? after.findIndex(r => r.uid === uid) : -1;
+    return lead + (pos < 0 ? '@MissingImage' + n : '@Image' + (pos + 1));
+  });
+}
+
+function composePrompt() {
+  const authored = $('prompt-input').value;
+  const preset = patch.prompts.prompt?.trim() || '';
+  const enabled = mentionsEnabledForTask();
+  const refs = state.attachments.image_refs;
+  const auto = enabled && !customInstructions && (editKind() === 'character_swap' ||
+    (editKind() && refs.slice(1).some(r => r.role)));
+  const instructions = auto ? buildEditPrompt() : '';
+  const raw = [...new Set([instructions, authored.trim(), preset].filter(Boolean))].join(' ');
+  const bindings = {};
+  const errors = new Set();
+  if (enabled) {
+    for (const m of parseMentions(raw)) {
+      const ref = refs[m.index - 1];
+      if (!mentionsSupportedByModel() || !ref?.path || ref.missing) errors.add(m.raw);
+      else bindings[m.index] = ensureRefUid(ref).uid;
+    }
+    for (const token of raw.match(/(?<![\w@])@MissingImage\d+\b/g) || []) errors.add(token);
   }
+  return {authored, preset, instructions, raw, bindings, custom:customInstructions,
+    errors:[...errors], resolved:enabled && !errors.size ? resolveMentions(raw) : raw};
 }
 
 function inputsChanged() {
-  syncBuiltPrompt();
+
   saveDraft();
   rememberWork();
+  renderPresetPrompts(activeProfile() || defaultProfile);
   const current = getActiveModelRecord();
   if (!current || !modelCompatibility(current).compatible) {
     const next = pickDefaultModel();
@@ -840,17 +935,17 @@ function setMode(mode, name, restoredDraft) {
     option.dataset.exact = 'true';
     dur.add(option);
   }
-  pendingMentionPerm = null;
-  dismissedUnmentioned = false;
-  $('mention-banner')?.classList.add('hidden');
+  draftRevision++;
+  dismissedUnmentioned = !!draft?.dismissedUnmentioned;
+  customInstructions = !!(draft?.customInstructions ?? draft?.builtPrompt);
   closeMentionPicker();
   state.attachments = structuredClone(draft?.attachments || { image_refs: [] });
   if (!Array.isArray(state.attachments.image_refs)) state.attachments.image_refs = [];
-  state.attachments.image_refs.forEach(ensureRefUid);
+  mutateRefs({type:'restore'});
   for (const id of draftFields) $(id).value = draft?.values[id] ?? initial[id];
   if (allowAutoDur && !draft?.values['duration-select']) dur.value = 'auto';
   else if (!allowAutoDur && dur.value === 'auto') dur.value = '5';
-  $('prompt-input').dataset.built = draft?.builtPrompt ? $('prompt-input').value : '';
+
   const editSel = $('video-edit-mode');
   if (draft?.values['video-edit-mode']) editSel.dataset.pending = draft.values['video-edit-mode'];
   else delete editSel.dataset.pending;
@@ -893,16 +988,57 @@ function renderActiveModelBar() {
     ? 'Add ' + missing.map(row => row[2].toLowerCase()).join(' and ')
     : needsPrompt ? 'Write a prompt first' : ''));
   $('attention').textContent = uploading ? 'Uploading…' : message;
-  const mentionBlocked = mentionsEnabledForTask() && hasMentions($('prompt-input').value);
-  $('enhance-btn').disabled = mentionBlocked || !!editIssue || (editKind() && (!hasInput('image_refs') || !!conflict)) || enhancing || uploading > 0 || !!issue || lost || !state.schemas.has(state.activeModel);
-  $('enhance-btn').title = mentionBlocked
-    ? 'Prompt enhancement is disabled while @Image mentions are present'
-    : 'Ask the prompt enhancer to expand your description';
+  refreshPromptPreview();
+  $('instruction-row').hidden = !mentionsEnabledForTask() || !editKind();
+  $('instruction-mode').checked = customInstructions;
+  $('instruction-label').textContent = customInstructions ? 'Custom instructions · roles are labels only' : 'Automatic instructions';
+  $('enhance-btn').disabled = !!editIssue || (editKind() && (!hasInput('image_refs') || !!conflict)) ||
+    enhancing || uploading > 0 || !!issue || lost || !state.schemas.has(state.activeModel) || !!composePrompt().errors.length;
+  $('enhance-btn').title = 'Expand your description. Check image relationships after enhancement.';
   updateMentionBadgesAndHighlight();
-  $('generate-btn').disabled = Boolean(enhancing || submitting || uploading || message || (isUpscale() && !upscaleReady) || !state.schemas.has(state.activeModel));
+  $('generate-btn').disabled = Boolean(composePrompt().errors.length || enhancing || submitting || uploading || message || (isUpscale() && !upscaleReady) || !state.schemas.has(state.activeModel));
   $('model-picker-btn').title = m?.description || 'Choose a model';
   $('active-model-name').textContent = m?.name || 'Choose model';
   $('active-model-meta').textContent = m ? (isModelAvailable(m) ? 'Installed' : m.availability?.status === 'partial' ? 'Partial download' : 'Download needed') : '';
+}
+
+let previewTimer, previewRequest = 0;
+function refreshPromptPreview() {
+  const id = ++previewRequest;
+  clearTimeout(previewTimer);
+  const matte = editKind() === 'matting';
+  $('fixed-prompt').hidden = !matte;
+  if (!matte && !$('submitted').open) return;
+  const target = matte ? $('fixed-prompt') : $('submitted-text');
+  target.textContent = 'Preparing prompt…';
+  if (!state.schemas.has(state.activeModel)) return;
+  previewTimer = setTimeout(async () => {
+    try {
+      const c = composePrompt();
+      if (c.errors.length) {
+        target.textContent = 'Repair ' + c.errors.join(', ') + ' to preview.';
+        return;
+      }
+      const result = await api('api/prompt-preview', {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(generationPayload()),
+      });
+      if (id !== previewRequest) return;
+      target.textContent = result.prompt || '(empty prompt)';
+      if (matte) return;
+      const parts = document.createElement('dl');
+      for (const [name, value] of [['Task',result.task],['Reference instructions',c.instructions],
+          ['Yours',c.authored],['Preset',c.preset]]) {
+        if (!value) continue;
+        const label = document.createElement('dt'), body = document.createElement('dd');
+        label.textContent = name;
+        body.textContent = mentionsEnabledForTask() ? resolveMentions(value) : value;
+        parts.append(label, body);
+      }
+      target.append(parts);
+    } catch (error) {
+      if (id === previewRequest) target.textContent = error.message;
+    }
+  }, 180);
 }
 
 function effectiveDurationSeconds() {
@@ -1070,6 +1206,7 @@ function renderAttachmentChips() {
         ? `${refs.length} of ${vLimit} reference${vLimit === 1 ? '' : 's'}`
         : `${refs.length} reference${refs.length === 1 ? '' : 's'}`;
     }
+    if (!vLimit) countEl.textContent += ' · Studio limit ' + capLim + ' (model limit unknown)';
   } else if (singleSlots.length) {
     head.classList.remove('hidden');
     titleEl.textContent = 'Inputs';
@@ -1079,6 +1216,10 @@ function renderAttachmentChips() {
     head.classList.add('hidden');
   }
 
+  $('ref-tools').hidden = !acceptsRefs;
+  $('ref-empty').hidden = !acceptsRefs || !!refs.length;
+  $('ref-empty').textContent = 'Drop, paste or add images.' + (mentionsSupportedByModel() ? ' Type @ to mention one.' : '');
+  $('add-files').disabled = refs.length >= capLim && !refs.some(r=>r.missing);
   const activeFocus = container.contains(document.activeElement) ? document.activeElement : null;
   const focusCardKey = activeFocus?.closest('[data-tray-key]')?.dataset.trayKey || null;
   const focusRole = activeFocus?.dataset.ctrl || null;
@@ -1163,7 +1304,7 @@ function renderAttachmentChips() {
     const isMedia = slot.startsWith('video') || slot === 'audio_guide';
     const signature = [slot, fileObj.path || '', fileObj.missing ? '1' : '0', kind || '', isMedia ? 'm' : 'i'].join('|');
     let card = trayCardCache.get(key);
-    if (!card || card._sig !== signature) {
+    if (!card || card._sig !== signature || card.attachment !== fileObj) {
       card = document.createElement('div');
       card._sig = signature;
       card.dataset.trayKey = key;
@@ -1332,8 +1473,8 @@ function renderAttachmentChips() {
           fieldEl.placeholder = 'Who to replace…';
           fieldEl.value = fileObj.who || '';
           fieldEl.setAttribute('aria-label', 'Who to replace');
-          fieldEl.oninput = () => { fileObj.who = fieldEl.value; syncBuiltPrompt(); saveDraft(); };
-        } else if (isRef && (kind === 'ai_edit' || kind === 'style_transfer')) {
+          fieldEl.oninput = () => { fileObj.who = fieldEl.value; saveDraft(); rememberWork(); renderActiveModelBar(); };
+        } else if (isRef && mentionsEnabledForTask()) {
           fieldEl = document.createElement('select');
           fieldEl.className = 'ref-field';
           fieldEl.setAttribute('aria-label', 'Reference role');
@@ -1341,10 +1482,24 @@ function renderAttachmentChips() {
             fieldEl.add(new Option(value, value));
           }
           fieldEl.value = fileObj.role || 'visual reference';
-          fieldEl.onchange = () => { fileObj.role = fieldEl.value; syncBuiltPrompt(); saveDraft(); renderActiveModelBar(); };
+          fieldEl.onchange = () => { fileObj.role = fieldEl.value; saveDraft(); rememberWork(); renderAttachmentChips(); renderActiveModelBar(); };
         }
         card.append(headRow, box, metaEl, notesRow);
-        if (fieldEl) card.append(fieldEl);
+        if (fieldEl) {
+          const name = document.createElement('input');
+          name.className = 'ref-field ref-label';
+          name.maxLength = 80;
+          name.placeholder = 'Label (optional)';
+          name.setAttribute('aria-label', 'Reference label');
+          name.value = fileObj.label || '';
+          name.oninput = () => {
+            fileObj.label = name.value;
+            saveDraft();
+            rememberWork();
+            badge.textContent = cardName(fileObj, state.attachments.image_refs.indexOf(fileObj));
+          };
+          card.append(name, fieldEl);
+        }
         card._els = { drag, badge, left, right, swap, rm, metaEl, notesRow, fieldEl, box };
 
         drag.addEventListener('dragstart', e => {
@@ -1425,8 +1580,9 @@ function renderAttachmentChips() {
     card.classList.toggle('over-limit', overLimit);
 
     const els = card._els;
-    const badgeText = isRef ? `#${idx + 1} · ${label}` : label;
+    const badgeText = isRef && mentionsEnabledForTask() ? cardName(fileObj, idx) : label;
     els.badge.textContent = badgeText;
+    els.badge.title = badgeText;
     if (els.rm) {
       els.rm.setAttribute('aria-label', `Remove ${label}`);
       els.rm.onclick = (e) => { e.stopPropagation(); onRemove(); };
@@ -1449,7 +1605,7 @@ function renderAttachmentChips() {
       ensureMediaMeta(fileObj.path, () => { if (card.isConnected) renderAttachmentChips(); });
     }
     const metaText = formatChipMeta(fileObj.path);
-    els.metaEl.textContent = metaText || fileObj.name;
+    els.metaEl.textContent = isRef ? fileObj.name : metaText || fileObj.name;
     card.title = [fileObj.name, metaText].filter(Boolean).join(' · ');
 
     if (els.drag) {
@@ -1469,7 +1625,7 @@ function renderAttachmentChips() {
       }
     }
     if (els.fieldEl) {
-      const hideField = !isRef || idx === 0 || (kind === 'style_transfer' && idx === 1);
+      const hideField = !isRef || (kind && idx === 0) || (kind === 'style_transfer' && idx === 1);
       els.fieldEl.classList.toggle('hidden', hideField);
       if (!hideField) {
         if (kind === 'character_swap' && els.fieldEl.value !== (fileObj.who || '')) els.fieldEl.value = fileObj.who || '';
@@ -1478,6 +1634,11 @@ function renderAttachmentChips() {
     }
     if (els.notesRow) {
       els.notesRow.replaceChildren();
+      if (isRef && isRefPinned(idx, kind)) {
+        const pin = document.createElement('small');
+        pin.textContent = editLabel(idx) + ' — always Image ' + (idx + 1);
+        els.notesRow.append(pin);
+      }
       if (ignored) {
         const ig = document.createElement('span');
         ig.className = 'badge warn';
@@ -1562,17 +1723,12 @@ function renderAttachmentChips() {
         fileObj,
         idx,
         onRemove: () => {
-          const beforeUids = refs.map(r => r.uid);
-          if (editKind() && !idx && refs.length > 1) {
-            refs[0] = ensureRefUid({ missing: true, name: 'Original' });
-            announceTray('Original cleared to placeholder');
-            applyMentionPermutation(beforeUids);
-            inputsChanged();
-            return;
-          }
-          refs.splice(idx, 1);
-          announceTray(`Removed Image ${idx + 1}`);
-          applyMentionPermutation(beforeUids);
+          mutateRefs({type:'remove', index:idx, change:list => {
+            if (editKind() && idx < (editKind() === 'style_transfer' ? 2 : 1) && list.length > idx + 1)
+              list[idx] = {missing:true, name:editLabel(idx)};
+            else list.splice(idx, 1);
+          }});
+          announceTray('Removed Image ' + (idx + 1));
           inputsChanged();
         },
       }));
@@ -2170,7 +2326,7 @@ async function reusePromptAndSeed(item) {
   const found = state.models.find(m => m.model_type === s.model_type);
   if (found && found.media_type !== state.mode) await setMode(found.media_type);
   if (found && modelCompatibility(found).compatible) await selectModel(found.model_type);
-  $('prompt-input').value = s.prompt || '';
+  mutateRefs({type:'reuse', text:s.prompt || '', origin:s.attachments?.image_refs || [], quiet:true});
   $('neg-prompt-input').value = s.negative_prompt || '';
   $('neg-prompt-input').classList.toggle('hidden', !s.negative_prompt);
   $('seed-input').value = String(s.seed ?? -1);
@@ -2241,8 +2397,8 @@ async function sendMultipleImagesToRefs(items) {
   setFocus(false);
   showComposer(true);
   await setMode('image', 'Edit with references');
-  resetComposerForSource('Edit with references', 'image_refs', images[0].path, true);
-  state.attachments.image_refs = images.map(i => ensureRefUid({ path: i.path, name: i.name }));
+  if (images.length > referenceLimit()) return toast('Too many images for this model.', 'error');
+  mutateRefs({type:'bulk', refs:images.map(({path,name}) => ({path,name}))});
   renderTaskControls();
   inputsChanged();
   toast(`Attached ${images.length} image${images.length > 1 ? 's' : ''} as references.`);
@@ -2960,7 +3116,7 @@ function generationPayload() {
     image_ref_meta: state.attachments.image_refs.map(r => ({
       role: r.role || undefined,
       who: r.who || undefined,
-      uid: r.uid || undefined,
+      uid: ensureRefUid(r).uid, label: r.label || undefined,
     })),
     loras: state.loras,
     preset_lora_edits: patch.edits,
@@ -2969,12 +3125,12 @@ function generationPayload() {
       .map(field => [field.key, changes[field.key]])),
   };
   if (editKind() && getActiveModelRecord()?.editor?.route?.includes('G')) delete payload.advanced_overrides.denoising_strength;
-  const userHasMentions = mentionsEnabledForTask() && hasMentions(payload.prompt);
-  if (!userHasMentions && editKind() === 'character_swap' && !payload.prompt.trim()) payload.prompt = buildEditPrompt();
-  if (!userHasMentions && ['ai_edit','style_transfer'].includes(editKind()) &&
-      state.attachments.image_refs.slice(1).some(ref => ref.role) &&
-      !payload.prompt.startsWith('Edit image 1.') && !payload.prompt.startsWith('Apply the style of image 2')) {
-    payload.prompt = buildEditPrompt();
+  const composed = composePrompt();
+  payload.prompt = composed.resolved;
+  if (mentionsEnabledForTask()) {
+    payload.prompt_raw = composed.raw;
+    const {authored, preset, instructions, custom, bindings} = composed;
+    payload.prompt_parts = {authored, preset, instructions, custom, bindings};
   }
   if (taskName === 'Extend a video') {
     const keepRaw = $('extend-keep-frames').value.trim();
@@ -2992,39 +3148,98 @@ function generationPayload() {
   return payload;
 }
 
+// These looser spellings are only accepted inside an enhancer response.
+function recoverMentions(original, result, size) {
+  const counts = new Map(), hits = new Map(), review = new Set();
+  for (const {index} of parseMentions(original)) counts.set(index, (counts.get(index) || 0) + 1);
+  const literals = new Set();
+  const pattern = /(?<![\w@])(?:@(?:image|img)\s*([1-9]\d*)|\[image\s+([1-9]\d*)\]|image\s*#\s*([1-9]\d*)|(?:image|picture|photo|reference)\s+([1-9]\d*)|<image\s*([1-9]\d*)>)(?!\w|[.:]\d|\s*(?:px|pixels?|cm|mm|inches|seconds?|fps|mp|dpi|mm|kg|ms|s|x)\b|%)/gi;
+  for (const match of original.replace(MENTION_TOKEN_RE, '$1').matchAll(pattern))
+    literals.add(Number(match.slice(1).find(Boolean)));
+  const enhanced = result.replace(pattern, (match,a,b,c,d,visual) => {
+    const n = Number(a || b || c || d || visual);
+    if (literals.has(n)) {
+      if (counts.has(n)) review.add(n);
+      return match;
+    }
+    if (!counts.has(n) || n > size) {
+      review.add(n);
+      return '@MissingImage' + n;
+    }
+    hits.set(n, (hits.get(n) || 0) + 1);
+    return '@Image' + n;
+  });
+  const missing = [...counts.keys()].filter(n => !hits.has(n));
+  missing.forEach(n => review.add(n));
+  const changed = [...counts].some(([n,count]) => hits.get(n) !== count);
+  return {enhanced, missing, review:[...review], changed, count:parseMentions(enhanced).length};
+}
+
 async function enhancePrompt() {
   const input = $('prompt-input');
   const button = $('enhance-btn');
   if (button.disabled) return;
-  if (!input.value.trim() && editKind() === 'character_swap') input.value = buildEditPrompt();
   if (!input.value.trim()) {
     input.focus();
-    toast('Enter a prompt to enhance.');
-    return;
+    return toast('Enter a prompt to enhance.');
   }
   const original = input.value;
-  const attachments = state.attachments;
-  const body = JSON.stringify(generationPayload());
+  const refs = structuredClone(state.attachments.image_refs);
+  const revision = draftRevision;
+  const signature = JSON.stringify(generationPayload());
+  const {prompt_parts, prompt_raw, ...request} = JSON.parse(signature);
+  const linked = mentionsSupportedByModel() && refs.length && hasMentions(original);
+  request.prompt = linked ? resolveMentions(original) : original;
+  const current = () => revision === draftRevision && state.schemas.has(state.activeModel) &&
+    signature === JSON.stringify(generationPayload());
+  const panel = $('enhance-review');
+  panel.hidden = true;
   enhancing = true;
   button.textContent = 'Enhancing…';
   renderActiveModelBar();
   try {
     const result = await api('api/enhance', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body,
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(request),
     });
-    if (attachments !== state.attachments || !state.schemas.has(state.activeModel) ||
-        body !== JSON.stringify(generationPayload())) {
-      toast('The draft changed. Enhance again to use the current inputs.');
-      return;
+    if (!current()) return toast('The draft changed. Enhance again to use the current inputs.');
+    const recovered = linked || (mentionsEnabledForTask() && hasMentions(result.prompt))
+      ? recoverMentions(original, result.prompt, refs.length)
+      : {enhanced:result.prompt, review:[], count:0};
+    const apply = enhanced => {
+      panel.hidden = true;
+      if (!current()) return toast('Draft changed. Enhance again.');
+      undoEnhancement = {original, enhanced, refs, customInstructions};
+      input.value = enhanced;
+      $('undo-enhance').classList.remove('hidden');
+      draftRevision++;
+      saveDraft();
+      renderActiveModelBar();
+      toast(recovered.review.length ? 'Review reference links before generating.'
+        : recovered.changed ? 'Enhanced — mention counts changed'
+        : linked ? 'Enhanced — ' + recovered.count + ' mentions kept' : 'Enhanced');
+    };
+    if (!recovered.review.length) return apply(recovered.enhanced);
+    const names = recovered.review.map(n => '@Image' + n).join(', ');
+    panel.textContent = 'Missing, new or ambiguous references: ' + names;
+    const preview = document.createElement('p');
+    preview.textContent = recovered.enhanced;
+    panel.append(preview);
+    const action = (label, fn) => {
+      const btn = document.createElement('button');
+      btn.className = 'small-btn';
+      btn.textContent = label;
+      btn.onclick = fn;
+      panel.append(btn);
+    };
+    action('Apply anyway', () => apply(recovered.enhanced + recovered.missing.map(n => ' @MissingImage' + n).join('')));
+    if (recovered.missing.length) {
+      const tokens = recovered.missing.map(n => '@Image' + n).join(', ');
+      action('Insert ' + tokens, () => apply(recovered.enhanced + '\nUse ' + tokens + ' as reference.'));
     }
-    undoEnhancement = { original, enhanced: result.prompt };
-    input.value = result.prompt;
-    $('undo-enhance').classList.remove('hidden');
-    saveDraft();
+    action('Keep original prompt', () => { panel.hidden = true; input.focus(); });
+    panel.hidden = false;
   } catch (error) {
-    toast(error.message === 'Not Found' ? 'Restart Wan2GP to load the Studio prompt enhancer.' : error.message, 'error');
+    toast(error.message, 'error');
   } finally {
     enhancing = false;
     button.textContent = editKind() === 'character_swap' ? '✦ Enhance swap prompt' : '✦ Enhance prompt';
@@ -3046,28 +3261,36 @@ function renderPromptHistory() {
     menu.appendChild(empty);
     return;
   }
-  for (const text of promptHistory) {
+  for (const entry of promptHistory) {
+    const text = entry.text ?? entry;
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.setAttribute('role', 'menuitem');
+    const refs = entry.refs || [];
     btn.title = text;
-    btn.textContent = text;
-    btn.addEventListener('click', () => {
-      $('prompt-input').value = text;
-      delete $('prompt-input').dataset.built;
-      saveDraft();
-      renderActiveModelBar();
+    btn.textContent = refs.length ? 'Use text only · ' + text : text;
+    const recall = restore => {
+      mutateRefs({type:'history', text, origin:refs, refs:restore ? refs : null, quiet:true});
+      inputsChanged();
       closeActionMenus();
       $('prompt-input').focus();
-    });
+    };
+    btn.onclick = () => recall(false);
     menu.appendChild(btn);
+    if (refs.length && entry.task === task[0] && mentionsEnabledForTask()) {
+      const restore = btn.cloneNode(false);
+      restore.textContent = 'Restore with references · ' + refs.map(r => r.label || r.name || r.path).join(', ');
+      restore.onclick = async () => {
+        if (await checkSavedRefs(refs)) recall(true);
+      };
+      menu.appendChild(restore);
+    }
   }
 }
 
-function recordPromptHistory(text) {
-  const clean = String(text || '').trim();
-  if (!clean) return;
-  promptHistory = [clean, ...promptHistory.filter(p => p !== clean)].slice(0, 20);
+function recordPromptHistory(entry) {
+  if (!entry.text) return;
+  promptHistory = [entry, ...promptHistory.filter(p => JSON.stringify(p) !== JSON.stringify(entry))].slice(0, 20);
   saveJson(STORAGE_PROMPT_HISTORY, promptHistory);
   renderPromptHistory();
 }
@@ -3085,21 +3308,16 @@ async function submitGeneration() {
   btn.disabled = true;
   try {
     const payload = generationPayload();
-    const userPrompt = $('prompt-input').value;
-    for (const key of Object.values(promptKeys)) {
-      if (key === 'negative_prompt' && $('neg-prompt-input').disabled) continue;
-      payload[key] = [...new Set([payload[key],patch.prompts[key]].map(s=>s?.trim()).filter(Boolean))].join(' ');
-    }
-    if (mentionsSupportedByModel() && hasMentions(userPrompt) && (payload.attachments?.image_refs?.length > 0)) {
-      payload.prompt_raw = userPrompt;
-      payload.prompt = resolveMentions(payload.prompt);
-    }
+    const historyEntry = {text:$('prompt-input').value.trim(), refs:structuredClone(state.attachments.image_refs), task:task[0]};
+    if (composePrompt().errors.length) return toast('Repair broken mentions before generating.', 'error');
+    if (!$('neg-prompt-input').disabled)
+      payload.negative_prompt = [...new Set([payload.negative_prompt, patch.prompts.negative_prompt].map(s=>s?.trim()).filter(Boolean))].join(' ');
     const res = await api('api/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    recordPromptHistory(userPrompt);
+    recordPromptHistory(historyEntry);
     for (const job of res.jobs || []) {
       upsertJob(job);
     }
@@ -3301,7 +3519,7 @@ async function restoreSettings(saved, item) {
     ...initial,
     'image-framing': 'manual',
     'editor-size': saved.edit_size || 'source',
-    'prompt-input': saved.prompt || '',
+    'prompt-input': saved.prompt_parts?.authored ?? saved.prompt ?? '',
     'neg-prompt-input': saved.negative_prompt || '',
     'seed-input': String(saved.seed ?? -1),
     'aspect-select': aspect,
@@ -3356,10 +3574,11 @@ async function restoreSettings(saved, item) {
       'upscale-tiled': saved.upscale_tiled,
       ...Object.fromEntries(preserveKeys.map(key => ['upscale-' + key, saved.upscale_preserve?.includes(key)])),
     } : undefined,
-    values, restored, outpaintMode: restoredOutpaintMode, attachments: { image_refs: [], ...saved.attachments },
+    customInstructions:saved.prompt_parts?.custom ?? !!saved.prompt, values, restored, outpaintMode: restoredOutpaintMode, attachments: { image_refs: [], ...saved.attachments },
   });
   state.presetId = '';
   patch = presetBase(defaultProfile);
+  patch.prompts.prompt = saved.prompt_parts?.preset || "";
   state.loras = saved.loras.filter(lora => schema.loras.includes(lora.file));
   saveTuning();
   renderInspectorModel(schema);
@@ -3496,12 +3715,21 @@ function bindEvents() {
     renderTaskControls();
     saveDraft();
   };
-  $('build-edit').onclick = () => {
-    $('prompt-input').value = buildEditPrompt();
-    $('prompt-input').dataset.built = $('prompt-input').value;
-    saveDraft();
-    renderActiveModelBar();
-    $('prompt-input').focus();
+  $('submitted').ontoggle = refreshPromptPreview;
+  document.addEventListener('input', refreshPromptPreview);
+  document.addEventListener('change', refreshPromptPreview);
+  $('instruction-mode').onchange = e => {
+    customInstructions = e.target.checked;
+    inputsChanged();
+  };
+  $('build-edit').onclick = async () => {
+    const instructions = buildEditPrompt().replace(/\bimage (\d+)\b/gi, '@Image$1');
+    if (!await studioConfirm('Insert reference instructions?', instructions, 'Insert')) return;
+    const input = $('prompt-input');
+    input.value = [instructions, input.value].filter(Boolean).join(' ');
+    customInstructions = true;
+    inputsChanged();
+    input.focus();
   };
   $('task').onchange = () => setMode(state.mode, $('task').value);
   for (const id of draftFields) $(id).addEventListener('input', () => {
@@ -3535,18 +3763,26 @@ function bindEvents() {
   $('gallery-filter').addEventListener('change', () => refreshGallery());
   $('neg-toggle-btn').addEventListener('click', () => $('neg-prompt-input').classList.toggle('hidden'));
   $('enhance-btn').onclick = enhancePrompt;
-  $('undo-enhance').onclick = () => {
-    if (undoEnhancement && $('prompt-input').value === undoEnhancement.enhanced) {
-      $('prompt-input').value = undoEnhancement.original;
-      saveDraft();
-    }
+  $('undo-enhance').onclick = async () => {
+    const snapshot = undoEnhancement;
+    if (!snapshot) return;
+    const input = $('prompt-input');
+    const refs = state.attachments.image_refs;
+    if (input.value !== remapText(snapshot.enhanced, snapshot.refs, refs) &&
+        !await studioConfirm('Undo Enhance', 'Discard edits since enhancement?', 'Undo')) return;
+    if (snapshot !== undoEnhancement) return;
+    input.value = remapText(snapshot.original, snapshot.refs, refs);
+    customInstructions = snapshot.customInstructions;
+    draftRevision++;
     undoEnhancement = null;
     $('undo-enhance').classList.add('hidden');
+    saveDraft();
+    renderActiveModelBar();
   };
   $('prompt-input').addEventListener('input', (e) => {
-    delete $('prompt-input').dataset.built;
-    $('undo-enhance').classList.toggle('hidden', $('prompt-input').value !== undoEnhancement?.enhanced);
-    dismissedUnmentioned = false;
+    draftRevision++;
+    $('enhance-review').hidden = true;
+    if (mentionsEnabledForTask() && hasMentions(e.target.value)) { customInstructions = true; saveDraft(); }
     if (!e.isComposing) updateMentionPicker();
     renderActiveModelBar();
   });
@@ -3560,11 +3796,6 @@ function bindEvents() {
       updateMentionBadgesAndHighlight();
     });
   }
-  $('mention-update-btn').addEventListener('click', rewritePromptWithPerm);
-  $('mention-dismiss-btn').addEventListener('click', () => {
-    pendingMentionPerm = null;
-    $('mention-banner').classList.add('hidden');
-  });
   $('generate-btn').addEventListener('click', submitGeneration);
   $('seed-random-btn').addEventListener('click', () => {
     $('seed-input').value = '-1';
@@ -3584,6 +3815,7 @@ function bindEvents() {
         buttons.forEach((b, i) => {
           b.classList.toggle('active', i === mentionPickerState.index);
           b.setAttribute('aria-selected', String(i === mentionPickerState.index));
+          if (i === mentionPickerState.index) b.scrollIntoView({block:'nearest'});
         });
         return;
       }
@@ -3645,12 +3877,20 @@ function bindEvents() {
   });
 
   // Attachment upload triggers + drag-and-drop
-  $('browse-uploads').onclick = async () => {
+  $('mention-hint').onclick = () => insertAtCaret();
+  $('add-files').onclick = () => { state.pendingReplacement = null; chooseAttachment('image_refs'); };
+  $('browse-uploads').onclick = () => browseReferences('uploads');
+  $('browse-history').onclick = () => browseReferences('history');
+  async function browseReferences(source) {
     const list = $('previous-uploads');
-    if (list.childNodes.length) return list.replaceChildren();
+    if (list.childNodes.length && list.dataset.source === source) return list.replaceChildren();
+    list.dataset.source = source;
+    list.replaceChildren();
     try {
-      const { items } = await api('api/reference-uploads');
-      if (!items.length) list.textContent = 'No previous uploads found.';
+      const {items} = source === 'uploads' ? await api('api/reference-uploads')
+        : {items:state.gallery.filter(i=>i.kind === 'image')};
+      if (list.dataset.source !== source) return;
+      if (!items.length) list.textContent = 'No images available.';
       for (const item of items) {
         const button = document.createElement('button');
         button.type = 'button';
@@ -3662,7 +3902,7 @@ function bindEvents() {
         img.loading = 'lazy';
         button.append(img);
         button.onclick = () => {
-          addReference({ ...item });
+          addReference({path:item.path, name:item.name});
           inputsChanged();
         };
         list.append(button);
@@ -4159,6 +4399,24 @@ function browseOutput(item) {
 }
 
 const starred = new Set(loadJson('studio.starred', []));
+async function checkSavedRefs(refs) {
+  const revision = draftRevision, model = state.activeModel;
+  if (!modelAcceptsRefs() || refs.length > referenceLimit()) {
+    toast('This model accepts up to ' + (modelAcceptsRefs() ? referenceLimit() : 0) + ' references.', 'error');
+    return false;
+  }
+  try {
+    await Promise.all(refs.map(async ref => {
+      if (!ref.path || ref.missing) throw Error('Missing reference');
+      await api('api/media-meta?path=' + encodeURIComponent(ref.path));
+    }));
+  } catch {
+    toast('A saved reference is unavailable. The tray has not changed.', 'error');
+    return false;
+  }
+  return revision === draftRevision && model === state.activeModel;
+}
+
 const refSets = loadJson('studio.referenceSets', []);
 
 function setGalleryExpanded(expanded) {
@@ -4279,32 +4537,71 @@ function setupLibrary() {
     if (old !== strip.scrollLeft) e.preventDefault();
   }, {passive:false});
   const picker = $('ref-sets');
-  function listSets() {
-    picker.replaceChildren(new Option('Load set…', ''), ...refSets.map((set,i) => new Option(set.name, i)));
-    picker.classList.toggle('hidden', !refSets.length);
-    $('remove-set').classList.add('hidden');
+  for (const set of refSets) set.refs.forEach(ensureRefUid);
+  function selectSet() {
+    for (const id of ['load-set','rename-set','update-set','remove-set'])
+      $(id).classList.toggle('hidden', !picker.value);
   }
-  listSets();
-  $('save-set').onclick = async () => {
-    const raw = await studioPrompt(editKind() === 'character_swap' ? 'Name these character sheets' : 'Name this reference set', 'Set name');
-    const name = raw?.trim();
-    if (!name) return;
-    if (refSets.some(set => set.name === name)) return toast('Choose a different set name.', 'error');
-    const sheets = editKind() === 'character_swap';
-    const refs = state.attachments.image_refs.slice(sheets ? 1 : 0).map(({name,path,role,who}) => ({name,path,role,who}));
-    if (!refs.length) return toast('Add a character sheet first.', 'error');
-    refSets.push({name,refs,sheets});
+  function listSets(selected) {
     saveJson('studio.referenceSets', refSets);
-    listSets();
-    toast('Saved reference set in this browser.');
+    picker.replaceChildren(new Option('Choose set…', ''), ...refSets.map((set,i) => new Option(set.name, i)));
+    picker.classList.toggle('hidden', !refSets.length);
+    picker.value = selected ? String(refSets.indexOf(selected)) : '';
+    selectSet();
+  }
+  picker.onchange = selectSet;
+  listSets();
+  function captureSet(name) {
+    const sheets = editKind() === 'character_swap';
+    const refs = state.attachments.image_refs.slice(sheets ? 1 : 0)
+      .map(ensureRefUid).map(({name,path,role,who,label,uid}) => ({name,path,role,who,label,uid}));
+    if (!refs.length || refs.some(r => !r.path)) {
+      toast('Fill the reference slots before saving.', 'error');
+      return;
+    }
+    return {name,refs,sheets,task:task[0]};
+  }
+  async function nameSet(set) {
+    const name = (await studioPrompt(set ? 'Rename reference set' : 'Save references', 'Set name'))?.trim();
+    if (!name) return;
+    if (refSets.some(other => other !== set && other.name === name)) return toast('Choose a different set name.', 'error');
+    if (set) set.name = name;
+    else {
+      set = captureSet(name);
+      if (!set) return;
+      refSets.push(set);
+    }
+    listSets(set);
+  }
+  $('save-set').onclick = () => nameSet();
+  $('rename-set').onclick = () => nameSet(refSets[picker.value]);
+  $('update-set').onclick = async () => {
+    const set = refSets[picker.value];
+    const next = captureSet(set.name);
+    if (next && await studioConfirm('Update ' + set.name + '?', 'Replace the saved cards with the current ' + next.task + ' selection?', 'Update')) {
+      Object.assign(set,next);
+      listSets(set);
+    }
   };
-  picker.onchange = () => {
-    $('remove-set').classList.toggle('hidden', !picker.value);
-    if (!picker.value) return;
+  $('load-set').onclick = async () => {
     const set = refSets[picker.value];
     const refs = structuredClone(set.refs);
-    if (editKind() === 'character_swap' && set.sheets) refs.unshift(state.attachments.image_refs[0] || {missing:true,name:'Original'});
-    state.attachments.image_refs = refs;
+    const swap = editKind() === 'character_swap';
+    if (set.sheets && !swap) return toast('Open Character Swap to load sheets.', 'error');
+    if (swap && set.sheets) refs.unshift(state.attachments.image_refs[0] || {missing:true});
+    if (!await checkSavedRefs(refs)) return;
+    const raw = composePrompt().raw;
+    if (hasMentions(raw) || set.task !== task[0]) {
+      const names = refs.map((r,i) => cardName(r,i) + ' — ' + (r.name || r.path));
+      const preview = remapText(raw,state.attachments.image_refs,refs);
+      if (!await studioConfirm('Load ' + set.name + '?', [
+        (set.task || 'Older set') + ' → ' + task[0],
+        editKind() ? 'First card becomes Original.' : '',
+        swap ? 'Remaining cards become sheets.' : editKind() === 'style_transfer' ? 'Second card becomes Style.' : '',
+        ...names, preview && 'Current text after relinking: ' + preview
+      ].filter(Boolean).join('\n'), 'Load')) return;
+    }
+    mutateRefs({type:'set', refs});
     inputsChanged();
   };
   $('remove-set').onclick = async () => {
@@ -4633,8 +4930,8 @@ function rememberWork() {
   const values = {};
   for (const id of Object.keys(p.draft || {})) if (!promptKeys[id]) values[id] = $(id).value;
   if (sliderOwns('denoising_strength')) values['video-edit-strength'] = $('video-edit-strength').value;
-  const refs = p.refs?.length ? state.attachments.image_refs : undefined;
-  working[tuningKey()] = structuredClone({patch, loras:state.loras, values, refs, revision:p.revision});
+  const refs = mentionsEnabledForTask() ? state.attachments.image_refs : undefined;
+  working[tuningKey()] = structuredClone({patch, loras:state.loras, values, refs, task:task[0], revision:p.revision});
   saveJson('studio.working.v1', working);
 }
 function restoreWork(p, reset=false) {
@@ -4642,8 +4939,12 @@ function restoreWork(p, reset=false) {
   const saved = !reset && w?.revision === p.revision ? w : null;
   patch = structuredClone(saved?.patch || presetBase(p));
   state.loras = structuredClone(saved?.loras ?? p.loras ?? []);
-  if (!editKind() && p.refs?.length && [...task[1],...task[2]].includes('image_refs'))
-    state.attachments.image_refs = structuredClone(saved?.refs ?? p.refs);
+  const origin = (saved?.task === task[0] ? saved.refs : null) ?? p.refs ?? [];
+  origin.forEach(ensureRefUid);
+  if (mentionsEnabledForTask()) {
+    const refs = !editKind() && (p.refs?.length || (!state.attachments.image_refs.length && origin.length)) ? origin : null;
+    mutateRefs({type:'preset', refs, presetOrigin:origin, quiet:true});
+  }
   return {...p.draft,...saved?.values};
 }
 function inheritedRows(p) {
@@ -4707,9 +5008,13 @@ function renderPresetPrompts(p) {
       btn.title = input.hidden ? 'Restore ' + name : 'Remove ' + name;
     }
     input.hidden = !input.value;
-    input.oninput = () => { patch.prompts[key] = input.value; update(); rememberWork(); renderProfileBar(); };
+    input.oninput = () => { patch.prompts[key] = input.value;
+      if (key === 'prompt' && hasMentions(input.value)) customInstructions = true;
+      update(); rememberWork(); renderProfileBar(); renderActiveModelBar(); saveDraft(); };
     btn.onclick = () => {
-      patch.prompts[key] = input.hidden ? base.prompts[key] : '';
+      patch.prompts[key] = input.hidden ? (key === 'prompt' && mentionsEnabledForTask()
+        ? remapText(base.prompts[key], p.refs || [], state.attachments.image_refs) : base.prompts[key]) : '';
+      renderActiveModelBar();
       rememberWork(); renderPresetPrompts(p); renderProfileBar();
     };
     update(); box.append(row);
@@ -5160,7 +5465,7 @@ async function importPersonal(file) {
       (e.removed === true || (Number.isFinite(e.strength) && Math.abs(e.strength)<=5)))) throw Error();
     const item = {edits,id:personalId(), model:raw.model, base:raw.base, fields, draft,
       name:String(raw.name || 'Imported').slice(0,80), notes:String(raw.notes || '').slice(0,500),
-      refs:refs.map(({path,name}) => ({path,name})), loras:loras.map(({file,multiplier}) => ({file,multiplier:Number(multiplier)}))};
+      refs:refs.map(({path,name,uid,label,role,who}) => ({path,name,uid,label,role,who})), loras:loras.map(({file,multiplier}) => ({file,multiplier:Number(multiplier)}))};
     if (personal.some(p => p.name === item.name && p.model === item.model)) item.name += ' copy';
     if (!storePersonal([...personal,item])) return;
     inspecting = item.id;
@@ -5509,7 +5814,7 @@ function setupActionMenus() {
         const turbo = profiles().find(p => p.type === 'accelerator profile' && /viggle/i.test(p.name) && p.values.num_inference_steps === 6);
         if (turbo && !profileFailure(turbo)) applyProfile(turbo, true);
         else toast('Viggle six-step profile unavailable. Check the preset picker.', 'error');
-        state.attachments.image_refs = [{path:item.path,name:item.name}];
+        mutateRefs({type:'restore', refs:[{path:item.path,name:item.name}]});
         $('prompt-input').value = $('neg-prompt-input').value = '';
         inputsChanged();
         $('editor-panel').scrollIntoView({block:'center'});
@@ -5550,6 +5855,12 @@ function viggleBase() {
   return modelsForMode('image').find(m => m.capabilities.ai_edit && m.model_type === 'qwen_image_21_7B');
 }
 
+function cardName(ref, idx) {
+  const secondary = editKind() && (isRefPinned(idx) || editKind() === 'character_swap')
+    ? editLabel(idx) : ref.role;
+  return ['@Image' + (idx + 1), ref.label, secondary].filter(Boolean).join(' · ');
+}
+
 function editLabel(i) {
   if (!i) return 'Original';
   if (editKind() === 'character_swap') return 'Sheet ' + i;
@@ -5567,11 +5878,6 @@ function editorGroup(model, compatible) {
   return isFastModel(model) ? 'Fast editors' : 'Reference editors';
 }
 
-function editPromptBody() {
-  return $('prompt-input').value.trim().replace(/^Edit image 1\.\s*|^Apply the style of image 2 to image 1\. Preserve the composition and subjects of image 1\.\s*/, '')
-    .replace(/^(Use image \d+ as the (visual reference|character|style|background|object)\.\s*)+/, '');
-}
-
 function buildEditPrompt() {
   const refs = state.attachments.image_refs.slice(1);
   if (editKind() === 'character_swap') {
@@ -5581,11 +5887,10 @@ function buildEditPrompt() {
       ref.who?.trim() || (refs.length === 1 ? 'the person' : 'person ' + (i + 1) + ' from the left'))),
       template?.end || 'Preserve the pose, expression, lighting and background.'].join(' ');
   }
-  const originalPrompt = editPromptBody();
   const roles = refs.map((ref,i) => 'Use image ' + (i+2) + ' as the ' + (ref.role || 'visual reference') + '.');
   if (editKind() === 'style_transfer') roles.shift();
   return [editKind() === 'style_transfer' ? 'Apply the style of image 2 to image 1. Preserve the composition and subjects of image 1.' :
-    'Edit image 1.', ...roles, originalPrompt].filter(Boolean).join(' ');
+    'Edit image 1.', ...roles].filter(Boolean).join(' ');
 }
 
 function renderEditor() {
@@ -5679,6 +5984,7 @@ function renderImageWorkflow() {
 }
 
 function renderTaskControls() {
+  renderPromptHistory();
   const name = task?.[0] || '';
   const isEditTask = name === 'Edit a video' || name === 'Image to image';
   const isOutpaintTask = name === 'Outpaint a video' || name === 'Outpaint image';
@@ -5927,6 +6233,7 @@ function resetComposerForSource(taskName, slot, path, clearOthers = false) {
     }
     // A fresh setup for this media: stale inputs from the task draft
     // (an old mask, guide or references) must not hijack the generation.
+    mutateRefs({type:'reset', refs:[], quiet:true});
     state.attachments = { image_refs: [] };
     state.restored = undefined;
     state.referenceMode = '';
@@ -5946,7 +6253,7 @@ async function sendImageToTask(item, mode, taskName, slot, openMask = false, cle
   if (task?.[0] !== taskName) return;
   if (!keepExisting) resetComposerForSource(taskName, slot, item.path, clearOthers);
   const file = { path: item.path, name: item.name };
-  if (slot === 'image_refs') state.attachments.image_refs.splice(0, 1, ensureRefUid(file));
+  if (slot === 'image_refs') addReference(file, state.attachments.image_refs[0]);
   else setAttachment(state.attachments, slot, file);
   renderTaskControls();
   inputsChanged();

@@ -88,7 +88,7 @@ class StudioBrowserTests(TestCase):
         def expose_module(route):
             # Keep test hooks out of the production module.
             response = route.fetch()
-            hooks = "\nObject.assign(window, {state, $, restoreSettings, activeProfile, generationPayload, upsertJob, reconcileJobs, renderAttachmentChips, selectModel});"
+            hooks = "\nObject.assign(window, {state, $, inputsChanged, recordPromptHistory, mutateRefs, recoverMentions, composePrompt, moveReferenceCard, addReference, currentPatch:()=>patch, restoreSettings, activeProfile, generationPayload, upsertJob, reconcileJobs, renderAttachmentChips, selectModel});"
             route.fulfill(response=response, body=response.text() + hooks)
 
         page.route("**/assets/js/app.js*", expose_module)
@@ -574,7 +574,7 @@ class StudioBrowserTests(TestCase):
         page.wait_for_function("$('task').value === 'Edit with references' && state.attachments.image_refs.length === 2")
         page.locator("#bulk-delete").click()
         page.wait_for_function("document.querySelectorAll('.media-card').length === 63")
-        page.locator("#toast-stack button", has_text="Undo").click()
+        page.locator("#toast-stack .toast", has_text="items to trash").get_by_role("button", name="Undo").click()
         page.wait_for_function("document.querySelectorAll('.media-card').length === 65")
         self.assertFalse(self.errors)
 
@@ -666,6 +666,196 @@ class StudioBrowserTests(TestCase):
         self.assertTrue(page.evaluate("$('attachment-chips').scrollHeight > $('attachment-chips').clientHeight"))
         self.assertFalse(self.errors)
 
+    def test_enhance_recovery(self):
+        page = self.page
+        page.locator(".mode-tab[data-mode='image']").click()
+        page.select_option("#task", label="Edit with references")
+        page.wait_for_function("!$('enhance-btn').disabled")
+        page.evaluate("""() => {
+          addReference({path:'first.png', name:'first.png'});
+          addReference({path:'second.png', name:'second.png'});
+          renderAttachmentChips();
+        }""")
+        replies = []
+        requests = []
+
+        def enhance(route):
+            requests.append(route.request.post_data_json)
+            route.fulfill(json={"prompt": replies.pop()})
+
+        page.route("**/api/enhance", enhance)
+        prompt = page.locator("#prompt-input")
+        for response in ["<image1>", "@Image1", "@image 1", "@Img1", "[image 1]", "image #1", "image 1",
+                         "photo 1", "picture 1", "reference 1", "image 1 and image 1", "صورة image 1",
+                         "the first image", "the character", "nothing", "@Image2", "image 3",
+                         "image 1:1", "image 1.5", "image 1 px", "image 1080p"]:
+            prompt.fill("لون @Image1")
+            replies.append(response)
+            page.locator("#enhance-btn").click()
+            page.wait_for_function("!$('enhance-btn').disabled")
+            self.assertEqual(requests[-1]["prompt"], "لون image 1")
+            self.assertNotIn("prompt_parts", requests[-1])
+            if response in ["the first image","the character","nothing","@Image2","image 3",
+                            "image 1:1","image 1.5","image 1 px","image 1080p"]:
+                self.assertTrue(page.locator("#enhance-review").is_visible(), response)
+                self.assertEqual(prompt.input_value(), "لون @Image1")
+            else:
+                self.assertEqual(prompt.input_value().count("@Image1"), 2 if "and" in response else 1, response)
+        prompt.fill("literal image 1 plus @Image1")
+        replies.append("image 1 plus literal image 1")
+        page.locator("#enhance-btn").click()
+        page.wait_for_selector("#enhance-review")
+        page.get_by_text("Keep original prompt", exact=True).click()
+        prompt.fill("use @Image1")
+        replies.append("enhanced image 1")
+        page.locator("#enhance-btn").click()
+        page.wait_for_function("$('prompt-input').value === 'enhanced @Image1'")
+        page.evaluate("moveReferenceCard(0,1)")
+        page.locator("#undo-enhance").click()
+        self.assertEqual(prompt.input_value(), "use @Image2")
+        self.assertFalse(self.errors)
+
+    def test_embedded_keyboard_and_preview(self):
+        page = self.page
+        page.goto(page.url + '?embedded=1')
+        page.set_viewport_size({"width":420,"height":820})
+        page.locator(".mode-tab[data-mode='image']").click()
+        page.select_option("#task", label="Edit with references")
+        page.wait_for_function("!$('enhance-btn').disabled")
+        page.locator("#ref-tools summary").first.press("Enter")
+        page.locator("#browse-history").press("Enter")
+        page.locator("#previous-uploads button").first.press("Enter")
+        page.locator(".ref-label").fill("Bag <b>x</b>")
+        page.locator("#mention-hint").press("Enter")
+        page.keyboard.type("bag")
+        self.assertEqual(page.locator("#mention-picker b").count(),0)
+        self.assertIn("Bag <b>",page.locator("#mention-picker").inner_text())
+        page.keyboard.press("Enter")
+        page.locator(".ref-badge").first.press("Enter")
+        self.assertEqual(page.locator("#prompt-input").input_value().count("@Image1"),2)
+        page.locator(".ref-mention-badge").press("Enter")
+        self.assertEqual(page.evaluate("$('prompt-input').selectionEnd - $('prompt-input').selectionStart"),7)
+        page.locator("#submitted summary").press("Enter")
+        page.wait_for_function("$('submitted-text').innerText.includes('image 1 image 1')")
+        self.assertFalse(self.errors)
+
+    def test_preset_only_recreate_twice_and_stale_enhance(self):
+        page = self.page
+        saved = dict(model_type='rapid_turbo', media_type='image', task='Edit with references',
+                     prompt='Use @Image1', resolution='80x80', fields={}, controls={}, loras=[],
+                     prompt_parts=dict(authored='', preset='Use @Image1', custom=True, bindings={'1':'a'}),
+                     attachments=dict(image_refs=[dict(path='first.png',name='first.png',uid='a',label='Bag'),
+                                                  dict(path='second.png',name='second.png',uid='b')]))
+        for _ in range(2):
+            page.evaluate("saved => restoreSettings(saved, {})", saved)
+            payload = page.evaluate("generationPayload()")
+            self.assertEqual(payload['prompt'], 'Use image 1')
+            self.assertEqual(payload['prompt_raw'], 'Use @Image1')
+            self.assertEqual(payload['image_ref_meta'][0]['label'], 'Bag')
+            saved['prompt_parts'] = payload['prompt_parts']
+        pending = []
+        page.route("**/api/enhance", lambda route: pending.append(route))
+        for change in ['edit','move','task']:
+            page.fill('#prompt-input','Use @Image1')
+            with page.expect_request('**/api/enhance'):
+                page.locator('#enhance-btn').click()
+            page.wait_for_function("$('enhance-btn').disabled")
+            if change == 'edit':
+                page.fill('#prompt-input','Later edits')
+            elif change == 'move':
+                page.evaluate('moveReferenceCard(0,1)')
+            else:
+                page.select_option('#task',label='AI Edit')
+            before = page.input_value('#prompt-input')
+            route = pending.pop()
+            self.assertNotIn('Use image 1 Use',route.request.post_data_json['prompt'])
+            route.fulfill(json={'prompt':'Stale image 1'})
+            page.wait_for_function("!$('enhance-btn').textContent.includes('Enhancing')")
+            self.assertEqual(page.input_value('#prompt-input'), before)
+        self.assertFalse(self.errors)
+
+    def test_saved_bindings_and_sets(self):
+        page = self.page
+        page.locator(".mode-tab[data-mode='image']").click()
+        page.select_option("#task", label="Edit with references")
+        page.wait_for_function("!$('enhance-btn').disabled")
+        page.evaluate("""() => {
+          addReference({path:'first.png',name:'Hero', label:'Hero'});
+          addReference({path:'first.png',name:'Bag', label:'Bag'});
+          inputsChanged();
+        }""")
+        page.locator("#ref-tools summary").last.click()
+        for button, name in [('save-set','Pair'), ('rename-set','Duo')]:
+            page.locator('#' + button).click()
+            page.locator('#studio-dialog-input').fill(name)
+            page.locator('#studio-dialog-ok').click()
+        page.locator('#update-set').click()
+        page.locator('#studio-dialog-ok').click()
+        saved = page.evaluate("JSON.parse(localStorage['studio.referenceSets'])[0]")
+        self.assertEqual(saved["name"], "Duo")
+        self.assertNotEqual(saved["refs"][0]["uid"], saved["refs"][1]["uid"])
+        page.locator('#prompt-input').fill('@Image1')
+        page.evaluate("""() => {
+          const record = () => recordPromptHistory({text:'@Image1', task:$('task').value, refs:structuredClone(state.attachments.image_refs)});
+          record();
+          moveReferenceCard(0,1);
+          record();
+        }""")
+        for _ in range(2):
+            page.locator('#load-set').click()
+            page.locator('#studio-dialog-ok').click()
+            self.assertEqual(page.locator('#prompt-input').input_value(), '@Image1')
+        page.locator('#prompt-history-btn').click()
+        page.get_by_text('Use text only', exact=False).first.click()
+        self.assertEqual(page.locator('#prompt-input').input_value(), '@Image2')
+        page.locator('#prompt-history-btn').click()
+        page.get_by_text('Restore with references', exact=False).first.click()
+        page.wait_for_function("state.attachments.image_refs[0].label === 'Bag'")
+        self.assertEqual(page.locator('#prompt-input').input_value(), '@Image1')
+        page.route('**/api/media-meta*', lambda route: route.fulfill(status=404, json={'detail':'missing'}))
+        page.locator('#load-set').click()
+        page.get_by_text('A saved reference is unavailable.', exact=False).wait_for()
+        self.assertEqual(page.evaluate("state.attachments.image_refs[0].label"), 'Bag')
+        self.assertFalse(self.errors)
+
+    def test_mutation_bindings(self):
+        self.page.locator(".mode-tab[data-mode='image']").click()
+        self.page.select_option("#task", label="Edit with references")
+        rows = self.page.evaluate("""() => {
+          const refs = ['a','b','c'].map(uid => ({uid,path:'first.png'}));
+          const text = '@Image2 @Image3 @Image2';
+          const input = $('prompt-input');
+          const results = {};
+          for (const type of ['append','move','remove','replace','set','bulk','history','reuse','preset','restore']) {
+            mutateRefs({type:'restore', refs});
+            input.value = text;
+            currentPatch().prompts.prompt = '';
+            const reverse = [...refs].reverse();
+            if (type === 'append') mutateRefs({type, change:r=>r.push({path:'first.png'})});
+            if (type === 'move') moveReferenceCard(2,0);
+            if (type === 'remove') {
+              mutateRefs({type,index:1,change:r=>r.splice(1,1)});
+              mutateRefs({type:'append',change:r=>r.push({path:'first.png'})});
+            }
+            if (type === 'replace') addReference({path:'second.png'},state.attachments.image_refs[1]);
+            if (type === 'set') for (let i=0;i<2;i++) mutateRefs({type,refs:reverse});
+            if (type === 'bulk') mutateRefs({type,refs:[{path:'first.png'}]});
+            if (['history','reuse'].includes(type)) mutateRefs({type,text,origin:reverse});
+            if (type === 'preset') {
+              currentPatch().prompts.prompt = '@Image1';
+              mutateRefs({type,refs:reverse,presetOrigin:reverse});
+            }
+            if (type === 'restore') mutateRefs({type,refs:reverse});
+            results[type] = composePrompt().raw;
+          }
+          return results;
+        }""")
+        for kind, expected in dict(append='232', move='313', remove='M2 2 M2', replace='232',
+                                   set='212', bulk='M2 M3 M2', history='212', reuse='212',
+                                   preset='2121', restore='232').items():
+            self.assertEqual(rows[kind].replace('@MissingImage','M').replace('@Image','').replace(' ',''),
+                             expected.replace(' ',''), kind)
+
     def test_phase2_mentions_picker_reorder_submit_and_recreate(self):
         page = self.page
 
@@ -692,8 +882,8 @@ class StudioBrowserTests(TestCase):
         page.keyboard.press("Enter")
         page.wait_for_function("$('prompt-input').value.includes('@Image2') && $('mention-picker').classList.contains('hidden')")
 
-        # Enhance button is disabled while mentions exist; card #2 gets mentioned badge; caret inside @Image2 highlights card #2.
-        self.assertTrue(page.locator("#enhance-btn").is_disabled())
+        # Enhance works with mentions; card #2 gets mentioned badge; caret inside @Image2 highlights card #2.
+        self.assertFalse(page.locator("#enhance-btn").is_disabled())
         self.assertIn("mentioned ×1", page.locator(".ref-card").nth(1).inner_text())
         page.evaluate("""() => {
           const el = $('prompt-input');
@@ -704,11 +894,10 @@ class StudioBrowserTests(TestCase):
         }""")
         page.wait_for_function("document.querySelectorAll('.ref-card')[1].classList.contains('mention-active')")
 
-        # Reordering Image 2 -> Image 1 triggers #mention-banner, and clicking Update mentions rewrites @Image2 -> @Image1.
-        page.locator(".ref-card").nth(1).locator('[data-ctrl="left"]').click()
-        page.wait_for_function("!$('mention-banner').classList.contains('hidden')")
-        page.locator("#mention-update-btn").click()
-        page.wait_for_function("$('prompt-input').value.includes('@Image1') && $('mention-banner').classList.contains('hidden')")
+        # Repeated moves must retain the same target without a pending permutation.
+        for direction, number in [("left", 1), ("right", 2), ("left", 1)]:
+            page.locator(".ref-card").nth(2-number).locator(f'[data-ctrl="{direction}"]').click()
+            self.assertIn(f"@Image{number}", prompt.input_value())
 
         # Submitting resolves @Image1 -> 'image 1' ONCE while preserving unresolved prompt_raw and matching image_refs[0].
         payload, queued = self.submit_image()
@@ -828,9 +1017,8 @@ class StudioBrowserTests(TestCase):
           renderAttachmentChips();
         }""")
         prompt.fill("Keep @Image1 literal")
-        payload_noref, _ = self.submit_image()
-        self.assertEqual(payload_noref["prompt"], "Keep @Image1 literal")
-        self.assertNotIn("prompt_raw", payload_noref)
+        self.assertTrue(page.locator("#generate-btn").is_disabled())
+        self.assertEqual(page.evaluate("generationPayload().prompt"), "Keep @Image1 literal")
 
         # 4. Resolved mention N targets payload.attachments.image_refs[N-1] in Image to image, Edit a video, and Audio-driven video.
         page.locator(".mode-tab[data-mode='image']").click()

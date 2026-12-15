@@ -45,16 +45,28 @@
         <div class="ref-tray-head hidden" id="ref-tray-head">
           <span id="ref-tray-title">References</span>
           <span id="ref-tray-count" class="muted"></span>
+          <div id="ref-tools" hidden>
+            <details><summary>Add</summary>
+              <button type="button" class="small-btn" id="add-files">Choose files</button>
+              <button type="button" class="small-btn" id="browse-uploads">Previous uploads</button>
+              <button type="button" class="small-btn" id="browse-history">History</button>
+              <div id="previous-uploads"></div>
+            </details>
+            <details><summary>Sets</summary>
+              <button type="button" class="small-btn" id="save-set">Save set</button>
+              <select id="ref-sets" aria-label="Load a reference set"></select>
+              <button type="button" class="small-btn" id="load-set">Load</button>
+              <button type="button" class="small-btn" id="rename-set">Rename</button>
+              <button type="button" class="small-btn" id="update-set">Update</button>
+              <button type="button" class="small-btn" id="remove-set" title="Keep original files">Delete set</button>
+            </details>
+          </div>
+          <small id="ref-empty" class="muted" hidden></small>
         </div>
         <div class="attachment-chips ref-tray-list" id="attachment-chips" role="list" aria-label="Attached media"></div>
         <div id="tray-live" class="sr-only" aria-live="polite"></div>
         <div class="hidden" id="recover-references">
-          <button type="button" class="small-btn" id="browse-uploads">Previous uploads</button>
           <button type="button" class="small-btn" id="save-references">Remember references</button>
-          <button type="button" class="small-btn" id="save-set">Save set</button>
-          <select id="ref-sets" aria-label="Load a reference set"></select>
-          <button type="button" class="small-btn" id="remove-set" title="Forget this set without deleting its files">Forget set</button>
-          <div id="previous-uploads"></div>
         </div>
       </div>
 
@@ -71,17 +83,17 @@
         </label>
         <div id="editor-fast"></div>
       </div>
+      <output id="fixed-prompt" class="muted" hidden></output>
       <div class="prompt-row">
         <div class="prompt-inputs">
           <label for="prompt-input">Prompt</label>
           <textarea id="prompt-input" rows="2" aria-autocomplete="list" aria-expanded="false" aria-controls="mention-picker" placeholder="Describe what you want to create… (Ctrl+Enter to generate)"></textarea>
           <div id="mention-picker" class="menu-popover mention-picker hidden" role="listbox" aria-label="Insert image reference"></div>
-          <div id="mention-banner" class="mention-banner hidden" role="status">
-            <span id="mention-banner-text"></span>
-            <button type="button" id="mention-update-btn" class="small-btn">Update mentions</button>
-            <button type="button" id="mention-dismiss-btn" class="small-btn">Dismiss</button>
-          </div>
+          <button id="mention-hint" class="small-btn" type="button" hidden>@ Mention a reference</button>
+          <label id="instruction-row" hidden><input id="instruction-mode" type="checkbox"><span id="instruction-label"></span></label>
+          <div id="enhance-review" role="status" hidden></div>
           <div id="mention-status" class="mention-status hidden" role="status"></div>
+          <details id="submitted"><summary>Submitted prompt</summary><div id="submitted-text"></div></details>
           <div id="preset-prompts"></div>
           <input type="text" id="neg-prompt-input" class="neg-input hidden" placeholder="Negative prompt (things to avoid)…">
         </div>
