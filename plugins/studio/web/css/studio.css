@@ -1329,3 +1329,11 @@ dialog.crop-dialog { width: min(880px, 95vw); }
 .upscale-installed { font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 999px; color: var(--muted); border: 1px solid var(--border); }
 
 .upscale-quality-word { font-size: 11px; font-weight: 650; color: var(--text); }
+
+#upscale-controls { font-size: 12px; line-height: 1.5; }
+.upscale-row { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+.upscale-row .chip-control { flex: 1 1 auto; }
+#upscale-custom { width: 5em; }
+#upscale-size { display: block; font-size: 12px; line-height: 1.5; color: var(--accent); }
+#upscale-size.warn { color: var(--warn); }
+#upscale-controls input[type=checkbox] { vertical-align: middle; accent-color: var(--accent); }

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 from zipfile import BadZipFile
 
+from .upscale import TileJob, positions
 from shared.api import _declared_choice_values, apply_media_flag_defaults
 from shared.utils.media_settings import has_wangp_settings, media_settings_stamp, read_media_settings
 from shared.utils.loras_mutipliers import preparse_loras_multipliers
@@ -392,6 +393,26 @@ def _normalize_outpaint_ratio(raw: Any) -> str:
     return ratio
 
 
+def _upscale_route(md, meta):
+    """Only plain control modes and selected-size references can re-render a single image."""
+    if _classify_media_type(md, meta) != "image":
+        return ""
+    if (md.get("matting") or "decompos" in str(md.get("specialities", "")).lower()
+            or "decompose" in str(md.get("image_ref_choices", "")).lower()):
+        return ""
+    refs = ((meta.get("media_inputs") or {}).get("image") or {}).get("reference")
+    modes = {choice["value"] for choice in _image_edit_choices(md)}
+    if md.get("one_image_ref_needed") or md.get("at_least_one_image_ref_needed"):
+        modes.clear()
+    # WanGP resets denoising strength to 1 unless the mode includes G.
+    for mode in ("VG", "GV"):
+        if mode in modes:
+            return mode
+    if refs and "I" in _declared_choice_values(md.get("image_ref_choices")):
+        return "I"
+    return "V" if "V" in modes else ""
+
+
 def _capabilities_for(model_def: dict[str, Any], metadata: dict[str, Any]) -> dict[str, bool]:
     inputs = metadata.get("media_inputs") or {}
     image = inputs.get("image", {})
@@ -404,6 +425,7 @@ def _capabilities_for(model_def: dict[str, Any], metadata: dict[str, Any]) -> di
     text_key = f"text_to_{media_type}"
     vgo = model_def.get("video_guide_outpainting") or ()
     return {
+        "ai_upscale": bool(_upscale_route(model_def, metadata)),
         "required_file": bool((inputs.get("custom_file") or {}).get("required")),
         "fixed_steps": bool(model_def.get("lock_inference_steps")),
         "inpaint": bool(model_def.get("inpaint_support")),
@@ -639,6 +661,9 @@ class StudioService:
                     "capabilities": _capabilities_for(model_def, meta),
                     "video_edit_modes": _video_edit_choices(model_def),
                     "image_edit_modes": _image_edit_choices(model_def),
+                    "upscale_route": _upscale_route(model_def, meta),
+                    "max_width": model_def.get("max_width") or 8192,
+                    "max_height": model_def.get("max_height") or 8192,
                     "max_pixels": _model_max_pixels(model_def),
                     "vae_block_size": max(16, int(model_def.get("vae_block_size") or 16)),
                     "fps": model_def.get("fps", 16),
@@ -896,7 +921,45 @@ class StudioService:
             pass
         raise ValueError("Cannot read the source video dimensions.")
 
+    @staticmethod
+    def _tile_size(width, height, md):
+        tw, th = _fit_dimensions_to_budget(min(width, 1024), min(height, 1024), md)
+        return min(width, tw), min(height, th)
+
+    def _upscale_plan(self, payload, md):
+        meta = md.get("metadata") or {}
+        route = _upscale_route(md, meta)
+        if not route or _capabilities_for(md, meta)["required_file"]:
+            raise ValueError("Select a plain image editor or a selected-size reference model.")
+        if not (payload.get("attachments") or {}).get("image_guide"):
+            raise ValueError("Add a source image to upscale.")
+        w, h = self._guide_size(payload, "image")
+        scale = float(payload.get("upscale_scale", 2))
+        if not 1 < scale <= 4:
+            raise ValueError("Choose a scale above 1 and up to 4.")
+        block = max(16, int(md.get("vae_block_size") or 16))
+        width, height = (max(block, round(d * scale / block) * block) for d in (w, h))
+        if width <= w or height <= h:
+            raise ValueError("Increase the scale to enlarge both dimensions.")
+        if max(width, height) > 8192 or width * height > MAX_CUSTOM_RESOLUTION_PIXELS:
+            raise ValueError(f"{width}x{height} exceeds Studio's 8192 px / 16 MP limit. Reduce scale.")
+        fitted = _fit_dimensions_to_budget(width, height, md)
+        plan = dict(resolution=f"{width}x{height}", source=f"{w}x{h}", route=route)
+        if payload.get("upscale_tiled"):
+            tw, th = self._tile_size(width, height, md)
+            if min(tw, th) < 256:
+                raise ValueError("Tiles need at least 256 pixels on each side.")
+            plan.update(tile=(tw, th), count=len(positions(width, tw)) * len(positions(height, th)))
+            if plan["count"] > 64:
+                raise ValueError("More than 64 tiles needed. Reduce scale or choose a larger model budget.")
+        elif fitted != (width, height):
+            raise ValueError(f"{w}x{h} → {width}x{height} exceeds this model’s single-pass size "
+                             f"({fitted[0]}x{fitted[1]}). Enable tiles or reduce scale.")
+        return plan
+
     def _resolve_output(self, payload, model_def, media_type):
+        if payload.get("task_name") == "AI Upscale":
+            return self._upscale_plan(payload, model_def)
         """Resolve output geometry and timing without materializing masks or submitting jobs."""
         if media_type not in ("image", "video"):
             return {}
@@ -1009,6 +1072,34 @@ class StudioService:
 
         # Apply attachments non-destructively according to model capabilities
         attachments = dict(payload.get("attachments") or {})
+        if "route" in sizing:
+            route = sizing["route"]
+            source = attachments["image_guide"]
+            attachments = {"image_refs": [source]} if route == "I" else {"image_guide": source}
+            payload = dict(payload, reference_mode=route, image_edit_mode=route,
+                           denoising_strength=payload.get("denoising_strength") if "G" in route else None)
+            for key in ("image_refs", "image_guide", "image_mask", "video_guide", "video_source"):
+                settings.pop(key, None)
+            settings.update(image_mode=1, image_prompt_type="", video_prompt_type=route,
+                            spatial_upsampling="", temporal_upsampling="")
+            advanced.pop("denoising_strength", None)
+            preset = payload.get("upscale_detail", "balanced")
+            if "G" in route:
+                if "denoising_strength" not in defaults:
+                    raise ValueError("Model lacks denoising strength. Choose another editor.")
+                if payload["denoising_strength"] is None:
+                    payload["denoising_strength"] = {"faithful": 0.2, "balanced": 0.3, "creative": 0.55}[preset]
+            detail = {"faithful": "Restore only existing edges and textures. Avoid invented detail.",
+                      "balanced": "Refine existing textures and fine edges naturally.",
+                      "creative": "Add plausible fine textures and intricate surface detail."}
+            preserve = {"composition": "framing and composition", "style": "art style, colors and lighting",
+                        "identity": "facial identity and expression"}
+            keep = [preserve[k] for k in payload.get("upscale_preserve", list(preserve)) if k in preserve]
+            subject = "this local crop without adding whole objects" if "tile" in sizing else "this image"
+            instructions = [f"Recreate {subject} at higher resolution.", detail[preset]]
+            if keep:
+                instructions.append("Preserve " + ", ".join(keep) + ".")
+            settings["prompt"] = " ".join(instructions + [prompt]).strip()
         if media_type == "image" and not any(attachments.values()):
             if not caps["text"]:
                 raise ValueError("Choose an image editing task and add the required input, or select a text-to-image model.")
@@ -1336,6 +1427,11 @@ class StudioService:
         model_type = settings["model_type"]
         prompt = settings.get("prompt", "")
 
+        upscale = payload.get("task_name") == "AI Upscale"
+        tile = None
+        if upscale and payload.get("upscale_tiled"):
+            width, height = map(int, settings["resolution"].split("x"))
+            tile = self._tile_size(width, height, model_def)
         base_seed = settings["seed"]
         batch_size = max(1, min(int(payload.get("batch_size") or 1), 4))
         created_jobs: list[dict[str, Any]] = []
@@ -1361,12 +1457,18 @@ class StudioService:
                 "error": None,
                 "created_at": time.time(),
             }
+            if upscale:
+                record.update(upscale_source=payload["attachments"]["image_guide"], upscale_target=settings["resolution"])
             with self._lock:
                 self._jobs[job_id] = record
                 self._prune_jobs_locked()
 
             try:
-                handle = session.submit_task(merged, callbacks=self._job_callbacks(job_id, media_type))
+                callbacks = self._job_callbacks(job_id, media_type)
+                if tile:
+                    handle = TileJob(session, merged, self.outputs_dir(), callbacks, tile)
+                else:
+                    handle = session.submit_task(merged, callbacks=callbacks)
             except Exception as error:
                 with self._lock:
                     self._previews.pop(job_id, None)
@@ -1393,6 +1495,8 @@ class StudioService:
             sources = {key: value for key, value in payload.get("attachments", {}).items()
                        if key in ("image_refs", "image_guide", "image_mask", "image_start", "image_end",
                                   "video_source", "video_guide", "video_mask", "audio_guide") and value}
+            if upscale:
+                sources = {k: settings[k] for k in ("image_refs", "image_guide") if settings.get(k)}
             if payload.get("task_name") in ("Outpaint image", "Outpaint a video"):
                 sources["outpaint"] = {
                     "mode": str(payload.get("video_outpaint_mode") or "ratio"),
@@ -1461,6 +1565,16 @@ class StudioService:
             result = handle.result()
             success = bool(getattr(result, "success", False))
             files = [str(p) for p in (getattr(result, "generated_files", None) or [])]
+            target = self._jobs.get(job_id, {}).get("upscale_target")
+            if target and success:
+                from PIL import Image
+                output = next((f for f in files if _kind_from_suffix(Path(f)) == "image"), None)
+                if not output:
+                    raise ValueError("Model returned no upscaled image.")
+                with Image.open(self.resolve_safe_file(output)) as img:
+                    if f"{img.width}x{img.height}" != target:
+                        raise ValueError(f"Model returned {img.width}x{img.height} instead of {target}. "
+                                         "Check the gallery or try another editor.")
             if success and sources:
                 for filename in files:
                     try:
@@ -2014,7 +2128,7 @@ class StudioService:
         out_root = self.outputs_dir()
         entries: list[tuple[float, int, int, Path, str]] = []
         for entry in out_root.iterdir():
-            if entry.name in EXCLUDED_DIRS or entry.name.startswith("."):
+            if entry.name in EXCLUDED_DIRS or entry.name.startswith(".") or re.match(r"studioTile_[0-9a-f]{32}", entry.name):
                 continue
             if entry.is_file():
                 kind = _kind_from_suffix(entry)

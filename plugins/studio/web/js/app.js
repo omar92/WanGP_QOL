@@ -29,6 +29,7 @@ function slotCapKey(slot, targetTask = task) {
     return 'video_edit';
   }
   if (slot === 'image_guide') {
+    if (targetTask?.[0] === 'AI Upscale') return 'ai_upscale';
     if (targetTask?.[0] === 'Outpaint image') return 'image_outpaint';
     if (targetTask?.[0] === 'Image to image') return 'image_edit';
     return 'inpaint';
@@ -157,6 +158,7 @@ const tasks = {
   image: [
     ['Text to image', [], []],
     ['Edit with references', ['image_refs'], []],
+    ['AI Upscale', ['image_guide'], []],
     ['Image to image', ['image_guide'], ['image_refs']],
     ['Inpaint', ['image_guide', 'image_mask'], []],
     ['Outpaint image', ['image_guide'], []],
@@ -185,6 +187,7 @@ function saveDraft() {
     attachments: state.attachments,
     restored: state.restored,
     referenceMode: state.referenceMode,
+    upscale: isUpscale() ? upscaleValues() : undefined,
     outpaintMode,
     values: Object.fromEntries(draftFields.map(id => [id, $(id).value || $(id).dataset.pending || ''])),
   };
@@ -213,7 +216,7 @@ function modelCompatibility(model) {
   if (!task[1].length && caps.text === false) missing.push('Requires media');
   for (const [slot, , label] of CAP_REQUIREMENTS) {
     const key = slotCapKey(slot);
-    if ((task[1].includes(slot) || hasInput(slot)) && !caps[key]) missing.push('No ' + label);
+    if ((task[1].includes(slot) || hasInput(slot)) && !caps[key]) missing.push(key === 'ai_upscale' ? 'No plain control or selected-size reference mode' : 'No ' + label);
   }
   if (caps.single_reference && state.attachments.image_refs.length > 1) missing.push('One reference only');
   return { compatible: !missing.length, missing };
@@ -238,7 +241,7 @@ function pickDefaultModel() {
   const candidates = modelsForMode().filter(m => modelCompatibility(m).compatible);
   const remembered = state.lastModelByMode[task[0]];
   const score = m => 16 * (m.model_type === remembered) + 8 * isModelAvailable(m)
-    + 4 * isFastModel(m) + 2 * favorites.has(m.model_type) + Number(m.availability?.status === 'partial');
+    + 3 * (isUpscale() && m.model_type === 'fibo2_edit_turbo') + 4 * isFastModel(m) + 2 * favorites.has(m.model_type) + Number(m.availability?.status === 'partial');
   return candidates.sort((a, b) => score(b) - score(a))[0]?.model_type || null;
 }
 
@@ -302,6 +305,7 @@ function setMode(mode, name, restoredDraft) {
   $('undo-enhance').classList.add('hidden');
   const draft = restoredDraft || drafts[task[0]];
   state.restored = draft?.restored;
+  if (isUpscale()) restoreUpscale(draft?.upscale);
   state.referenceMode = draft?.referenceMode || '';
   outpaintMode = draft?.outpaintMode || 'ratio';
   const size = $('res-tier-select');
@@ -368,7 +372,7 @@ function renderActiveModelBar() {
     : needsPrompt ? 'Write a prompt first' : ''));
   $('attention').textContent = uploading ? 'Uploading…' : message;
   $('enhance-btn').disabled = enhancing || uploading > 0 || !!issue || lost || !state.schemas.has(state.activeModel);
-  $('generate-btn').disabled = Boolean(enhancing || submitting || uploading || message || !state.schemas.has(state.activeModel));
+  $('generate-btn').disabled = Boolean(enhancing || submitting || uploading || message || (isUpscale() && !upscaleReady) || !state.schemas.has(state.activeModel));
   $('model-picker-btn').title = m?.description || 'Choose a model';
   $('active-model-name').textContent = m?.name || 'Choose model';
   $('active-model-meta').textContent = m ? (isModelAvailable(m) ? 'Installed' : 'Download needed') : '';
@@ -384,6 +388,14 @@ function outputRequest() {
     video_length: restoredFrames(),
     duration_s: parseFloat($('duration-select').value || '5'),
   };
+  if (isUpscale()) {
+    payload.attachments = { image_guide: state.attachments.image_guide?.path };
+    payload.upscale_scale = upscaleScale();
+    payload.upscale_tiled = $('upscale-tiled').checked;
+    payload.upscale_detail = $('upscale-detail').value;
+    payload.upscale_preserve = preserveKeys.filter(key => $('upscale-' + key).checked);
+    if (getActiveModelRecord()?.upscale_route?.includes('G')) payload.denoising_strength = +$('upscale-strength').value;
+  }
   if (taskName === 'Outpaint a video' || taskName === 'Outpaint image') {
     payload.video_outpaint_mode = outpaintMode;
     if (outpaintMode === 'ratio') {
@@ -402,17 +414,47 @@ const requestReadout = debounce(async (version, body, fps) => {
   try {
     const result = await api('api/output-size', {method:'POST', headers:{'Content-Type':'application/json'}, body});
     if (version !== readoutVersion) return;
+    if (isUpscale()) {
+      const tiles = result.count ? ' · ' + result.count + (result.count === 1 ? ' tile at ' : ' tiles at ') + result.tile.join('×') : '';
+      $('upscale-size').textContent = result.source + ' → ' + result.resolution + tiles;
+      upscaleReady = true;
+      renderActiveModelBar();
+      return;
+    }
     const parts = [result.resolution];
     if (result.adjusted_from) parts.push('Adjusted from ' + result.adjusted_from);
     if (result.video_length) parts.push(result.video_length + 'f @ ' + fps + 'fps');
     $('computed-readout').textContent = parts.join(' · ');
   } catch (err) {
-    if (version === readoutVersion) $('computed-readout').textContent = err.message;
+    if (version !== readoutVersion) return;
+    const el = $(isUpscale() ? 'upscale-size' : 'computed-readout');
+    el.textContent = err.message;
+    if (isUpscale()) el.classList.add('warn');
   }
 }, 80);
 
 function renderReadout() {
   const version = ++readoutVersion;
+  if (isUpscale()) {
+    upscaleReady = false;
+    $('generate-btn').disabled = true;
+    $('upscale-size').classList.remove('warn');
+    $('upscale-size').textContent = hasInput('image_guide') ? 'Checking size…' : 'Add a source image.';
+    if (!hasInput('image_guide')) return;
+    if (!(upscaleScale() > 1 && upscaleScale() <= 4)) {
+      $('upscale-size').textContent = 'Choose a scale above 1× and up to 4×.';
+      $('upscale-size').classList.add('warn');
+      return;
+    }
+    const path = state.attachments.image_guide.path;
+    if (!upscaleDimensions.has(path)) {
+      upscaleDimensions.set(path, null);
+      loadImageSize(path).then(dims => {
+        upscaleDimensions.set(path, dims);
+        if (isUpscale() && $('model-picker').open) renderModelPickerList();
+      });
+    }
+  }
   const model = getActiveModelRecord();
   $('computed-readout').textContent = '';
   if (!model || !['image','video'].includes(state.mode)) return;
@@ -704,7 +746,8 @@ function renderModelPickerList() {
 
   const groupMap = new Map();
   for (const item of items) {
-    const family = item.model.family_label || item.model.family || 'Other';
+    const family = isUpscale() ? upscaleGroup(item.model, item.compatible)
+      : item.model.family_label || item.model.family || 'Other';
     let group = groupMap.get(family);
     if (!group) {
       group = { family, items: [], installedCount: 0, hasActive: false, hasFavorite: false };
@@ -719,12 +762,15 @@ function renderModelPickerList() {
   const groups = [...groupMap.values()].sort((a, b) => {
     const ai = a.installedCount > 0, bi = b.installedCount > 0;
     if (ai !== bi) return ai ? -1 : 1;
+    if (isUpscale() && a.family.startsWith('Recommended') !== b.family.startsWith('Recommended'))
+      return a.family.startsWith('Recommended') ? -1 : 1;
     if (a.hasActive !== b.hasActive) return a.hasActive ? -1 : 1;
     if (a.hasFavorite !== b.hasFavorite) return a.hasFavorite ? -1 : 1;
     return a.family.localeCompare(b.family);
   });
 
   $('model-picker-subtitle').textContent =
+    isUpscale() ? `${items.length} models · ${items.filter(i => i.available).length} installed · grouped by editing method` :
     `${items.length} ${state.mode} model(s) across ${groups.length} ${groups.length === 1 ? 'family' : 'families'}`;
 
   const list = $('model-list');
@@ -752,6 +798,25 @@ function renderModelPickerList() {
       card.className = `model-card ${model.model_type === state.activeModel ? 'selected' : ''} ${compatible ? '' : 'incompatible'}`;
       const caps = model.capabilities || {};
       const badges = [];
+      if (isUpscale()) {
+        card.disabled = !compatible;
+        if (available) badges.push('<span class="badge ok">Installed</span>');
+        if (compatible) {
+          const limit = Math.min(model.max_pixels || 4096**2, 4096**2);
+          const budget = (limit / 1e6).toFixed(2) + ' MP · ' + model.max_width + '×' + model.max_height + ' bounds';
+          badges.push('<span class="badge">' + escapeHtml(budget) + '</span>');
+          badges.push('<span class="badge">' + (model.upscale_route.includes('G') ? 'Denoising' : 'Prompt guidance') + '</span>');
+          const dims = upscaleDimensions.get(state.attachments.image_guide?.path);
+          if (dims) {
+            const block = model.vae_block_size;
+            const [w,h] = dims.map(n => Math.max(1, Math.round(n * upscaleScale() / block)) * block);
+            const fits = w*h <= limit && w <= model.max_width && h <= model.max_height;
+            const tooLarge = w*h > 4096**2 || Math.max(w,h) > 8192;
+            badges.push('<span class="badge ' + (fits ? 'ok' : 'warn') + '">' +
+              (tooLarge ? 'Reduce scale' : fits ? 'Fits single pass' : 'Needs tiles') + '</span>');
+          }
+        }
+      }
       if (caps.start_frame) badges.push('<span class="badge">Start</span>');
       if (caps.end_frame) badges.push('<span class="badge">End</span>');
       if (caps.ref_images) badges.push('<span class="badge">Refs</span>');
@@ -1134,7 +1199,7 @@ function restoredFrames() {
 }
 
 function sliderOwns(key) {
-  return key === 'denoising_strength' && ['Edit a video', 'Image to image'].includes(task?.[0]);
+  return key === 'denoising_strength' && ['Edit a video', 'Image to image', 'AI Upscale'].includes(task?.[0]);
 }
 
 function generationPayload() {
@@ -1266,7 +1331,19 @@ async function refreshGallery(outputName) {
     state.gallery = data.items || [];
     renderGallery();
     const output = state.gallery.find(item => item.name === outputName);
-    if (output && $('follow').checked && visibleItems.includes(output)) browseOutput(output);
+    if (output && $('follow').checked && visibleItems.includes(output)) {
+      const job = state.jobs.find(j => j.upscale_source && j.outputs?.some(f => f.split(/[\\/]/).pop() === outputName));
+      if (job) {
+        compareItem = state.gallery.find(i => i.path === job.upscale_source) ||
+          {kind:'image', name:'Original', path:job.upscale_source};
+      }
+      browseOutput(output);
+      if (job) {
+        $('preview').classList.add('wiping');
+        $('divider').value = '50';
+        updateView();
+      }
+    }
   } catch {
     toast('Could not refresh recent generations.', 'error');
   }
@@ -1519,6 +1596,14 @@ function bindEvents() {
     preview(previewItem);
   };
   $('lightbox').onclose = () => $('lightbox-media').replaceChildren();
+  $('upscale-controls').oninput = event => {
+    if (event.target.id === 'upscale-detail') {
+      $('upscale-strength').value = {faithful:0.2, balanced:0.3, creative:0.55}[event.target.value];
+    }
+    renderUpscaleControls();
+    saveDraft();
+    if (['upscale-tiled','upscale-scale','upscale-custom'].includes(event.target.id)) renderReadout();
+  };
   $('task').onchange = () => setMode(state.mode, $('task').value);
   for (const id of draftFields) $(id).addEventListener('input', () => {
     saveDraft(); rememberWork(); renderProfileBar();
@@ -2885,7 +2970,12 @@ function renderTaskControls() {
   $('extend-controls').classList.toggle('hidden', name !== 'Extend a video');
   $('video-edit-controls').classList.toggle('hidden', !isEditTask);
   $('video-outpaint-controls').classList.toggle('hidden', !isOutpaintTask);
-  $('aspect-select').closest('.chip-control')?.classList.toggle('hidden', isOutpaintTask);
+  $('aspect-select').closest('.chip-control')?.classList.toggle('hidden', isOutpaintTask || isUpscale() || !['video','image'].includes(state.mode));
+  $('res-tier-select').closest('.chip-control').classList.toggle('hidden', isUpscale() || !['video','image'].includes(state.mode));
+  $('upscale-controls').classList.toggle('hidden', !isUpscale());
+  $('upscale-size').classList.toggle('hidden', !isUpscale());
+  $('computed-readout').classList.toggle('hidden', isUpscale());
+  if (isUpscale()) renderUpscaleControls();
 
   if (isEditTask) {
     const sel = $('video-edit-mode');
@@ -3027,40 +3117,55 @@ function setupTaskControls() {
   }
 }
 
-// AI Upscale: like the outpaint flow, set the picture up in the composer for
-// a re-render at higher resolution. The model repaints, so detail can
-// improve beyond a true upscaler, but small details may drift. Reference
-// editors (Fibo Edit, Ming) cannot take a plain control image — Fibo
-// rejects it with "requires Reference Images or a Control Image with a
-// mask" — so when the current model edits by reference, the picture goes
-// in as a reference at the selected size instead of as a control image.
-async function sendImageToAiUpscale(item) {
-  const dims = item?.path ? await loadImageSize(item.path) : null;
-  const current = modelsForMode('image').find(m => m.model_type === state.activeModel);
-  const anyControlModel = modelsForMode('image').some(m => m.capabilities.image_edit);
-  const useRefs = Boolean(
-    (current && !current.capabilities.image_edit && current.capabilities.ref_images) || !anyControlModel,
-  );
-  const taskName = useRefs ? 'Edit with references' : 'Image to image';
-  await sendImageToTask(item, 'image', taskName, useRefs ? 'image_refs' : 'image_guide', false, true);
-  if (!task || task[0] !== taskName) return;
-  // 'I' = edit the reference at the selected size; without it, reference
-  // editors default to keeping the source dimensions (no upscale).
-  state.referenceMode = useRefs ? 'I' : '';
-  $('prompt-input').value = 'Recreate this exact image at higher resolution. Same composition, same subject, same colors and lighting. Add fine detail and texture, sharp, photorealistic.';
-  if (!useRefs) {
-    const strength = $('video-edit-strength');
-    if (strength) {
-      strength.value = '0.65';
-      $('video-edit-strength-val').textContent = '0.65';
-    }
+const preserveKeys = ['composition','style','identity'];
+const upscaleDimensions = new Map();
+let upscaleReady = false;
+function isUpscale() { return task?.[0] === 'AI Upscale'; }
+function upscaleScale() {
+  const scale = $('upscale-scale').value;
+  return Number(scale === 'custom' ? $('upscale-custom').value : scale);
+}
+function upscaleValues() {
+  return Object.fromEntries([...$('upscale-controls').querySelectorAll('input,select')].map(el =>
+    [el.id, el.type === 'checkbox' ? el.checked : el.value]));
+}
+function restoreUpscale(values) {
+  for (const el of $('upscale-controls').querySelectorAll('input,select')) {
+    if (el.type === 'checkbox') el.checked = values?.[el.id] ?? el.defaultChecked;
+    else el.value = values?.[el.id] ?? (el.options ? [...el.options].find(o => o.defaultSelected).value : el.defaultValue);
   }
-  setAiUpscaleSize(dims);
-  inputsChanged();
-  renderReadout();
-  saveDraft();
-  const modelName = getActiveModelRecord()?.name;
-  toast(`AI re-render${modelName ? ' with ' + modelName : ''}: the model repaints at higher resolution; details may change.`);
+}
+function upscaleGroup(model, compatible) {
+  if (!compatible) return 'Unsupported';
+  if (model.model_type === 'fibo2_edit_turbo') return 'Recommended · Fibo reference editor';
+  if (model.upscale_route === 'I') return 'Reference editors';
+  if (model.upscale_route === 'V') return 'Experimental · plain control';
+  return 'Image to image · adjustable denoising';
+}
+function renderUpscaleControls() {
+  const model = getActiveModelRecord();
+  const route = model?.upscale_route || '';
+  $('prompt-input').placeholder = 'Optional detail instructions…';
+  $('upscale-custom-label').classList.toggle('hidden', $('upscale-scale').value !== 'custom');
+  $('upscale-strength-row').classList.toggle('hidden', !route.includes('G'));
+  $('upscale-value').textContent = Number($('upscale-strength').value).toFixed(2);
+  $('upscale-hint').textContent = (model ? upscaleGroup(model, !!route) + ' · ' : '') +
+    'Preservation uses prompt guidance. Details may change.' +
+    ($('upscale-tiled').checked ? ' Tiles take longer and may show seams.' : '');
+}
+async function sendImageToAiUpscale(item) {
+  const current = getActiveModelRecord();
+  if (current?.capabilities.ai_upscale && !current.capabilities.required_file) {
+    state.lastModelByMode['AI Upscale'] = current.model_type;
+  }
+  await sendImageToTask(item, 'image', 'AI Upscale', 'image_guide', false, true);
+  if (isUpscale()) {
+    $('upscale-controls').scrollIntoView({block:'center'});
+    $('neg-prompt-input').classList.add('hidden');
+    $('prompt-input').value = '';
+    $('neg-prompt-input').value = '';
+    saveDraft();
+  }
 }
 
 function loadImageSize(path) {
@@ -3072,35 +3177,6 @@ function loadImageSize(path) {
   });
 }
 
-// Target the source's own aspect at a 1080p-class short side (never smaller
-// than the source), as an exact size, so the re-render does not recompose
-// a portrait picture into the composer's leftover landscape aspect.
-function setAiUpscaleSize(dims) {
-  const size = $('res-tier-select');
-  if (!size) return;
-  if (!dims || !dims[0] || !dims[1]) {
-    if ([...size.options].some(o => o.value === '1080p')) size.value = '1080p';
-    return;
-  }
-  const [w, h] = dims;
-  let scale = Math.max(1, 1088 / Math.min(w, h));
-  scale = Math.min(scale, 8192 / Math.max(w, h), Math.sqrt((4096 * 4096) / (w * h)));
-  const exact = `${Math.max(16, Math.round(w * scale / 16) * 16)}x${Math.max(16, Math.round(h * scale / 16) * 16)}`;
-  size.querySelector('[data-exact]')?.remove();
-  const option = new Option(exact, exact);
-  option.dataset.exact = 'true';
-  size.add(option);
-  size.value = exact;
-  const aspect = $('aspect-select');
-  if (aspect) {
-    const ratio = w / h;
-    aspect.value = [...aspect.options].map(o => o.value).sort((a, b) => {
-      const dist = (v) => Math.abs(Math.log(ratio / (v.split(':')[0] / v.split(':')[1])));
-      return dist(a) - dist(b);
-    })[0];
-  }
-}
-
 async function sendImageToTask(item, mode, taskName, slot, openMask = false, clearOthers = false) {
   if (!item || !task) return;
   const capKey = slotCapKey(slot, [taskName]);
@@ -3110,6 +3186,7 @@ async function sendImageToTask(item, mode, taskName, slot, openMask = false, cle
   setFocus(false);
   showComposer(true);
   await setMode(mode, taskName);
+  if (task?.[0] !== taskName) return;
   if (clearOthers) {
     // A fresh setup for this picture: stale inputs from the task draft
     // (an old mask, guide or references) must not hijack the generation.
@@ -3640,6 +3717,13 @@ async function init() {
     refreshGallery();
     const catData = await api('api/catalog');
     state.models = catData.models || [];
+    if (!state.models.some(m => m.capabilities.ai_upscale)) {
+      for (const button of document.querySelectorAll('[data-image-action="ai-upscale"]')) {
+        button.disabled = true;
+        button.title = state.models.some(m => Object.hasOwn(m, 'upscale_route'))
+          ? 'No compatible image editor found' : 'Restart WanGP to load AI Upscale support';
+      }
+    }
     for (const button of document.querySelectorAll('[data-cap-required]')) {
       button.disabled = !modelsForMode(button.dataset.modeRequired).some(m => m.capabilities[button.dataset.capRequired]);
       if (button.disabled) button.title = 'No compatible model available';

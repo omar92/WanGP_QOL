@@ -1234,3 +1234,79 @@ class StudioTests(TestCase):
             })
             self.assertEqual(s_img["denoising_strength"], 1.0)
             self.assertEqual(s_img["prompt"], "generate an image")
+
+    def test_upscale_routes_and_limits(self):
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            guide = service.upload_attachment("portrait.png", _png_bytes((320, 480)))
+            md = self.session.get_model_def.return_value
+            md["metadata"]["media_inputs"] = {"image": {"reference": True}}
+            md["image_ref_choices"] = {"choices": [["Original", "KI"], ["Selected", "I"]]}
+            md["guide_preprocessing"] = {"selection": ["V"]}
+            data = dict(model_type="edit", task_name="AI Upscale", upscale_scale=2,
+                        attachments={"image_guide": guide["path"], "image_mask": "stale.png"},
+                        upscale_preserve=["style"], prompt="Retain ink.")
+            settings, _, _ = service._prepare_settings(self.session, data)
+            self.assertEqual(settings["resolution"], "640x960")
+            self.assertEqual(settings["image_refs"], [guide["abs_path"]])
+            self.assertEqual(settings["video_prompt_type"], "I")
+            self.assertNotIn("image_guide", settings)
+            self.assertIn("art style", settings["prompt"])
+            self.assertNotIn("facial identity", settings["prompt"])
+            self.assertIn("Retain ink.", settings["prompt"])
+            md["matting"] = True
+            with self.assertRaisesRegex(ValueError, "selected-size"):
+                service.preview_output(data)
+            md["matting"] = False
+            md["guide_preprocessing"]["selection"].append("VG")
+            self.session.get_default_settings.return_value["denoising_strength"] = 1
+            settings, _, _ = service._prepare_settings(self.session, data)
+            self.assertEqual(settings["video_prompt_type"], "VG")
+            self.assertEqual(settings["denoising_strength"], 0.30)
+            self.assertEqual(settings["image_guide"], guide["abs_path"])
+            self.assertNotIn("image_refs", settings)
+            md["max_width"] = 512
+            with self.assertRaisesRegex(ValueError, "Enable tiles"):
+                service.preview_output(data)
+            with self.assertRaisesRegex(ValueError, "scale"):
+                service.preview_output(dict(data, upscale_scale=1))
+            with TestClient(create_app(service)) as client:
+                response = client.post("/api/output-size", json=dict(data, upscale_scale=1.5))
+                self.assertEqual(response.json()["resolution"], "480x720")
+            md["guide_preprocessing"]["selection"] = ["DV"]
+            md["image_ref_choices"]["choices"].pop()
+            with self.assertRaisesRegex(ValueError, "selected-size"):
+                service.preview_output(data)
+
+    @patch("plugins.studio.service.threading.Thread")
+    def test_upscale_tiles_and_cancel(self, thread):
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            guide = service.upload_attachment("test.png", _png_bytes((384, 384)))
+            md = self.session.get_model_def.return_value
+            md.update(guide_preprocessing={"selection": ["V"]}, max_width=512, max_height=512)
+            data = dict(model_type="edit", task_name="AI Upscale", upscale_scale=2,
+                        attachments={"image_guide": guide["path"]}, upscale_tiled=True)
+            self.assertEqual(service.preview_output(data)["count"], 4)
+            def submit(settings):
+                self.assertEqual(settings["resolution"], "512x512")
+                target = Path(directory) / (settings["output_filename"] + ".png")
+                with Image.open(settings["image_guide"]) as img:
+                    self.assertEqual(img.size, (512, 512))
+                Image.new("RGB", (512, 512), (self.session.submit_task.call_count * 40, 0, 0)).save(target)
+                return SimpleNamespace(result=lambda: SimpleNamespace(success=True, generated_files=[str(target)]))
+            self.session.submit_task.side_effect = submit
+            for cancel in (True, False):
+                job = service.generate(data)["jobs"][0]
+                if cancel:
+                    service.cancel_job(job["id"])
+                service._watch_job(*thread.call_args.kwargs["args"])
+                self.assertEqual(service._jobs[job["id"]]["status"], "cancelled" if cancel else "done")
+            self.assertEqual(self.session.submit_task.call_count, 4)
+            self.assertEqual(len(list(Path(directory).glob("*.png"))), 1)
+            with Image.open(service._jobs[job["id"]]["outputs"][0]) as img:
+                self.assertEqual(img.size, (768, 768))
+                self.assertEqual(img.getpixel((0, 0))[0], 40)
+                self.assertEqual(img.getpixel((767, 767))[0], 160)
+                self.assertTrue(40 < img.getpixel((384, 0))[0] < 80)
+            self.assertFalse(list(Path(directory).glob(".studio-tiles-*")))

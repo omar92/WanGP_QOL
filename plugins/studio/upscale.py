@@ -1,0 +1,113 @@
+"""Studio model re-rendering and overlapping native image jobs."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import math
+import secrets
+import threading
+import uuid
+
+
+def positions(length, tile):
+    if length <= tile:
+        return [0]
+    steps = math.ceil((length - tile) / (tile - 96))
+    return [round(i * (length - tile) / steps) for i in range(steps + 1)]
+
+
+def feather(size, left, top):
+    from PIL import Image, ImageChops
+    w, h = size
+    def ramp(n, overlap):
+        strip = Image.new("L", (n, 1), 255)
+        for i in range(overlap):
+            strip.putpixel((i, 0), round(255 * (i + 1) / (overlap + 1)))
+        return strip
+    return ImageChops.multiply(ramp(w, left).resize(size),
+                               ramp(h, top).transpose(Image.Transpose.TRANSPOSE).resize(size))
+
+
+class TileJob:
+    """A single cancellable Studio handle. Only the watcher thread waits on WanGP."""
+    def __init__(self, session, settings, output_dir, callbacks, tile):
+        self.tile = tile
+        self.session = session
+        self.settings = settings
+        self.root = output_dir
+        self.callbacks = callbacks
+        self.cancel_requested = False
+        self.active = None
+        self.lock = threading.Lock()
+
+    def cancel(self):
+        with self.lock:
+            self.cancel_requested = True
+            active = self.active
+        if active:
+            active.cancel()
+
+    def result(self):
+        from PIL import Image, ImageOps
+        settings = self.settings.copy()
+        w, h = map(int, settings["resolution"].split("x"))
+        tw, th = self.tile
+        xs, ys = positions(w, tw), positions(h, th)
+        count = len(xs) * len(ys)
+        if settings["seed"] < 0:
+            settings["seed"] = secrets.randbits(31)
+        settings["resolution"] = f"{tw}x{th}"
+        ref = bool(settings.get("image_refs"))
+        source = settings["image_refs"][0] if ref else settings["image_guide"]
+        cancelled = SimpleNamespace(success=False, errors=["Cancelled"])
+        with TemporaryDirectory(dir=self.root, prefix=".studio-tiles-") as tmp:
+            with Image.open(source) as img:
+                base = ImageOps.exif_transpose(img).convert("RGB").resize((w, h), Image.Resampling.LANCZOS)
+            canvas = Image.new("RGB", (w, h))
+            for row, y in enumerate(ys):
+                for col, x in enumerate(xs):
+                    if self.cancel_requested:
+                        return cancelled
+                    i = row * len(xs) + col
+                    self.callbacks.on_progress(SimpleNamespace(
+                        phase="tiles", progress=100 * i / count, status=f"Rendering tile {i+1} of {count}"))
+                    path = Path(tmp) / f"{i}.png"
+                    base.crop((x, y, x + tw, y + th)).save(path)
+                    key = "image_refs" if ref else "image_guide"
+                    settings[key] = [str(path)] if ref else str(path)
+                    prefix = "studioTile_" + uuid.uuid4().hex
+                    settings["output_filename"] = prefix
+                    try:
+                        handle = self.session.submit_task(settings.copy())
+                        with self.lock:
+                            self.active = handle
+                        if self.cancel_requested:
+                            handle.cancel()
+                        result = handle.result()
+                        with self.lock:
+                            self.active = None
+                        if self.cancel_requested:
+                            return cancelled
+                        if not result.success:
+                            return result
+                        files = [Path(f) for f in result.generated_files if Path(f).stem.startswith(prefix)]
+                        if len(files) != 1:
+                            raise ValueError("Expected one named tile image. Use single-pass generation for this model.")
+                        with Image.open(files[0]) as output:
+                            if output.size != (tw, th):
+                                raise ValueError(f"Model returned {output.size} instead of {tw}x{th}. Try another model.")
+                            tile = output.convert("RGB")
+                        left = xs[col-1] + tw - x if col else 0
+                        top = ys[row-1] + th - y if row else 0
+                        canvas.paste(tile, (x, y), feather(tile.size, left, top))
+                    finally:
+                        # Only files named with this private per-tile token belong to us.
+                        for artifact in self.root.glob(prefix + "*"):
+                            if artifact.is_file():
+                                artifact.unlink()
+            final = self.root / ("AI-Upscale-" + uuid.uuid4().hex + ".png")
+            staged = Path(tmp) / "result.png"
+            canvas.save(staged)
+            if self.cancel_requested:
+                return cancelled
+            staged.replace(final)
+            return SimpleNamespace(success=True, generated_files=[str(final)])

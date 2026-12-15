@@ -4,7 +4,16 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
-## v0.16.0 (2026-12-15)
+## v0.17.0 (2026-12-15)
+
+**Dedicated AI Upscale task**
+
+- Replaced the fixed-size shortcut with a combined model picker, installed and download indicators, editing methods, single-pass fit badges, custom scaling and a persistent size preview. Excluded mask-only, layer decomposition and matting workflows.
+- Added Faithful, Balanced and Creative detail instructions, optional framing, style and facial identity guidance, and a strength slider for denoising modes. Studio sends the selected-size reference flag for reference editors.
+- Added model-aware size validation, generated dimension checks and optional cancellable native tile generation with overlap blending. Completed upscales open in slider comparison when following generation.
+- Extended catalog, output-size and generation payloads. Added tests for routing, unsupported modes, dimensions, API preview, blending, cleanup and cancellation. Verified Fibo 2.0 Edit Turbo at 2× single pass and 4× tiled on a synthetic illustration.
+
+## v0.16.0 (2026-12-15) · `37af2fa`
 
 **AI Upscale (re-render), and reference editors are no longer offered as img2img**
 

@@ -40,6 +40,10 @@ class GenerateRequest(BaseModel):
     image_controls: dict[str, Any] = Field(default_factory=dict, max_length=64)
     reference_mode: str = ""
     task_name: str = ""
+    upscale_scale: float = Field(default=2, gt=1, le=4)
+    upscale_tiled: bool = False
+    upscale_detail: str = Field(default="balanced", pattern="^(faithful|balanced|creative)$")
+    upscale_preserve: list[str] = Field(default_factory=lambda: ["composition", "style", "identity"], max_length=3)
     video_edit_mode: str = ""
     image_edit_mode: str = ""
     denoising_strength: float | None = Field(default=None, ge=0.05, le=1.0)

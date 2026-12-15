@@ -10,7 +10,7 @@ In WanGP, open the **Plugin Manager**, choose **add from GitHub URL**, and paste
 https://github.com/omar92/WanGP-Studio
 ```
 
-Then enable **Studio** in the Plugins tab and restart WanGP. Studio appears as its own tab (also at `/studio`).
+Then enable **Studio** in the Plugins tab and restart WanGP. Studio appears as its own tab (also at `/studio-dev`).
 
 Manual install: clone this repo into WanGP's `plugins/` folder, enable Studio, and restart.
 
@@ -20,7 +20,7 @@ Tested with WanGP 21.21. No extra Python packages — Studio uses only what WanG
 
 ---
 
-**WanGP Studio** is a task-first creative workspace plugin for Wan2GP mounted at `/studio` (and embedded as the **Studio** tab inside Wan2GP). Instead of choosing an internal model architecture first and hunting through its settings, you start by choosing what you want to create (**Video**, **Image**, **Audio**, **Speech**, or **3D**) and what task you want to perform — Studio automatically matches compatible installed models (prioritizing fast/accelerated models) and adapts your aspect ratio, resolution, duration, and inputs cleanly.
+**WanGP Studio** is a task-first creative workspace plugin for Wan2GP mounted at `/studio-dev` (and embedded as the **Studio** tab inside Wan2GP). Instead of choosing an internal model architecture first and hunting through its settings, you start by choosing what you want to create (**Video**, **Image**, **Audio**, **Speech**, or **3D**) and what task you want to perform — Studio automatically matches compatible installed models (prioritizing fast/accelerated models) and adapts your aspect ratio, resolution, duration, and inputs cleanly.
 
 All Studio code lives strictly inside [`plugins/studio/`](.) with **zero changes to core Wan2GP** (`wgp.py`, `models/`, `shared/`).
 
@@ -73,6 +73,11 @@ Studio is organized as a focused 3-column workspace (with collapsible sidebars a
 - **Text to image**: Generate images from prompt.
 - **Edit with references**: Multi-reference editing (`image_refs`) with reference drag-reordering, **Reference sets** (save/load sets in browser storage), and **Previous uploads** picker.
 - **Image to image**: Guided `image_guide` control / restyling with model-aware **Edit mode** and **Strength** (`denoising_strength`).
+- **AI Upscale** opens a single-source composer. Drop an image, or choose **Tools ▾ → AI Upscale** in the preview or lightbox. The model picker groups recommended, reference, denoising and experimental plain-control models together in one list. **Show incompatible** reveals disabled alternatives. Installed and Favorites still filter the list. Cards estimate whether the current scale fits a single pass. Eligibility reflects model declarations, and individual editors may interpret the picture differently.
+  - Select **1.5×**, **2×** (default), **3×**, **4×** or **Custom** (above 1 through 4). Studio rounds each dimension to the model block size and displays source → target above **Generate**. If the model budget would shrink the result, reduce the scale, change models or enable tiles. Studio limits the final canvas to 8192 pixels per side and 16,777,216 pixels total.
+  - **Faithful**, **Balanced** and **Creative** change the detail instructions. When the editor exposes a plain denoising mode they also set **Strength** to 0.20, 0.30 or 0.55. Reference editors such as Fibo Edit Turbo use prompt guidance. **Framing**, **Style** and **Face** add preservation requests. They cannot guarantee identity or exact details. The prompt is optional.
+  - **Render overlapping tiles** (experimental) resizes the source for conditioning, submits up to 64 overlapping crops to the selected generation model with a shared seed, then blends the results into one RGB PNG. Tile count and dimensions appear before submission. Cancelling stops the active tile and pending work. Tiles can introduce seams, inconsistent details or color differences. The composite has no embedded native generation settings for **Recreate this**.
+  - With **Follow generation** enabled, a visible completed result opens against the source in slider comparison. Drag the divider, choose **Side by side**, or use **Exit comparison**. **Upscale / Face Refine** remains available separately.
 - **Inpaint**: Interactive **Mask Painter** (`Paint mask`) supporting brush/eraser, size slider, pointer-down single-click dabs, undo, clear, invert, mask persistence when reopening, and automatic server-side RGBA-to-grayscale normalization (`_normalize_mask_image`).
 - **Outpaint image**: Expand an image canvas cleanly to your selected **Size** tier (`480p` / `720p` / `1080p`) using **Outpaint framing** (Target aspect + anchor, or Custom margins):
   - Uses native `video_guide_outpainting` on models that support it (`Flux`, `Flux 2`, `Krea 2`, etc.).
@@ -96,7 +101,7 @@ Quick workflows are grouped under consistent action bars in both the main Previe
 - **For Images** — `[ Animate ]  [ Edit ▾ ]  [ Tools ▾ ]`:
   - **Animate**: Sends image straight to `Video → Animate an image`.
   - **Edit ▾**: *Edit with references*, *Inpaint (paint mask)*, *Outpaint canvas*, *Image to image / Control*, *Turn into 3D*.
-  - **Tools ▾**: *Variations* (restores settings with `-1` seed), *Upscale / Face Refine*, *AI Upscale (re-render)* (sets the picture up in the composer to be repainted at a 1080p-class size in its own aspect — as a control image at 0.65 strength on img2img models, or as a reference edited at the selected size on reference editors like Fibo Edit/Ming, which reject a plain control image; details may drift, unlike a true upscaler), *Crop & Resize* (interactive cropper with `Free`, `16:9`, `9:16`, `1:1`, `4:3`, `2.39:1` aspect locks, **Save copy**, and **Crop & Animate**).
+  - **Tools ▾**: *Variations* (restores settings with `-1` seed), *Upscale / Face Refine*, *AI Upscale* (opens the dedicated image generation task using the displayed picture), *Crop & Resize* (interactive cropper with `Free`, `16:9`, `9:16`, `1:1`, `4:3`, `2.39:1` aspect locks, **Save copy**, and **Crop & Animate**).
 - **Universal Actions**: **Recreate this** (loads model, task, prompt, resolution, exact video frame count, LoRAs, outpaint/edit settings, and attached or missing-recoverable inputs across all media types), **Compare**, **Full size**, and **Delete** (safely moves media + `.json` / `.studio-sources` sidecars into `outputs/.studio-trash`).
 
 ---
@@ -121,9 +126,10 @@ Quick workflows are grouped under consistent action bars in both the main Previe
 
 | File | Purpose |
 |---|---|
-| [`plugin.py`](plugin.py) | WanGP plugin registration (`WEB_PATH = "/studio"`, embedded Gradio tab) |
+| [`plugin.py`](plugin.py) | WanGP plugin registration (`WEB_PATH = "/studio-dev"`, embedded Gradio tab) |
 | [`plugin_info.json`](plugin_info.json) | Plugin metadata & current Studio version |
 | [`api.py`](api.py) | FastAPI routes, Pydantic request schemas, WebSocket `/api/events` |
+| [`upscale.py`](upscale.py) | Cancellable native tile jobs, overlap planning, blending and temporary file cleanup |
 | [`service.py`](service.py) | Catalog/capability discovery, settings resolution, mask/outpaint/crop/frame helpers, generation queue, trash/restore |
 | [`web/index.html`](web/index.html) | Workspace shell, composer panels, preview/lightbox bars, Crop & Mask Painter & Upscale/Preset dialogs |
 | [`web/js/app.js`](web/js/app.js) | Client state, draft persistence, task compatibility, live framing previews, cropper, mask painter |
@@ -134,6 +140,8 @@ Quick workflows are grouped under consistent action bars in both the main Previe
 | [`README.md`](README.md) / [`CHANGELOG.md`](CHANGELOG.md) | User/developer documentation and commit-by-commit version notes |
 
 ### REST & WebSocket Endpoints (`api.py`)
+
+For **AI Upscale**, send `task_name="AI Upscale"`, `model_type`, `attachments.image_guide`, `upscale_scale` and `upscale_tiled` to **POST /api/output-size** or **POST /api/generate**. The size preview returns `source`, `resolution`, `route` and optional `tile` and `count`. Over-budget requests return HTTP 400. Generation accepts `upscale_detail` (faithful, balanced or creative), `upscale_preserve` (a list of composition, style and identity), optional `prompt` and mode-dependent `denoising_strength`. Jobs expose `upscale_source` and `upscale_target`. **GET /api/catalog** reports `capabilities.ai_upscale`, `upscale_route`, pixel and dimension limits. The server routes the source to a selected-size reference (`I`) or a control image (`VG`, `GV`, `V`) and checks the generated dimensions.
 
 | Method & Path | Description |
 |---|---|
