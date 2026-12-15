@@ -4,7 +4,13 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
-## v0.27.0 (2026-12-15)
+## v0.28.0 (2026-12-15)
+
+- Added a persistent floating **Compare** banner inside the preview stage showing comparison status, a `Slider` / `Side by side` toggle, and `Exit`.
+- Added a **Grid / Strip** toggle in the History header (persisted in `localStorage`) to expand History into a full multi-column gallery grid.
+- Added hover quick-action buttons (`☆/★` favorite and `⇔` compare) on History cards.
+
+## v0.27.0 (2026-12-15) · `b18eb46`
 
 - Grouped Video and Image tasks in the task selector under clear categories (`Create`, `AI Edit`, `Canvas & Upscale`, `Edit & Extend`, `Audio`).
 - Added section headers (`AI Editors`, `Canvas & Mask`, `3D`) inside the Preview and Lightbox `Edit ▾` popovers for faster scanning.

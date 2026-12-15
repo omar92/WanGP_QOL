@@ -1233,6 +1233,44 @@ function renderGallery() {
     kindIcon.setAttribute('aria-label', kindIcon.title);
     kindIcon.innerHTML = KIND_ICONS[item.kind] || KIND_ICONS.image;
     thumb.appendChild(kindIcon);
+    const cardActions = document.createElement('div');
+    cardActions.className = 'card-quick-actions';
+    const starBtn = document.createElement('button');
+    starBtn.type = 'button';
+    const isStarred = starred.has(item.path);
+    starBtn.className = 'card-quick-btn' + (isStarred ? ' is-starred' : '');
+    starBtn.title = isStarred ? 'Remove favorite' : 'Favorite';
+    starBtn.setAttribute('aria-label', starBtn.title);
+    starBtn.textContent = isStarred ? '★' : '☆';
+    starBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!starred.delete(item.path)) starred.add(item.path);
+      saveJson('studio.starred', [...starred]);
+      if (previewItem?.path === item.path) $('star-result').textContent = starred.has(item.path) ? '★' : '☆';
+      renderGallery();
+    });
+    const cmpBtn = document.createElement('button');
+    cmpBtn.type = 'button';
+    const isCompared = compareItem?.path === item.path;
+    cmpBtn.className = 'card-quick-btn' + (isCompared ? ' active' : '');
+    cmpBtn.title = isCompared ? 'Exit comparison' : 'Compare';
+    cmpBtn.setAttribute('aria-label', cmpBtn.title);
+    cmpBtn.textContent = '⇔';
+    cmpBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (compareItem?.path === item.path) {
+        compareItem = null;
+        preview(previewItem || item);
+      } else if (!previewItem || previewItem.path === item.path) {
+        compareItem = item;
+        preview(item);
+      } else {
+        compareItem = item;
+        preview(previewItem);
+      }
+    });
+    cardActions.append(starBtn, cmpBtn);
+    thumb.appendChild(cardActions);
     const foot = document.createElement('div');
     foot.className = 'media-card-foot';
     foot.innerHTML = `
@@ -1240,7 +1278,15 @@ function renderGallery() {
       <span class="badge">${escapeHtml(item.settings?.model_type || item.kind)}</span>
     `;
     card.append(thumb, foot);
-    card.addEventListener('click', () => previewItem === item && !isLivePreviewVisible() ? openLightbox(item) : browse(item));
+    card.addEventListener('click', () => {
+      if ($('stage').classList.contains('gallery-expanded')) {
+        setGalleryExpanded(false);
+        browse(item);
+        return;
+      }
+      if (previewItem === item && !isLivePreviewVisible()) openLightbox(item);
+      else browse(item);
+    });
     card.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
@@ -2153,6 +2199,16 @@ function updateView() {
   const wiping = ready && images.length === 2 && panel.classList.contains('wiping');
   $('divider').classList.toggle('hidden', !wiping);
   $('wipe').textContent = wiping ? 'Side by side' : 'Slider';
+  const showBanner = Boolean(compareItem && !isLivePreviewVisible());
+  $('compare-banner').classList.toggle('hidden', !showBanner);
+  if (showBanner) {
+    const paired = compareItem.path && previewItem?.path && compareItem.path !== previewItem.path;
+    $('compare-banner-text').textContent = paired
+      ? 'Comparing 2 items · Click History to swap'
+      : 'Compare active · Pick a second result in History';
+    $('compare-mode-btn').classList.toggle('hidden', images.length !== 2);
+    $('compare-mode-btn').textContent = wiping ? 'Side by side' : 'Slider';
+  }
   panel.style.setProperty('--split', $('divider').value + '%');
   for (const img of images) {
     img.style.transform = 'translate(' + view.x + 'px,' + view.y + 'px) scale(' + view.scale + ')';
@@ -2214,7 +2270,19 @@ function browseOutput(item) {
 const starred = new Set(loadJson('studio.starred', []));
 const refSets = loadJson('studio.referenceSets', []);
 
+function setGalleryExpanded(expanded) {
+  $('stage').classList.toggle('gallery-expanded', expanded);
+  const btn = $('gallery-layout-toggle');
+  btn.setAttribute('aria-pressed', String(expanded));
+  btn.textContent = expanded ? 'Strip' : 'Grid';
+  saveJson('studio.galleryLayout.v1', expanded ? 'grid' : 'strip');
+}
+
 function setupLibrary() {
+  setGalleryExpanded(loadJson('studio.galleryLayout.v1', 'strip') === 'grid');
+  $('gallery-layout-toggle').onclick = () => setGalleryExpanded(!$('stage').classList.contains('gallery-expanded'));
+  $('compare-mode-btn').onclick = () => $('wipe').click();
+  $('compare-exit-btn').onclick = () => { compareItem = null; preview(previewItem); };
   $('star-result').onclick = () => {
     if (!previewItem) return;
     if (!starred.delete(previewItem.path)) starred.add(previewItem.path);

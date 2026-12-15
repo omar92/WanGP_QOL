@@ -307,6 +307,11 @@
           <img id="live-preview" class="hidden" alt="Media being generated">
           <video id="live-preview-video" class="hidden" autoplay loop muted playsinline aria-label="Video being generated"></video>
           <button type="button" id="live-mini" class="hidden" title="Return to live generation"><img alt="Live preview"><span></span></button>
+          <div id="compare-banner" class="compare-banner hidden" role="status">
+            <span id="compare-banner-text">Comparing · Pick another result below</span>
+            <button type="button" id="compare-mode-btn" class="small-btn hidden">Slider</button>
+            <button type="button" id="compare-exit-btn" class="small-btn">Exit</button>
+          </div>
           <div class="zoom-tools hidden" id="zoom-tools">
             <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
             <button type="button" id="actual" title="Actual pixels">100%</button>
@@ -370,6 +375,7 @@
           <button type="button" class="small-btn delete-image hidden">Delete</button>
         </div>
         <div class="section-head history-head"><h3>History</h3>
+          <button type="button" id="gallery-layout-toggle" class="small-btn" aria-pressed="false" title="Toggle strip / expanded grid view">Grid</button>
           <button type="button" id="only-stars" class="small-btn" aria-label="Show favorites only" title="Show favorites only" aria-pressed="false">☆</button>
         <label class="search-wrap" aria-label="Search gallery">
           <input type="search" id="gallery-search" placeholder="Filter gallery…">
