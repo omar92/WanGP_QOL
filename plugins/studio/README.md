@@ -39,7 +39,7 @@ Studio is organized as a focused 3-column workspace (with collapsible sidebars a
 
 - **Top Bar**: Media mode tabs (**Video**, **Image**, **Audio**, **Speech**, **3D**), **Create** panel toggle, live **Queue** pill (showing active count, live percentage, and progress bar fill), **Settings** inspector toggle, and **Light / Dark** theme toggle.
 - **Left — Composer Dock**:
-  - **Task selector** & dynamic **Attachment slots** (drag-and-drop from gallery cards, drag from disk onto the composer or preview stage, paste from clipboard, or click to upload; dropping media on a text-only task auto-switches to the best matching task with quick-switch toast buttons; tasks with missing required inputs display a dashed drop/paste zone).
+  - **Task selector** (grouped by **Create**, **AI Edit**, **Canvas & Upscale**, **Edit & Extend**, and **Audio**) & dynamic **Attachment slots** (drag-and-drop from gallery cards, drag from disk onto the composer or preview stage, paste from clipboard, or click to upload; dropping media on a text-only task auto-switches to the best matching task with quick-switch toast buttons; tasks with missing required inputs display a dashed drop/paste zone).
   - **Contextual task subpanels** (appear only when relevant: *Overlap frames* for Extend, *Edit mode & Strength* for Video Edit / Image-to-Image, *Outpaint framing* for Image / Video Outpaint).
   - **Prompt** & collapsible **Negative prompt**, **✦ Enhance prompt** (with **Undo**), **Model picker**, **Generation preset** bar, universal **Size / Quality / Batch / Seed** controls (with one-click **🎲 Random seed**), and live **Computed resolution / frame readout**.
 - **Center — Preview Stage & History Strip**:

@@ -1370,6 +1370,25 @@ dialog.upscale-dialog { width: min(500px, 92vw); }
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
+.menu-group-label {
+  padding: 5px 10px 2px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.menu-group-label:not(:first-child) {
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+  padding-top: 7px;
+}
+.action-sep {
+  width: 1px;
+  align-self: stretch;
+  margin: 4px;
+  background: var(--border);
+}
 @media (max-width: 520px) {
   .outpaint-body { grid-template-columns: 1fr; }
 }

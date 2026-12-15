@@ -395,6 +395,19 @@ async function selectModel(modelType, { save = true } = {}) {
   await loadSchema(modelType);
 }
 
+const TASK_GROUPS = {
+  video: [
+    ['Create', ['Text to video', 'Animate an image', 'First and last frame', 'Reference to video']],
+    ['Edit & Extend', ['Edit a video', 'Outpaint a video', 'Extend a video', 'Remake a video']],
+    ['Audio', ['Audio-driven video']],
+  ],
+  image: [
+    ['Create', ['Text to image']],
+    ['AI Edit', ['AI Edit', 'Character Swap', 'Style Transfer', 'Layer Decomposition', 'Remove Background', 'Edit with references']],
+    ['Canvas & Upscale', ['AI Upscale', 'Image to image', 'Inpaint', 'Outpaint image']],
+  ],
+};
+
 function setMode(mode, name, restoredDraft) {
   saveDraft();
   task = tasks[mode].find(t => t[0] === name) || tasks[mode][0];
@@ -403,7 +416,29 @@ function setMode(mode, name, restoredDraft) {
     return modelsForMode(mode).some(model => model.capabilities[capability]);
   }));
   if (options.length && !options.includes(task)) task = options[0];
-  $('task').replaceChildren(...(options.length ? options : [task]).map(([label]) => new Option(label, label)));
+  const visible = options.length ? options : [task];
+  const groups = TASK_GROUPS[mode];
+  if (groups) {
+    const used = new Set();
+    const nodes = [];
+    for (const [groupLabel, names] of groups) {
+      const matched = visible.filter(([label]) => names.includes(label));
+      if (!matched.length) continue;
+      const og = document.createElement('optgroup');
+      og.label = groupLabel;
+      for (const [label] of matched) {
+        used.add(label);
+        og.appendChild(new Option(label, label));
+      }
+      nodes.push(og);
+    }
+    for (const [label] of visible) {
+      if (!used.has(label)) nodes.push(new Option(label, label));
+    }
+    $('task').replaceChildren(...nodes);
+  } else {
+    $('task').replaceChildren(...visible.map(([label]) => new Option(label, label)));
+  }
   $('task').value = task[0];
   undoEnhancement = null;
   $('undo-enhance').classList.add('hidden');

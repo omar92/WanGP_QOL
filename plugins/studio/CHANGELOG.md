@@ -4,7 +4,13 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
-## v0.26.0 (2026-12-15)
+## v0.27.0 (2026-12-15)
+
+- Grouped Video and Image tasks in the task selector under clear categories (`Create`, `AI Edit`, `Canvas & Upscale`, `Edit & Extend`, `Audio`).
+- Added section headers (`AI Editors`, `Canvas & Mask`, `3D`) inside the Preview and Lightbox `Edit ▾` popovers for faster scanning.
+- Added a visual divider separating `Delete` from view/compare controls on the preview action bar.
+
+## v0.26.0 (2026-12-15) · `be3cdf0`
 
 - Made gallery **Delete** instant (moving media and sidecars to `outputs/.studio-trash`) with a one-click **Undo** toast backed by `POST /api/gallery/restore-trash` (`StudioService.restore_trash`).
 - Replaced blocking native browser `confirm()` and `prompt()` popups (download confirmations, reference set naming/removal, personal preset deletion) with a non-blocking in-app Studio modal dialog.
