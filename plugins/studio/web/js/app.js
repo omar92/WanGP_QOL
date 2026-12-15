@@ -1227,13 +1227,38 @@ function openLightbox(item) {
   $('lightbox').showModal();
 }
 
+function formatElapsed(createdAt, finishedAt) {
+  if (!createdAt) return '';
+  const end = finishedAt || Date.now() / 1000;
+  const secs = Math.max(0, Math.round(end - createdAt));
+  if (secs < 60) return `${secs}s`;
+  const mins = Math.floor(secs / 60);
+  return `${mins}m ${String(secs % 60).padStart(2, '0')}s`;
+}
+
+async function openJobResult(job) {
+  const outName = job.outputs?.[0]?.split(/[\\/]/).pop();
+  if (!outName) return;
+  let item = state.gallery.find(g => g.name === outName || g.path === outName);
+  if (!item) {
+    await refreshGallery(outName);
+    item = state.gallery.find(g => g.name === outName || g.path === outName);
+  }
+  if (!item) return toast('Output is no longer in the gallery.');
+  browse(item);
+}
+
 // Jobs / Queue rendering
 function renderJobs() {
   renderLivePreview();
   const active = state.jobs.filter(isActiveJob);
   const activeCount = active.length;
-  $('queue-pill-label').textContent = `Queue (${activeCount})`;
-  $('queue-pill').classList.toggle('active', activeCount > 0);
+  const running = active.find(j => j.status === 'running') || active[0];
+  const pct = running ? Math.max(0, Math.min(100, Math.round(Number(running.progress || 0)))) : 0;
+  $('queue-pill-label').textContent = activeCount > 0 ? `Queue (${activeCount}) · ${pct}%` : 'Queue (0)';
+  const pill = $('queue-pill');
+  pill.classList.toggle('active', activeCount > 0);
+  pill.style.setProperty('--queue-progress', activeCount > 0 ? `${pct}%` : '0%');
   $('queue-summary').textContent = activeCount > 0 ? `${activeCount} active` : 'Idle';
 
   const list = $('job-list');
@@ -1247,21 +1272,40 @@ function renderJobs() {
     const card = document.createElement('div');
     card.className = 'job-card';
     const isActive = isActiveJob(job);
+    const canOpen = job.status === 'done' && Boolean(job.outputs?.length);
+    const elapsed = formatElapsed(job.created_at, isActive ? null : job.finished_at);
     card.innerHTML = `
       <div class="job-head">
         <strong class="media-title">${escapeHtml(job.model_name || job.model_type)}</strong>
         <span class="badge ${job.status === 'error' ? 'warn' : job.status === 'done' ? 'ok' : ''}">${escapeHtml(job.status)}</span>
       </div>
       <div class="muted">${escapeHtml(job.status_text || job.phase || '')}</div>
+      ${(elapsed || canOpen) ? `<div class="job-meta"><span>${escapeHtml(elapsed)}</span>${canOpen ? '<span class="job-open">View result →</span>' : ''}</div>` : ''}
       ${isActive ? `<div class="progress-bar"><div class="progress-fill" style="width:${Number(job.progress || 0)}%"></div></div>` : ''}
     `;
+    if (canOpen) {
+      card.classList.add('clickable');
+      card.tabIndex = 0;
+      card.setAttribute('role', 'button');
+      card.title = 'Show generated result in Preview';
+      card.addEventListener('click', () => openJobResult(job));
+      card.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openJobResult(job);
+        }
+      });
+    }
     if (isActive && job.status !== 'cancelling') {
       const cancelBtn = document.createElement('button');
       cancelBtn.type = 'button';
       cancelBtn.className = 'small-btn';
       cancelBtn.textContent = 'Cancel';
       cancelBtn.style.marginTop = '6px';
-      cancelBtn.addEventListener('click', () => api(`api/jobs/${job.id}/cancel`, { method: 'POST' }).catch((e) => toast(e.message, 'error')));
+      cancelBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        api(`api/jobs/${job.id}/cancel`, { method: 'POST' }).catch((err) => toast(err.message, 'error'));
+      });
       card.appendChild(cancelBtn);
     }
     list.appendChild(card);
@@ -1451,6 +1495,7 @@ function upsertJob(job) {
   if (idx >= 0 && (job.status === 'queued' ||
       (state.jobs[idx].status === 'cancelling' && job.status === 'running'))) return;
   if (idx >= 0 && ['running', 'cancelling'].includes(job.status)) job.preview = state.jobs[idx].preview;
+  if (!isActiveJob(job)) job.finished_at ??= Date.now() / 1000;
   if (job.status === 'done' && job.media_type === 'image' && $('follow').checked) compareItem = null;
   if (idx >= 0) state.jobs[idx] = job;
   else state.jobs.unshift(job);

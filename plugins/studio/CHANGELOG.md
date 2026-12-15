@@ -4,7 +4,12 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
-## v0.23.0 (2026-12-15)
+## v0.24.0 (2026-12-15)
+
+- Added live progress percentage and progress fill to the top-bar `Queue` pill while jobs are running.
+- Added elapsed time on Queue job cards and made completed job cards clickable (`View result →`) to open their generated output directly in the Preview stage.
+
+## v0.23.0 (2026-12-15) · `3b8c946`
 
 - Added drop-anywhere file handling across both the composer and preview stage, with automatic task switching when dropping or pasting media onto a text-only or incompatible task.
 - Added interactive toast action buttons (with hover-pause) so auto-switched drops offer one-click shortcuts to alternative tasks (`Edit with refs`, `Inpaint`, `AI Upscale`, `Animate`, `Extend instead`, etc.).

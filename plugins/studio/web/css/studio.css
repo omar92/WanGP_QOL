@@ -284,6 +284,11 @@ textarea {
   background: var(--muted);
 }
 
+.pill-btn.active {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 22%, var(--elev)) var(--queue-progress, 0%), var(--elev) var(--queue-progress, 0%));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
 .pill-btn.active .pulse-dot {
   background: var(--ok);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 25%, transparent);
@@ -512,6 +517,29 @@ textarea {
   align-items: center;
   gap: 8px;
   margin-bottom: 4px;
+}
+
+.job-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.job-card.clickable {
+  cursor: pointer;
+}
+
+.job-card.clickable:hover {
+  border-color: var(--accent);
+}
+
+.job-open {
+  color: var(--accent);
+  font-weight: 600;
 }
 
 .progress-bar {
