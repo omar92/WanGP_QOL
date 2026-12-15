@@ -688,6 +688,18 @@
     </div>
   </dialog>
 
+  <dialog id="studio-prompt-dialog" class="studio-dialog studio-modal-sm" aria-labelledby="studio-dialog-title">
+    <form id="studio-dialog-form" method="dialog" class="studio-dialog-body">
+      <h2 id="studio-dialog-title">Confirm</h2>
+      <p id="studio-dialog-message" class="muted"></p>
+      <input type="text" id="studio-dialog-input" class="hidden" autocomplete="off">
+      <div class="section-head">
+        <button type="button" id="studio-dialog-cancel" class="small-btn">Cancel</button>
+        <button type="submit" id="studio-dialog-ok" class="primary-btn">Continue</button>
+      </div>
+    </form>
+  </dialog>
+
   <script type="module" src="assets/js/app.js"></script>
 </body>
 </html>

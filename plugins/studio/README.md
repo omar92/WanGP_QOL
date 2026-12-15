@@ -204,7 +204,7 @@ Quick workflows are grouped under consistent action bars in both the main Previe
 | **Variations** | Reopens image settings with a random seed. |
 | **Remember references** | Saves replacement reference links for a restored result after you fill missing slots. |
 | **Compare** | Select a first result, click **Compare**, then pick another History item. Two images support **Slider** and **Side by side** with shared zoom and pan. Use **Exit comparison** to return. |
-| **Delete** | Moves the selected output and associated JSON and Studio source links to `.studio-trash` in the output folder. |
+| **Delete** | Immediately moves the selected output and associated JSON and Studio source links to `.studio-trash` in the output folder, with a one-click **Undo** toast. |
 
 Studio reads WanGP metadata embedded in the media or stored in a matching JSON sidecar. Local `.studio-sources` links connect results to original inputs. Moving just the output to another installation can break those links. Crops, uploads and older composites may have no generation settings. You can still send a picture to **AI Edit**.
 
@@ -300,7 +300,8 @@ For **AI Upscale**, send `task_name="AI Upscale"`, `model_type`, `attachments.im
 | `GET /api/jobs` / `POST /api/jobs/{job_id}/cancel` | Lists active/recent jobs or cancels a running job |
 | `GET /api/gallery` / `GET /api/reference-uploads` | Lists outputs with metadata (gallery limit defaults to 60, maximum 200) or uploaded reference images |
 | `POST /api/gallery/crop` | Crops an image in `outputs/` and saves a new PNG. Optional `output_width` and `output_height` resize after cropping (100 MP maximum). Specify one to preserve aspect ratio |
-| `POST /api/gallery/{action}` | `settings` (restore), `delete` (trash), `link` (relink refs), `last-frame`, `frame` (timestamped frame extraction) |
+| `POST /api/gallery/{action}` | `settings` (restore), `delete` (trash, returning `trash_id`), `link` (relink refs), `last-frame`, `frame` (timestamped frame extraction) |
+| `POST /api/gallery/restore-trash` | Restores a deleted media item and its `.json` / `.studio-sources` sidecars from `outputs/.studio-trash/<trash_id>` |
 | `GET /api/postprocess/catalog` / `POST /api/postprocess` | Lists processors and submits a selected process with its parameters and any supported reference images |
 | `GET /api/file` | Serves media from the output folder. Use `download=true` to save the file |
 | `WS /api/events` | Streams real-time `job`, `preview`, `gallery`, and `deleted` events |

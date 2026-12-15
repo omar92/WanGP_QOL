@@ -73,6 +73,10 @@ class GalleryImage(BaseModel):
     timestamp: float | None = Field(default=None, ge=0.0)
 
 
+class RestoreTrashRequest(BaseModel):
+    trash_id: str = Field(max_length=64)
+
+
 class PostprocessRequest(BaseModel):
     path: str
     revision: str
@@ -200,6 +204,17 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
             return service.crop_image(request.path, request.revision, request.x, request.y, request.width, request.height, request.output_width, request.output_height)
         except FileNotFoundError:
             raise HTTPException(404, "This item is no longer in the gallery.") from None
+        except PermissionError as error:
+            raise HTTPException(403, str(error)) from None
+        except (ValueError, OSError) as error:
+            raise HTTPException(400, str(error)) from None
+
+    @app.post("/api/gallery/restore-trash")
+    def restore_gallery_trash(request: RestoreTrashRequest):
+        try:
+            return service.restore_trash(request.trash_id)
+        except FileNotFoundError as error:
+            raise HTTPException(404, str(error)) from None
         except PermissionError as error:
             raise HTTPException(403, str(error)) from None
         except (ValueError, OSError) as error:

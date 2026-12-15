@@ -2033,9 +2033,54 @@ class StudioService:
                     (target / file.name).rename(file)
                 raise
         self.publish({"type": "deleted", "path": name})
-        return {"deleted": name}
+        return {"deleted": name, "trash_id": target.name}
 
     delete_media = delete_image
+
+    def restore_trash(self, trash_id: str) -> dict:
+        if not re.fullmatch(r"[0-9a-f]{32}", str(trash_id or "")):
+            raise ValueError("Invalid Studio trash ID.")
+        with self._lock:
+            outputs = self.outputs_dir()
+            trash = outputs / ".studio-trash"
+            if trash.resolve().parent != outputs or trash.resolve() != trash:
+                raise PermissionError("Invalid Studio trash location.")
+            folder = trash / trash_id
+            if not folder.is_dir() or folder.is_symlink():
+                raise FileNotFoundError("Trashed item is no longer available to restore.")
+            if folder.resolve().parent != trash:
+                raise PermissionError("Invalid Studio trash location.")
+            files = [p for p in folder.iterdir() if p.is_file() and not p.is_symlink()]
+            media = next((p for p in files if _kind_from_suffix(p) in ("image", "video", "audio", "3d")), None)
+            if media is None:
+                raise FileNotFoundError("Trashed media file is missing.")
+            sidecar_name = media.with_suffix(".json").name
+            sources_dir = outputs / ".studio-sources"
+            moved: list[tuple[Path, Path]] = []
+            try:
+                for file in files:
+                    if file.name != sidecar_name and re.fullmatch(r"[0-9a-f]{64}\.json", file.name):
+                        sources_dir.mkdir(exist_ok=True)
+                        if sources_dir.resolve() != sources_dir:
+                            raise PermissionError("Invalid Studio source folder.")
+                        dest = sources_dir / file.name
+                    else:
+                        dest = outputs / file.name
+                    if dest.exists():
+                        raise ValueError(f"Cannot restore because {dest.name} already exists.")
+                    file.rename(dest)
+                    moved.append((dest, file))
+            except (OSError, ValueError):
+                for dest, orig in reversed(moved):
+                    dest.rename(orig)
+                raise
+            try:
+                folder.rmdir()
+            except OSError:
+                pass
+            restored = media.name
+        self.publish({"type": "gallery", "image": restored})
+        return {"restored": restored}
 
     def image_settings(self, name: str, revision: str) -> dict:
         path, kind = self._gallery_media(name, revision)

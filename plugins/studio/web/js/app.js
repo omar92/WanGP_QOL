@@ -133,6 +133,52 @@ function toast(message, kind = 'info', actions = []) {
   return el;
 }
 
+function openStudioModal({ title, message = '', input = false, placeholder = '', value = '', okLabel = 'Continue', cancelLabel = 'Cancel', danger = false }) {
+  const dlg = $('studio-prompt-dialog');
+  $('studio-dialog-title').textContent = title;
+  const msgEl = $('studio-dialog-message');
+  msgEl.textContent = message;
+  msgEl.classList.toggle('hidden', !message);
+  const inputEl = $('studio-dialog-input');
+  inputEl.classList.toggle('hidden', !input);
+  inputEl.required = input;
+  inputEl.placeholder = placeholder;
+  inputEl.value = value;
+  const okBtn = $('studio-dialog-ok');
+  okBtn.textContent = okLabel;
+  okBtn.classList.toggle('danger-btn', danger);
+  $('studio-dialog-cancel').textContent = cancelLabel;
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      dlg.removeEventListener('cancel', onCancel);
+      dlg.removeEventListener('close', onClose);
+      $('studio-dialog-form').onsubmit = null;
+      $('studio-dialog-cancel').onclick = null;
+      if (dlg.open) dlg.close();
+      resolve(result);
+    };
+    const onCancel = (e) => { e.preventDefault(); finish(input ? null : false); };
+    const onClose = () => finish(input ? null : false);
+    $('studio-dialog-cancel').onclick = () => finish(input ? null : false);
+    $('studio-dialog-form').onsubmit = (e) => {
+      e.preventDefault();
+      finish(input ? inputEl.value : true);
+    };
+    dlg.addEventListener('cancel', onCancel);
+    dlg.addEventListener('close', onClose);
+    dlg.showModal();
+    if (input) { inputEl.focus(); inputEl.select(); }
+    else okBtn.focus();
+  });
+}
+const studioConfirm = (title, message = '', okLabel = 'Continue', danger = false) =>
+  openStudioModal({ title, message, okLabel, danger });
+const studioPrompt = (title, placeholder = '', value = '', okLabel = 'Save') =>
+  openStudioModal({ title, input: true, placeholder, value, okLabel });
+
 // Theme preference
 function applyTheme() {
   const theme = localStorage.getItem(STORAGE_THEME) || 'dark';
@@ -1470,7 +1516,7 @@ async function submitGeneration() {
   const btn = $('generate-btn');
   if (btn.disabled || submitting) return;
   if ((!isModelAvailable(getActiveModelRecord()) || activeProfile()?.files.some(f => f.status === 'download')) &&
-      !confirm('The model or preset may need downloads. Continue with generation?')) return;
+      !(await studioConfirm('Download needed', 'The model or preset may need downloads. Continue with generation?', 'Continue'))) return;
   submitting = true;
   btn.disabled = true;
   try {
@@ -1743,8 +1789,7 @@ async function imageAction(button, isVariation = false) {
   const item = button.closest('#lightbox') ? state.lightboxItem : previewItem;
   if (!item) return;
   const deleting = button.classList.contains('delete-image');
-  if (!item.revision) return alert('Restart Wan2GP to load the new Studio gallery actions.');
-  if (deleting && !confirm('Move “' + item.name + '” to outputs/.studio-trash?')) return;
+  if (!item.revision) return toast('Restart Wan2GP to load the new Studio gallery actions.', 'error');
   button.disabled = true;
   try {
     const data = await api('api/gallery/' + (deleting ? 'delete' : 'settings'), {
@@ -1753,8 +1798,27 @@ async function imageAction(button, isVariation = false) {
       body: JSON.stringify({ path: item.path, revision: item.revision }),
     });
     if (deleting) {
+      if ($('lightbox').open) $('lightbox').close();
       removeGalleryImage(item.path);
-      toast('Moved to Studio trash.');
+      const undoActions = data.trash_id ? [{
+        label: 'Undo',
+        onClick: async () => {
+          try {
+            const restored = await api('api/gallery/restore-trash', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ trash_id: data.trash_id }),
+            });
+            await refreshGallery(restored.restored);
+            const found = state.gallery.find(g => g.name === restored.restored || g.path === restored.restored);
+            if (found) browse(found);
+            toast('Restored “' + restored.restored + '”.');
+          } catch (err) {
+            toast(err.message, 'error');
+          }
+        },
+      }] : [];
+      toast('Moved “' + item.name + '” to trash.', 'info', undoActions);
     } else {
       if (isVariation || button.id === 'variation') Object.assign(data, {seed:-1, variation:true});
       setFocus(false);
@@ -1763,8 +1827,7 @@ async function imageAction(button, isVariation = false) {
       $('lightbox').close();
     }
   } catch (error) {
-    if ($('lightbox').open) alert(error.message);
-    else toast(error.message, 'error');
+    toast(error.message, 'error');
   } finally {
     button.disabled = false;
   }
@@ -2144,8 +2207,9 @@ function setupLibrary() {
     $('remove-set').classList.add('hidden');
   }
   listSets();
-  $('save-set').onclick = () => {
-    const name = prompt(editKind() === 'character_swap' ? 'Name these character sheets' : 'Name this reference set')?.trim();
+  $('save-set').onclick = async () => {
+    const raw = await studioPrompt(editKind() === 'character_swap' ? 'Name these character sheets' : 'Name this reference set', 'Set name');
+    const name = raw?.trim();
     if (!name) return;
     if (refSets.some(set => set.name === name)) return toast('Choose a different set name.', 'error');
     const sheets = editKind() === 'character_swap';
@@ -2165,8 +2229,8 @@ function setupLibrary() {
     state.attachments.image_refs = refs;
     inputsChanged();
   };
-  $('remove-set').onclick = () => {
-    if (!picker.value || !confirm('Forget this set? Original files will stay in your outputs.')) return;
+  $('remove-set').onclick = async () => {
+    if (!picker.value || !(await studioConfirm('Forget this set?', 'Original files will stay in your outputs.', 'Forget', true))) return;
     refSets.splice(Number(picker.value), 1);
     saveJson('studio.referenceSets', refSets);
     listSets();
@@ -2791,8 +2855,8 @@ function renderProfileBrowser() {
   if (p.type === 'personal') {
     action('Edit', () => editProfile(p, 'edit'));
     action('Export', () => exportPersonal(p.id));
-    action('Delete', () => {
-      if (!confirm('Delete this personal preset?')) return;
+    action('Delete', async () => {
+      if (!(await studioConfirm('Delete this personal preset?', 'This removes the preset from browser storage.', 'Delete', true))) return;
       const next = personal.filter(item => item.id !== p.id);
       if (!storePersonal(next)) return;
       if (state.presetId === p.id) applyProfile(defaultProfile);

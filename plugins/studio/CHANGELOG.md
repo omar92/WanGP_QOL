@@ -4,7 +4,13 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
-## v0.25.0 (2026-12-15)
+## v0.26.0 (2026-12-15)
+
+- Made gallery **Delete** instant (moving media and sidecars to `outputs/.studio-trash`) with a one-click **Undo** toast backed by `POST /api/gallery/restore-trash` (`StudioService.restore_trash`).
+- Replaced blocking native browser `confirm()` and `prompt()` popups (download confirmations, reference set naming/removal, personal preset deletion) with a non-blocking in-app Studio modal dialog.
+- Added backend unit and API regression tests for `delete_image` → `restore_trash` roundtrip, sidecar/source-link recovery, invalid trash ID rejection, and missing trash handling.
+
+## v0.25.0 (2026-12-15) · `23d13d3`
 
 - Compacted composer spacing and default prompt height so `Aspect`, `Size`, `Length`, `Quality`, `Batch`, and `Seed` stay visible above the fold.
 - Added a one-click `🎲` random seed button next to the Seed input.

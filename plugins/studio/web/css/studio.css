@@ -1462,3 +1462,11 @@ dialog.crop-dialog { width: min(880px, 95vw); }
 #processor-output:empty { display: none; }
 #mask-painter #mask-base-canvas { max-height: min(55vh, 640px); }
 #mask-painter .mask-stage { align-items: safe center; }
+
+.studio-modal-sm { width: min(420px, 92vw); }
+.studio-dialog-body { padding: 18px; display: grid; gap: 12px; }
+.studio-dialog-body h2 { margin: 0; font-size: 16px; }
+.studio-dialog-body p { margin: 0; line-height: 1.45; }
+.studio-dialog-body input { width: 100%; }
+.studio-dialog-body .section-head { justify-content: flex-end; gap: 8px; }
+.danger-btn { background: var(--danger); color: #fff; }

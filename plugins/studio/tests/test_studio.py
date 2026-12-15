@@ -965,12 +965,24 @@ class StudioTests(TestCase):
             self.assertTrue(links.is_file())
 
             res = service.delete_image(img.name, rev)
-            self.assertEqual(res, {"deleted": "sample.png"})
+            self.assertEqual(res["deleted"], "sample.png")
+            self.assertRegex(res["trash_id"], r"^[0-9a-f]{32}$")
             self.assertFalse(img.exists())
             self.assertFalse(sidecar.exists())
             self.assertFalse(links.exists())
             trashed = list((Path(directory) / ".studio-trash").glob("*/*"))
             self.assertEqual({p.name for p in trashed}, {"sample.png", "sample.json", links.name})
+
+            restored = service.restore_trash(res["trash_id"])
+            self.assertEqual(restored, {"restored": "sample.png"})
+            self.assertTrue(img.is_file())
+            self.assertTrue(sidecar.is_file())
+            self.assertTrue(links.is_file())
+            self.assertFalse((Path(directory) / ".studio-trash" / res["trash_id"]).exists())
+            with self.assertRaises(ValueError):
+                service.restore_trash("../bad")
+            with self.assertRaises(FileNotFoundError):
+                service.restore_trash("0" * 32)
 
     def test_list_gallery_caches_metadata_by_stat(self):
         from plugins.studio import service as studio_service
@@ -1055,10 +1067,18 @@ class StudioTests(TestCase):
 
             del_res = client.post("/api/gallery/delete", json={"path": "gen.png", "revision": items[0]["revision"]})
             self.assertEqual(del_res.status_code, 200)
+            trash_id = del_res.json()["trash_id"]
             self.assertEqual(client.get("/api/gallery").json()["items"], [])
 
             trashed = next((Path(directory) / ".studio-trash").glob("*/*")).relative_to(directory).as_posix()
             self.assertEqual(client.get("/api/file", params={"path": trashed}).status_code, 403)
+
+            self.assertEqual(client.post("/api/gallery/restore-trash", json={"trash_id": "bad"}).status_code, 400)
+            self.assertEqual(client.post("/api/gallery/restore-trash", json={"trash_id": "0" * 32}).status_code, 404)
+            undo_res = client.post("/api/gallery/restore-trash", json={"trash_id": trash_id})
+            self.assertEqual(undo_res.status_code, 200)
+            self.assertEqual(undo_res.json(), {"restored": "gen.png"})
+            self.assertEqual([i["name"] for i in client.get("/api/gallery").json()["items"]], ["gen.png"])
 
     @patch("plugins.studio.service.threading.Thread")
     def test_model_threshold_precision_and_integer_fallback(self, thread):
