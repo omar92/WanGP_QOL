@@ -206,10 +206,15 @@ function hasInput(slot) {
   return slot === 'image_refs' ? input.length > 0 && input.every(item => item.path) : !!input?.path;
 }
 
+function referenceLimit(model = getActiveModelRecord()) {
+  return model?.capabilities.single_reference ? 1 : model?.editor?.limit || 16;
+}
+
 function addReference(item, replace = null) {
   const refs = state.attachments.image_refs;
   const index = replace ? refs.indexOf(replace) : refs.findIndex(ref => ref.missing);
   if (index >= 0) refs[index] = {...item, role:refs[index].role, who:refs[index].who};
+  else if (refs.length >= referenceLimit()) toast('Reference limit reached. Switch models to add more images.', 'error');
   else refs.push(item);
 }
 
@@ -226,7 +231,7 @@ function modelCompatibility(model) {
     const key = slotCapKey(slot);
     if (!(editKind() && slot === 'image_refs') && (task[1].includes(slot) || hasInput(slot)) && !caps[key]) missing.push(key === 'ai_upscale' ? 'No plain control or selected-size reference mode' : 'No ' + label);
   }
-  if (editKind() && model.editor?.limit && state.attachments.image_refs.length > model.editor.limit)
+  if (model.editor?.limit && state.attachments.image_refs.length > model.editor.limit)
     missing.push('Maximum ' + model.editor.limit + ' images including original');
   if (caps.single_reference && state.attachments.image_refs.length > 1) missing.push('One reference only');
   return { compatible: !missing.length, missing };
@@ -250,8 +255,9 @@ function modelsForMode(mode = state.mode) {
 function pickDefaultModel() {
   const candidates = modelsForMode().filter(m => modelCompatibility(m).compatible);
   const remembered = state.lastModelByMode[task[0]];
-  const score = m => 16 * (m.model_type === remembered) + 8 * isModelAvailable(m)
-    + 3 * (isUpscale() && m.model_type === 'fibo2_edit_turbo') + 4 * isFastModel(m) + 2 * favorites.has(m.model_type) + Number(m.availability?.status === 'partial');
+  if (candidates.some(m => m.model_type === remembered)) return remembered;
+  const score = m => 8 * isModelAvailable(m)
+    + 3 * (isUpscale() && recommendedUpscaler(m)) + 4 * isFastModel(m) + 2 * favorites.has(m.model_type) + Number(m.availability?.status === 'partial');
   return candidates.sort((a, b) => score(b) - score(a))[0]?.model_type || null;
 }
 
@@ -1621,6 +1627,15 @@ async function restoreSettings(saved, item) {
     }
   }
   await setMode(targetMode, saved.task, {
+    upscale: saved.task === 'AI Upscale' ? {
+      'upscale-scale': [...$('upscale-scale').options].some(o => o.value === String(saved.upscale_scale))
+        ? String(saved.upscale_scale) : 'custom',
+      'upscale-custom': saved.upscale_scale,
+      'upscale-detail': saved.upscale_detail,
+      'upscale-strength': saved.denoising_strength,
+      'upscale-tiled': saved.upscale_tiled,
+      ...Object.fromEntries(preserveKeys.map(key => ['upscale-' + key, saved.upscale_preserve?.includes(key)])),
+    } : undefined,
     values, restored, outpaintMode: restoredOutpaintMode, attachments: { image_refs: [], ...saved.attachments },
   });
   state.presetId = '';
@@ -3189,6 +3204,8 @@ function renderEditor() {
   const general = kind === 'ai_edit' || kind === 'style_transfer';
   $('editor-panel').classList.toggle('hidden', !kind);
   const trigger = document.querySelector('[data-attach-slot="image_refs"]');
+  trigger.disabled = refs.length >= referenceLimit(model) && !refs.some(ref => ref.missing);
+  trigger.title = trigger.disabled ? 'Reference limit reached for this model' : '';
   trigger.textContent = !kind ? '+ Reference' : !refs.length ? '+ Original picture' : swap ? '+ Character sheet' :
     kind === 'style_transfer' && refs.length === 1 ? '+ Style image' : '+ Reference';
   $('save-set').textContent = swap ? 'Save sheets' : 'Save set';
@@ -3474,9 +3491,12 @@ function restoreUpscale(values) {
     else el.value = values?.[el.id] ?? (el.options ? [...el.options].find(o => o.defaultSelected).value : el.defaultValue);
   }
 }
+function recommendedUpscaler(model) {
+  return model.upscale_route === 'I' && isFastModel(model);
+}
 function upscaleGroup(model, compatible) {
   if (!compatible) return 'Unsupported';
-  if (model.model_type === 'fibo2_edit_turbo') return 'Recommended · Fibo reference editor';
+  if (recommendedUpscaler(model)) return 'Recommended · fast reference editor';
   if (model.upscale_route === 'I') return 'Reference editors';
   if (model.upscale_route === 'V') return 'Experimental · plain control';
   return 'Image to image · adjustable denoising';
@@ -3494,7 +3514,7 @@ function renderUpscaleControls() {
 }
 async function sendImageToAiUpscale(item) {
   const current = getActiveModelRecord();
-  if (current?.capabilities.ai_upscale && !current.capabilities.required_file) {
+  if (!state.lastModelByMode['AI Upscale'] && current?.capabilities.ai_upscale && !current.capabilities.required_file) {
     state.lastModelByMode['AI Upscale'] = current.model_type;
   }
   await sendImageToTask(item, 'image', 'AI Upscale', 'image_guide', false, true);

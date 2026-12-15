@@ -2,6 +2,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+import json
 import math
 import secrets
 import threading
@@ -103,6 +104,7 @@ class TileJob:
         count = len(xs) * len(ys)
         if settings["seed"] < 0:
             settings["seed"] = secrets.randbits(31)
+        export_settings = settings.copy()
         settings["resolution"] = f"{tw}x{th}"
         ref = bool(settings.get("image_refs"))
         source = settings["image_refs"][0] if ref else settings["image_guide"]
@@ -162,5 +164,16 @@ class TileJob:
             canvas.save(staged)
             if self.cancel_requested:
                 return cancelled
-            staged.replace(final)
+            metadata = self.session.prepare_settings_for_export(export_settings)
+            sidecar = staged.with_suffix(".json")
+            sidecar.write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
+            if self.cancel_requested:
+                return cancelled
+            # Publish the image last so gallery readers always see its metadata.
+            sidecar.replace(final.with_suffix(".json"))
+            try:
+                staged.replace(final)
+            except OSError:
+                final.with_suffix(".json").unlink(missing_ok=True)
+                raise
             return SimpleNamespace(success=True, generated_files=[str(final)])

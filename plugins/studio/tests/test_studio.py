@@ -36,6 +36,7 @@ class StudioTests(TestCase):
             "guidance_scale": 1, "custom_settings": {"style": "plain"},
             "batch_size": 2, "repeat_generation": 4,
         }
+        self.session.prepare_settings_for_export.side_effect = lambda settings: dict(settings, type="WanGP")
         self.session.get_model_settings.return_value = {"content": {"repeat_generation": 4, "batch_size": 3}}
         self.session.merge_settings_with_defaults.side_effect = lambda settings: {
             **self.session.get_default_settings.return_value, **settings,
@@ -1321,7 +1322,16 @@ class StudioTests(TestCase):
                 self.assertEqual(service._jobs[job["id"]]["status"], "cancelled" if cancel else "done")
             self.assertEqual(self.session.submit_task.call_count, 4)
             self.assertEqual(len(list(Path(directory).glob("*.png"))), 1)
-            with Image.open(service._jobs[job["id"]]["outputs"][0]) as img:
+            result = Path(service._jobs[job["id"]]["outputs"][0])
+            restored = service.image_settings(result.name, str(result.stat().st_mtime_ns))
+            self.assertEqual(restored["task"], "AI Upscale")
+            self.assertEqual(restored["model_type"], "edit")
+            self.assertEqual(restored["resolution"], "768x768")
+            self.assertEqual(restored["attachments"]["image_guide"]["path"], guide["path"])
+            self.assertTrue(restored["upscale_tiled"])
+            self.assertGreaterEqual(restored["seed"], 0)
+            self.assertEqual(restored["seed"], self.session.submit_task.call_args.args[0]["seed"])
+            with Image.open(result) as img:
                 self.assertEqual(img.size, (768, 768))
                 self.assertEqual(img.getpixel((0, 0))[0], 40)
                 self.assertEqual(img.getpixel((767, 767))[0], 160)
@@ -1380,6 +1390,7 @@ class StudioTests(TestCase):
             settings, _, _ = service._prepare_settings(self.session, data)
             self.assertEqual(settings["image_refs"], [src["abs_path"], sheet["abs_path"]])
             self.assertEqual(settings["video_prompt_type"], "KI")
+            self.assertGreater(int(settings["resolution"].split("x")[0]), 640)
             self.assertEqual(settings["sample_solver"], "viggle_v02")
             self.assertEqual(settings["num_inference_steps"], 6)
             self.assertEqual(settings["guidance_scale"], 1)
@@ -1395,6 +1406,69 @@ class StudioTests(TestCase):
             restored = service.image_settings(result.name, str(result.stat().st_mtime_ns))
             self.assertEqual(restored["task"], "Character Swap")
             self.assertEqual([r["path"] for r in restored["attachments"]["image_refs"]], refs)
+
+    @patch("plugins.studio.service.threading.Thread")
+    def test_single_upscale_restore(self, thread):
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            md = self.session.get_model_def.return_value
+            md.update(image_ref_choices={"choices": [["Reference", "I"]]})
+            md["metadata"]["media_inputs"] = {"image": {"reference": True}}
+            src = service.upload_attachment("scene.png", _png_bytes((320, 320)))
+            data = dict(model_type="edit", task_name="AI Upscale", prompt="Keep ink.", seed=42,
+                        upscale_scale=2.5, upscale_detail="faithful", upscale_preserve=["style"],
+                        attachments={"image_guide": src["path"]})
+            result = Path(directory) / "single.png"
+            result.write_bytes(_png_bytes((800, 800)))
+            self.session.submit_task.return_value.result.return_value = SimpleNamespace(
+                success=True, generated_files=[str(result)])
+            service.generate(data)
+            submitted = self.session.submit_task.call_args.args[0]
+            result.with_suffix(".json").write_text(json.dumps(dict(submitted, type="WanGP")))
+            service._watch_job(*thread.call_args.kwargs["args"])
+            restored = service.image_settings(result.name, str(result.stat().st_mtime_ns))
+            self.assertEqual(restored["task"], "AI Upscale")
+            self.assertFalse(restored["upscale_tiled"])
+            for key in ("seed", "prompt", "upscale_scale", "upscale_detail", "upscale_preserve"):
+                self.assertEqual(restored[key], data[key])
+            self.assertEqual(list(restored["attachments"]), ["image_guide"])
+            self.assertEqual(restored["attachments"]["image_guide"]["path"], src["path"])
+
+    def test_reference_limits_and_presets(self):
+        from plugins.studio.service import _editor, PRESET_MEDIA_KEYS
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            md = self.session.get_model_def.return_value
+            md.update(image_ref_choices={"choices": [["Reference", "I"]]})
+            meta = md["metadata"]
+            meta["media_inputs"] = {"image": {"reference": True}}
+            for arch, limit in (("ming_image_0_1_design", 1), ("flux_dev_uso", 3),
+                                ("krea2_raw_edit", 2), ("minimax_p_h3_image", 8), ("qwen_image_21_7B", 10),
+                                ("flux_dev_kontext", 16), ("qwen_image_edit_20B", 16)):
+                self.assertEqual(_editor(dict(md, architecture=arch), meta)["limit"], limit)
+            md["image_ref_choices"]["choices"][0][0] = "Ordered Reference Images (up to 4)"
+            self.assertEqual(_editor(md, meta)["limit"], 4)
+            meta["media_inputs"]["image"]["max_references"] = 2
+            self.assertEqual(_editor(md, meta)["limit"], 2)
+            image = service.upload_attachment("source.png", _png_bytes((320, 320)))["path"]
+            stale = dict.fromkeys(PRESET_MEDIA_KEYS, "stale")
+            stale.update(audio_prompt_type="A", image_prompt_type="SE", video_prompt_type="VA")
+            self.session.get_model_settings.return_value = {"content": dict(stale, custom_settings={"style": "ink"})}
+            for task in ("AI Edit", "Edit with references", "AI Upscale", "Remove Background"):
+                md["matting"] = task == "Remove Background"
+                data = dict(model_type="edit", task_name=task, prompt="Adjust", preset_id="demo",
+                            attachments={"image_refs": [image]})
+                if task == "AI Upscale":
+                    data["attachments"] = {"image_guide": image}
+                elif not md["matting"]:
+                    with self.assertRaisesRegex(ValueError, "(up to|at most) 2"):
+                        service._prepare_settings(self.session, dict(data, attachments={"image_refs": [image]*3}))
+                settings = service._prepare_settings(self.session, data)[0]
+                self.assertFalse(settings.get("audio_prompt_type"))
+                self.assertEqual(set(settings) & PRESET_MEDIA_KEYS, {"image_refs"})
+                self.assertEqual(settings["custom_settings"]["style"], "ink")
+                if md["matting"]:
+                    self.assertEqual(settings["custom_settings"]["rgba"], "Enabled")
 
     def test_editor_routes_and_specialists(self):
         with TemporaryDirectory() as directory:
@@ -1417,6 +1491,7 @@ class StudioTests(TestCase):
             self.session.get_default_settings.return_value["prompt"] = "Fixed matte instruction"
             matte = settings("Remove Background")
             self.assertEqual(matte["custom_settings"]["rgba"], "Enabled")
+            self.assertEqual(matte["resolution"], "512x320")
             self.assertEqual(matte["prompt"], "Fixed matte instruction")
             md.pop("matting")
             md["architecture"] = "ming_image_0_1_design_layer"
@@ -1425,6 +1500,7 @@ class StudioTests(TestCase):
                       specialities=[{"name": "layer decomposition"}], image_ref_choices=None)
             md["metadata"]["media_inputs"] = {}
             layers = settings("Layer Decomposition")
+            self.assertEqual(layers["resolution"], "512x320")
             self.assertIn("image_guide", layers)
             self.assertNotIn("image_refs", layers)
             md.pop("specialities")

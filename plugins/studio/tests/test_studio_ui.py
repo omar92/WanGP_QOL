@@ -43,6 +43,15 @@ class StudioBrowserTests(TestCase):
         session.get_default_settings.return_value = dict(denoising_strength=0.75, switch_threshold=0.7)
         session.get_model_settings.return_value = {"settings": []}
         session.merge_settings_with_defaults.side_effect = lambda settings: dict(settings)
+        definitions = {"demo": session.get_model_def.return_value}
+        for name in ("rapid_turbo", "cutout", "regular"):
+            meta = dict(model_type=name, main_output=["image"], availability={"status": "available"},
+                        media_inputs={"image": {"reference": True}})
+            session.list_model_metadata.return_value.append(meta)
+            definitions[name] = dict(metadata=meta, model_type=name, no_lora=True, matting=name == "cutout",
+                                     image_ref_choices={"choices": [["Main", "KI"], ["References", "I"]]},
+                                     max_image_refs=2)
+        session.get_model_def.side_effect = definitions.get
         self.service = StudioService(session_override=session, outputs_dir_override=str(root))
         self.session = session
         self.clip = encode_video([Image.new("RGB", (96, 64), c) for c in ("red", "blue", "green")], 6, lambda: False)
@@ -90,6 +99,77 @@ class StudioBrowserTests(TestCase):
             page.goto(f"http://127.0.0.1:{sock.getsockname()[1]}/")
         page.wait_for_function("window.state?.schemas.has('demo') && document.querySelectorAll('.media-card').length === 2")
         self.assertFalse(self.errors)
+
+    def open_image_action(self, action):
+        page = self.page
+        page.locator(".media-card", has_text="first.png").press("Enter")
+        button = page.locator(f'#lightbox [data-image-action="{action}"]')
+        button.locator("xpath=ancestor::*[contains(@class,'action-menu')][1]").locator(".menu-trigger").click()
+        button.click()
+        page.wait_for_function("!$('lightbox').open")
+
+    def submit_image(self):
+        with self.page.expect_response("**/api/generate") as response:
+            self.page.locator("#generate-btn").click()
+        self.assertTrue(response.value.ok, response.value.text())
+        self.assertFalse(self.errors)
+        return response.value.request.post_data_json, self.session.submit_task.call_args.args[0]
+
+    def test_ai_upscale_gallery(self):
+        self.open_image_action("ai-upscale")
+        page = self.page
+        page.select_option("#upscale-scale", "3")
+        page.wait_for_function("$('upscale-size').textContent.includes('240x240')")
+        payload, queued = self.submit_image()
+        self.assertEqual(payload["task_name"], "AI Upscale")
+        self.assertEqual(payload["model_type"], "rapid_turbo")
+        self.assertEqual(payload["upscale_scale"], 3)
+        self.assertEqual(payload["attachments"]["image_guide"], "first.png")
+        self.assertEqual(queued["video_prompt_type"], "I")
+        self.assertEqual(queued["resolution"], "240x240")
+        self.assertEqual(Path(queued["image_refs"][0]).name, "first.png")
+
+    def test_upscale_restore_and_remembered_model(self):
+        page = self.page
+        page.evaluate("state.lastModelByMode['AI Upscale'] = 'regular'")
+        self.open_image_action("ai-upscale")
+        page.wait_for_function("state.activeModel === 'regular'")
+        page.evaluate("""async () => restoreSettings({
+          task:'AI Upscale', media_type:'image', model_type:'regular', seed:123, prompt:'Keep ink.',
+          resolution:'208x208', fields:{}, controls:{}, loras:[], upscale_scale:2.6,
+          upscale_detail:'faithful', upscale_preserve:['style'], upscale_tiled:true,
+          attachments:{image_guide:{name:'first.png', path:'first.png'}}
+        }, {})""")
+        payload = page.evaluate("generationPayload()")
+        self.assertEqual(payload["upscale_scale"], 2.6)
+        self.assertTrue(payload["upscale_tiled"])
+        self.assertEqual(payload["upscale_preserve"], ["style"])
+        self.assertEqual(payload["upscale_detail"], "faithful")
+        self.assertEqual(payload["prompt"], "Keep ink.")
+        self.assertEqual(payload["seed"], 123)
+        self.assertEqual(payload["attachments"]["image_guide"], "first.png")
+        self.assertFalse(self.errors)
+
+    def test_ai_edit_ordered_references(self):
+        self.open_image_action("AI Edit")
+        page = self.page
+        page.locator(".media-card", has_text="second.png").drag_to(page.locator('[data-attach-slot="image_refs"]'))
+        page.wait_for_function("state.attachments.image_refs.length === 2")
+        self.assertTrue(page.locator('[data-attach-slot="image_refs"]').is_disabled())
+        page.fill("#prompt-input", "Use the lighting from image 2")
+        payload, queued = self.submit_image()
+        self.assertEqual(payload["task_name"], "AI Edit")
+        self.assertEqual(payload["attachments"]["image_refs"], ["first.png", "second.png"])
+        self.assertEqual([Path(p).name for p in queued["image_refs"]], ["first.png", "second.png"])
+        self.assertEqual(queued["video_prompt_type"], "KI")
+
+    def test_remove_background(self):
+        self.open_image_action("Remove Background")
+        payload, queued = self.submit_image()
+        self.assertEqual(payload["task_name"], "Remove Background")
+        self.assertEqual(payload["model_type"], "cutout")
+        self.assertEqual(payload["attachments"]["image_refs"], ["first.png"])
+        self.assertEqual(queued["custom_settings"]["rgba"], "Enabled")
 
     def test_add_creative_lora_to_grouped_preset(self):
         self.session.get_model_def.return_value["no_lora"] = False

@@ -4,7 +4,15 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
-## v0.21.0 (2026-12-15)
+## v0.21.1 (2026-12-15)
+
+- Added native WanGP JSON settings for blended PNGs and restored the AI Upscale workflow for both single-pass and tiled results, including source links, user prompt and detail controls.
+- Applied declared and verified image counts to model selection, reference input and generation. AI Upscale recommends fast reference editors and respects the remembered model.
+- Removed preset media from all tasks. Preserved other custom settings when enabling RGBA for Remove Background.
+- Kept small Layer Decomposition and Remove Background inputs at source scale while retaining Character Swap’s intentional 1 MP target.
+- Added backend regressions for restore, reference limits, preset isolation, RGBA and sizing. Added Playwright coverage for gallery upscale, remembered model and restore, ordered AI Edit references and Remove Background.
+
+## v0.21.0 (2026-12-15) · `3b4a112`
 
 **Image tool review and improvements**
 
