@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import io
 import json
 import subprocess
@@ -1288,7 +1289,12 @@ class StudioTests(TestCase):
             data = dict(model_type="edit", task_name="AI Upscale", upscale_scale=2,
                         attachments={"image_guide": guide["path"]}, upscale_tiled=True)
             self.assertEqual(service.preview_output(data)["count"], 4)
-            def submit(settings):
+            events = []
+            service.subscribe(events.append)
+            def submit(settings, callbacks):
+                callbacks.on_progress(SimpleNamespace(progress=50))
+                if self.session.submit_task.call_count == 1:
+                    callbacks.on_preview(SimpleNamespace(image=Image.new("RGB", (64, 64), "lime")))
                 self.assertEqual(settings["resolution"], "512x512")
                 target = Path(directory) / (settings["output_filename"] + ".png")
                 with Image.open(settings["image_guide"]) as img:
@@ -1310,3 +1316,15 @@ class StudioTests(TestCase):
                 self.assertEqual(img.getpixel((767, 767))[0], 160)
                 self.assertTrue(40 < img.getpixel((384, 0))[0] < 80)
             self.assertFalse(list(Path(directory).glob(".studio-tiles-*")))
+            frames = [event for event in events if event["type"] == "preview"]
+            self.assertEqual(len(frames), 9)  # four outlines, one native frame, four completed crops
+            self.assertTrue(all(event["id"] == job["id"] for event in frames))
+            def pixel(index, point):
+                with Image.open(io.BytesIO(base64.b64decode(frames[index]["image"].split(",")[1]))) as frame:
+                    self.assertEqual(frame.size, (768, 768))
+                    return frame.getpixel(point)
+            self.assertGreater(pixel(1, (100, 100))[1], 240)
+            self.assertAlmostEqual(pixel(3, (100, 100))[0], 40, delta=3)
+            self.assertAlmostEqual(pixel(-1, (710, 710))[0], 160, delta=3)
+            progress = [e["job"]["progress"] for e in events if e["type"] == "job" and e["job"]["status"] == "running"]
+            self.assertEqual(progress, [0, 12, 25, 37, 50, 62, 75, 87])

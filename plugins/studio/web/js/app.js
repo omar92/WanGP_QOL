@@ -907,7 +907,7 @@ function renderLivePreview() {
     $('download-result').href = 'api/file?download=true&path=' + encodeURIComponent(previewItem.path);
     $('star-result').textContent = starred.has(previewItem.path) ? '★' : '☆';
   }
-  $('preview-title').textContent = job ? `Generating · ${job.progress}%` : 'Preview';
+  $('preview-title').textContent = job ? `${job.phase === 'tiles' ? job.status_text : 'Generating'} · ${job.progress}%` : 'Preview';
   $('inspect').disabled = $('compare').disabled = !!job || !previewItem;
   updateView();
   if (!showVideo && liveVideo.hasAttribute('src')) {

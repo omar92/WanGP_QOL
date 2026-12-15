@@ -4,7 +4,14 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
-## v0.17.0 (2026-12-15)
+## v0.18.0 (2026-12-15)
+
+**Live AI Upscale tile previews**
+
+- Show the source while waiting, outline the active region, and place model previews and completed pieces in the full image. Report tile number and overall progress through existing job and preview events.
+- Extended the tile regression test to check live frames, completed regions, progress and cancellation.
+
+## v0.17.0 (2026-12-15) · `5c78a7a`
 
 **Dedicated AI Upscale task**
 

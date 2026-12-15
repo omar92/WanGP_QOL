@@ -27,6 +27,52 @@ def feather(size, left, top):
                                ramp(h, top).transpose(Image.Transpose.TRANSPOSE).resize(size))
 
 
+class TilePreview:
+    """Map one native job's frames and progress onto a shared, preview-only mosaic."""
+    def __init__(self, callbacks, mosaic, size, box, index, count):
+        self.callbacks = callbacks
+        self.mosaic = mosaic
+        w, h = size
+        x, y, right, bottom = box
+        self.box = (round(x * mosaic.width / w), round(y * mosaic.height / h),
+                    round(right * mosaic.width / w), round(bottom * mosaic.height / h))
+        self.index = index
+        self.count = count
+        self.finished = False
+        self.percent = -1
+
+    def on_progress(self, update):
+        if self.finished:
+            return
+        fraction = min(99, max(0, getattr(update, "progress", 0) or 0))
+        percent = int((100 * self.index + fraction) / self.count)
+        if percent <= self.percent:
+            return
+        self.percent = percent
+        self.callbacks.on_progress(SimpleNamespace(
+            phase="tiles", progress=percent, status=f"Rendering tile {self.index+1} of {self.count}"))
+
+    def on_preview(self, update):
+        from PIL import Image, ImageDraw
+        if self.finished:
+            return
+        frame = self.mosaic.copy()
+        x, y, right, bottom = self.box
+        image = getattr(update, "image", None)
+        if isinstance(image, Image.Image):
+            frame.paste(image.convert("RGB").resize((right-x, bottom-y)), (x, y))
+        draw = ImageDraw.Draw(frame)
+        draw.rectangle((x, y, right-1, bottom-1), outline="#112c30", width=4)
+        draw.rectangle((x, y, right-1, bottom-1), outline="#73f0ca", width=2)
+        self.callbacks.on_preview(SimpleNamespace(image=frame))
+
+    def finish(self, blended):
+        self.finished = True
+        x, y, right, bottom = self.box
+        self.mosaic.paste(blended.resize((right-x, bottom-y)), (x, y))
+        self.callbacks.on_preview(SimpleNamespace(image=self.mosaic.copy()))
+
+
 class TileJob:
     """A single cancellable Studio handle. Only the watcher thread waits on WanGP."""
     def __init__(self, session, settings, output_dir, callbacks, tile):
@@ -63,21 +109,25 @@ class TileJob:
             with Image.open(source) as img:
                 base = ImageOps.exif_transpose(img).convert("RGB").resize((w, h), Image.Resampling.LANCZOS)
             canvas = Image.new("RGB", (w, h))
+            scale = min(1, 1024 / max(w, h))
+            mosaic = base.resize((round(w * scale), round(h * scale)))
             for row, y in enumerate(ys):
                 for col, x in enumerate(xs):
                     if self.cancel_requested:
                         return cancelled
                     i = row * len(xs) + col
-                    self.callbacks.on_progress(SimpleNamespace(
-                        phase="tiles", progress=100 * i / count, status=f"Rendering tile {i+1} of {count}"))
+                    box = (x, y, x + tw, y + th)
+                    preview = TilePreview(self.callbacks, mosaic, base.size, box, i, count)
+                    preview.on_progress(None)
+                    preview.on_preview(None)
                     path = Path(tmp) / f"{i}.png"
-                    base.crop((x, y, x + tw, y + th)).save(path)
+                    base.crop(box).save(path)
                     key = "image_refs" if ref else "image_guide"
                     settings[key] = [str(path)] if ref else str(path)
                     prefix = "studioTile_" + uuid.uuid4().hex
                     settings["output_filename"] = prefix
                     try:
-                        handle = self.session.submit_task(settings.copy())
+                        handle = self.session.submit_task(settings.copy(), callbacks=preview)
                         with self.lock:
                             self.active = handle
                         if self.cancel_requested:
@@ -99,6 +149,7 @@ class TileJob:
                         left = xs[col-1] + tw - x if col else 0
                         top = ys[row-1] + th - y if row else 0
                         canvas.paste(tile, (x, y), feather(tile.size, left, top))
+                        preview.finish(canvas.crop(box))
                     finally:
                         # Only files named with this private per-tile token belong to us.
                         for artifact in self.root.glob(prefix + "*"):
