@@ -278,7 +278,7 @@ def _default_image_edit_mode(model_def: dict[str, Any]) -> str:
 
 def _default_outpaint_video_prompt_type(model_def: dict[str, Any]) -> str:
     values = {item["value"] for item in _video_edit_choices(model_def)}
-    for candidate in ("VG", "VU", "V"):
+    for candidate in ("VG", "GV", "V", "VU"):
         if candidate in values:
             return candidate
     return ""
@@ -760,13 +760,21 @@ class StudioService:
         )
         return best[0]
 
-    def resolve_video_length(self, duration_s: float, model_def: dict[str, Any]) -> int:
-        fps = float(model_def.get("fps") or 16)
+    @staticmethod
+    def _snap_video_length(frames: int, model_def: dict[str, Any]) -> int:
         minimum = int(model_def.get("frames_minimum") or 17)
         step = max(1, int(model_def.get("frames_steps") or 4))
-        raw = max(minimum, round(float(duration_s) * fps))
+        raw = max(minimum, int(frames))
         k = max(0, round((raw - minimum) / step))
-        return minimum + k * step
+        snapped = minimum + k * step
+        if snapped > MAX_VIDEO_LENGTH:
+            k_max = max(0, (MAX_VIDEO_LENGTH - minimum) // step)
+            snapped = min(MAX_VIDEO_LENGTH, minimum + k_max * step)
+        return snapped
+
+    def resolve_video_length(self, duration_s: float, model_def: dict[str, Any]) -> int:
+        fps = float(model_def.get("fps") or 16)
+        return self._snap_video_length(round(float(duration_s) * fps), model_def)
 
     # Uploads & Safe File Access ---------------------------------------------------------------------------------------------
     def upload_attachment(self, filename: str, data: bytes) -> dict[str, Any]:
@@ -817,6 +825,27 @@ class StudioService:
             raise ValueError("Unknown model.")
         media_type = _classify_media_type(model_def, model_def.get("metadata") or {})
         return self._resolve_output(payload, model_def, media_type)
+
+    def _probe_video_guide(self, raw_path: Any) -> tuple[int | None, bool]:
+        """Return (frame_count_or_none, has_audio) for a video attachment without full decode."""
+        if not raw_path:
+            return None, False
+        try:
+            path = self.resolve_safe_file(str(raw_path))
+            if _kind_from_suffix(path) != "video":
+                return None, False
+            import av
+            with av.open(str(path), options={"protocol_whitelist": "file"}) as clip:
+                has_audio = bool(clip.streams.audio)
+                stream = clip.streams.video[0] if clip.streams.video else None
+                if stream is None:
+                    return None, has_audio
+                frame_count = int(stream.frames or 0)
+                if frame_count <= 0 and stream.duration and stream.time_base and stream.average_rate:
+                    frame_count = round(float(stream.duration * stream.time_base) * float(stream.average_rate))
+                return (frame_count if frame_count > 0 else None), has_audio
+        except Exception:
+            return None, False
 
     def _guide_size(self, payload, media_type):
         slot = media_type + "_guide"
@@ -901,6 +930,10 @@ class StudioService:
                 video_length = int(video_length)
                 if not 1 <= video_length <= MAX_VIDEO_LENGTH:
                     raise ValueError(f"Video length must be between 1 and {MAX_VIDEO_LENGTH} frames.")
+            elif mode and (payload.get("attachments") or {}).get("video_guide"):
+                probed_frames, _ = self._probe_video_guide(payload["attachments"]["video_guide"])
+                if probed_frames:
+                    video_length = self._snap_video_length(probed_frames, model_def)
             settings["video_length"] = video_length or self.resolve_video_length(duration_s, model_def)
 
         return settings
@@ -984,6 +1017,8 @@ class StudioService:
         elif is_image_outpaint:
             if not caps["image_outpaint"] or not attachments.get("image_guide"):
                 raise ValueError("Image outpainting requires a supported model and a source image.")
+            if not prompt:
+                settings["prompt"] = "generate an image"
             src_path = attachment_path("image_guide", attachments["image_guide"])
             if caps["image_outpaint_native"]:
                 vgo = model_def.get("video_guide_outpainting") or ()
@@ -992,6 +1027,8 @@ class StudioService:
                 settings["video_prompt_type"] = _default_image_edit_mode(model_def) or "V"
                 settings["video_guide_outpainting"] = margins
                 settings["video_guide_outpainting_ratio"] = ratio
+                if "denoising_strength" in defaults:
+                    settings["denoising_strength"] = 1.0
             else:
                 padded_path, mask_path = self._build_padded_outpaint_inputs(
                     Path(src_path), ratio, margins, settings["resolution"],
@@ -1038,8 +1075,20 @@ class StudioService:
         elif is_video_outpaint:
             if not caps["video_outpaint"] or not attachments.get("video_guide"):
                 raise ValueError("Video outpainting requires a supported model and a source video.")
+            if not prompt:
+                settings["prompt"] = "generate a video"
             settings["video_guide"] = attachment_path("video_guide", attachments["video_guide"])
             settings["video_prompt_type"] = _default_outpaint_video_prompt_type(model_def)
+            if "denoising_strength" in defaults:
+                settings["denoising_strength"] = 1.0
+            if "force_fps" in defaults:
+                settings["force_fps"] = "control"
+            if not attachments.get("audio_guide"):
+                audio_choices = _declared_choice_values(model_def.get("audio_prompt_type_sources"))
+                if any("K" in str(choice) for choice in audio_choices):
+                    _, has_audio = self._probe_video_guide(attachments["video_guide"])
+                    if has_audio:
+                        settings["audio_prompt_type"] = "K"
             if "h3_mask_mode" in custom_defaults:
                 settings.setdefault("custom_settings", {})["h3_mask_mode"] = "grouped_rows"
             settings["video_guide_outpainting_ratio"] = ratio

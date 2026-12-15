@@ -376,7 +376,7 @@ class StudioTests(TestCase):
                 "video_outpaint_mode": "margins", "video_outpaint_margins": "25 25 25 25",
                 "attachments": {"video_guide": guide["path"]},
             })
-            self.assertEqual(s_h3["video_prompt_type"], "VU")
+            self.assertEqual(s_h3["video_prompt_type"], "GV")
             self.assertEqual(s_h3["custom_settings"]["h3_mask_mode"], "grouped_rows")
             self.assertEqual(s_h3["video_guide_outpainting"], "25 25 25 25")
             self.assertEqual(s_h3["video_guide_outpainting_ratio"], "")
@@ -1081,3 +1081,68 @@ class StudioTests(TestCase):
             self.assertEqual(delivered[-1]["job"]["status"], "done")
 
         asyncio.run(run())
+
+    def test_video_and_image_outpaint_mediaflow_parity(self):
+        h3_def = {
+            "metadata": {"main_output": ["video"], "media_inputs": {"video": {"control": True}}},
+            "video_guide_outpainting": [0],
+            "guide_custom_choices": {"choices": [["In-Context Guide", "VU"], ["Denoise Control Video", "GV"]]},
+            "audio_prompt_type_sources": {"selection": ["", "AS", "KS"]},
+            "frames_minimum": 17,
+            "frames_steps": 4,
+        }
+        self.session.get_model_def.return_value = h3_def
+        self.session.get_default_settings.return_value = {
+            "denoising_strength": 0.65,
+            "force_fps": "",
+            "custom_settings": {"h3_mask_mode": "shared_timestep"},
+        }
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            client = TestClient(create_app(service))
+            guide = service.upload_attachment("clip.mp4", b"video")
+            payload = {
+                "model_type": "h3",
+                "task_name": "Outpaint a video",
+                "video_outpaint_mode": "ratio",
+                "video_outpaint_ratio": "1:1",
+                "video_outpaint_margins": "0 0 50 50",
+                "prompt": "",
+                "attachments": {"video_guide": guide["path"]},
+            }
+            with patch.object(service, "_probe_video_guide", return_value=(49, True)):
+                readout = client.post("/api/output-size", json=payload).json()
+                s_audio, _, _ = service._prepare_settings(self.session, payload)
+            self.assertEqual(readout["video_length"], 49)
+            self.assertEqual(s_audio["video_length"], 49)
+            self.assertEqual(s_audio["video_prompt_type"], "GV")
+            self.assertEqual(s_audio["denoising_strength"], 1.0)
+            self.assertEqual(s_audio["force_fps"], "control")
+            self.assertEqual(s_audio["audio_prompt_type"], "K")
+            self.assertEqual(s_audio["custom_settings"]["h3_mask_mode"], "grouped_rows")
+            self.assertEqual(s_audio["prompt"], "generate a video")
+
+            with patch.object(service, "_probe_video_guide", return_value=(49, False)):
+                s_silent, _, _ = service._prepare_settings(self.session, {**payload, "prompt": "keep prompt"})
+            self.assertNotIn("audio_prompt_type", s_silent)
+            self.assertEqual(s_silent["prompt"], "keep prompt")
+
+            img_def = {
+                "metadata": {"main_output": ["image"], "media_inputs": {"image": {"control": True}}},
+                "video_guide_outpainting": [1, 2],
+                "guide_custom_choices_image": {"choices": [["Control", "VG"]]},
+            }
+            src = service.upload_attachment("still.png", _png_bytes((64, 64)))
+            self.session.get_model_def.return_value = img_def
+            self.session.get_default_settings.return_value = {"denoising_strength": 0.5}
+            s_img, _, _ = service._prepare_settings(self.session, {
+                "model_type": "ltx_img",
+                "task_name": "Outpaint image",
+                "video_outpaint_mode": "ratio",
+                "video_outpaint_ratio": "1:1",
+                "video_outpaint_margins": "0 0 50 50",
+                "prompt": "",
+                "attachments": {"image_guide": src["path"]},
+            })
+            self.assertEqual(s_img["denoising_strength"], 1.0)
+            self.assertEqual(s_img["prompt"], "generate an image")

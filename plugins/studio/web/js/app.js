@@ -511,12 +511,12 @@ function renderInspectorModel(schema) {
   const supportsLora = Boolean(schema.capabilities?.loras);
   loraBox.classList.toggle('hidden', !supportsLora);
   if (supportsLora) {
-    const available = (schema.loras || []).filter(file => !locked.some(f => f.file === file));
+    const available = schema.loras || [];
     $('lora-support-note').textContent = available.length ? `${available.length} available` : 'None installed';
     for (const name of available) {
       const opt = document.createElement('option');
       opt.value = name;
-      opt.textContent = name;
+      opt.textContent = name + (locked.some(f => f.file === name) ? ' (preset)' : '');
       loraSel.appendChild(opt);
     }
     $('lora-add-btn').disabled = available.length === 0;
@@ -631,9 +631,12 @@ function updateModifiedBadge(modelType) {
 function renderActiveLoras() {
   const list = $('active-loras');
   list.innerHTML = '';
+  const profile = activeProfile();
+  if (profile) for (const f of inheritedRows(profile)) list.appendChild(presetLoraRow(profile, f));
   state.loras.forEach((entry, idx) => {
     const row = document.createElement('div');
     row.className = 'lora-row';
+    row.dataset.origin = activeProfile()?.loras?.some(l => l.file === entry.file) ? 'preset' : 'added';
     row.innerHTML = `
       <div class="section-head">
         <span class="media-title">${escapeHtml(entry.file)}</span>
@@ -1549,7 +1552,24 @@ function bindEvents() {
   setupProfiles();
   $('lora-add-btn').addEventListener('click', () => {
     const file = $('lora-select').value;
-    if (!file || state.loras.some((l) => l.file === file)) return;
+    if (!file) return;
+    const profile = activeProfile();
+    const presetRow = profile && inheritedRows(profile).find(f => f.file === file);
+    if (presetRow) {
+      // Adding a LoRA that is part of the preset overrides that preset entry
+      // in place (strength kept) instead of creating a duplicate row.
+      patch.edits = patch.edits.filter(e => e.index !== presetRow.index);
+      patch.edits.push({index:presetRow.index, file, strength:presetRow.strength});
+      rememberWork();
+      renderActiveLoras();
+      renderActiveModelBar();
+      toast('Preset LoRA overridden: ' + file + ' (strength kept, adjust or reset it below)');
+      return;
+    }
+    if (state.loras.some((l) => l.file === file)) {
+      toast('LoRA already added: ' + file);
+      return;
+    }
     state.loras.push({ file, multiplier: 1.0 });
     renderActiveLoras();
   });
@@ -2075,15 +2095,18 @@ function renderPresetPrompts(p) {
   }
 }
 function renderInherited(p) {
-  const box = $('profile-info');
-  box.textContent = p.name;
-  const base = presetBase(p);
-  for (const f of inheritedRows(p)) {
+  $('profile-info').textContent = p.name;
+}
+function presetLoraRow(p, f) {
+    const base = presetBase(p);
     const row = document.createElement('div');
     row.className = 'lora-row preset-part';
+    row.dataset.origin = 'preset';
     const old = base.edits.find(e => e.index === f.index && e.file === f.file);
     const initialValue = old?.strength ?? f.original;
-    const changed = !!old?.removed !== f.removed || (!f.removed && initialValue !== f.strength);
+    const edit = patch.edits.find(e => e.index === f.index && e.file === f.file);
+    const changed = !!old?.removed !== f.removed || (!f.removed && initialValue !== f.strength) ||
+      (!!edit && !edit.removed && !old) || (!!edit && !!old && edit.strength !== old.strength);
     row.innerHTML = '<div class="section-head"><span></span><button class="small-btn" type="button"></button></div><strong></strong><div class="muted"></div>';
     row.querySelector('span').textContent = 'Preset · ' + (f.removed ? 'Removed' : f.status) + (changed ? ' · Override' : '');
     row.querySelector('strong').textContent = f.file;
@@ -2092,7 +2115,7 @@ function renderInherited(p) {
       patch.edits = patch.edits.filter(e => e.index !== f.index);
       if (edit) patch.edits.push({index:f.index,file:f.file,...edit});
       rememberWork();
-      if (redraw) renderInherited(p);
+      if (redraw) renderActiveLoras();
       renderActiveModelBar();
     }
     const remove = row.querySelector('button');
@@ -2105,16 +2128,16 @@ function renderInherited(p) {
     };
     if (!f.removed) {
       strengthControls(row,f.strength, v => {
-        set(v === f.original ? null : {strength:v},false);
-        row.querySelector('span').textContent = 'Preset · ' + f.status + (v !== initialValue || old?.removed ? ' · Override' : '');
+        set(v === f.original && !edit ? null : {strength:v},false);
+        row.querySelector('span').textContent = 'Preset · ' + f.status + ' · Override';
       });
     }
     const reset = document.createElement('button');
     reset.className = 'small-btn';
     reset.textContent = 'Reset to ' + (old?.removed ? 'removed' : initialValue);
     reset.onclick = () => set(old);
-    row.append(reset); box.append(row);
-  }
+    row.append(reset);
+    return row;
 }
 function strengthControls(row,value,change) {
   const group = document.createElement('div');

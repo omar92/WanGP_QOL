@@ -4,6 +4,28 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.13.1 (2026-12-15)
+
+**Outpaint parity with Media Flow (`GV` on MiniMax H3, denoising strength, source FPS/length/audio, neutral prompt)**
+
+- **MiniMax H3 video outpaint mode** (`plugins/studio/service.py`): `_default_outpaint_video_prompt_type()` now prioritizes `("VG", "GV", "V", "VU")`, selecting `GV` (*Denoise Control Video*) on MiniMax H3 FL2VA instead of `VU` (*In-Context Guide*).
+- **Full denoising, source FPS, frame count & audio preservation** (`plugins/studio/service.py`):
+  - Outpainting now sets `denoising_strength = 1.0` (video & native image outpaint) and `force_fps = "control"` (video outpaint) when supported by the model.
+  - Added `_probe_video_guide()` and `_snap_video_length()` so video outpaint automatically matches the source `video_guide`'s frame count (snapped to the model's `frames_minimum`/`frames_steps`) in both `/api/output-size` and job submission, and sets `audio_prompt_type = "K"` when the source clip has an audio track and the model supports control-video audio preservation.
+  - Empty prompts during outpainting now fall back to `"generate a video"` / `"generate an image"` instead of an empty string.
+- **Tests**: 38 total (updated `test_video_outpaint_ltx_minimax_and_fasth3_rejection` and added `test_video_and_image_outpaint_mediaflow_parity`).
+
+---
+
+## v0.13.0 (2026-12-15)
+
+**One LoRA section, preset overrides**
+
+- Preset LoRAs and added LoRAs now live in one section, each LoRA its own row, labelled `Preset` or `Custom` so the origin is always clear.
+- The add dropdown no longer hides preset LoRAs (they are marked `(preset)`); adding one overrides the preset entry in place, keeping its strength, instead of creating a duplicate. Removed preset LoRAs come back as overrides the same way, and Reset returns the preset value.
+
+---
+
 ## v0.12.0 (2026-12-15)
 
 - Added separate editable preset prompts and negative prompts, removable preset LoRAs, numeric and slider controls, schedule scaling and missing-file recovery.
