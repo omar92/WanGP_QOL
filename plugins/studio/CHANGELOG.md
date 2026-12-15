@@ -4,7 +4,16 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
-## v0.19.1 (2026-12-15)
+## v0.20.0 (2026-12-15)
+
+**Image editing and Viggle shortcuts**
+
+- Added one-click AI Edit and new preview and lightbox Edit actions for Viggle Character Swap, Quick Edit with Viggle Turbo, Style Transfer, Layer Decomposition and Remove Background.
+- Added role-based references, ordered character sheets, layout warnings, reusable sheet sets, an editable swap prompt builder and direct accelerator profile choices. The composer shows installation status, source framing, recommended area and applicable controls.
+- Added native per-task input mapping, model filtering and validation, automatic source comparison and task restoration using local source links. Updated catalog, size preview and generation fields.
+- Added regression tests for Viggle ordering, defaults and restore, editor routing, reference limits, style prompts, layer decomposition and RGBA cutouts.
+
+## v0.19.1 (2026-12-15) · `c74ecb4`
 
 **Model-specific AI Upscale recommendations**
 

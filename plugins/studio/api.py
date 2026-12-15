@@ -40,6 +40,7 @@ class GenerateRequest(BaseModel):
     image_controls: dict[str, Any] = Field(default_factory=dict, max_length=64)
     reference_mode: str = ""
     task_name: str = ""
+    edit_size: str = Field(default="source", pattern="^(source|model)$")
     upscale_scale: float = Field(default=2, gt=1, allow_inf_nan=False)
     upscale_tiled: bool = False
     upscale_detail: str = Field(default="balanced", pattern="^(faithful|balanced|creative)$")

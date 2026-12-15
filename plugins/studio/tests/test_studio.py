@@ -1364,3 +1364,68 @@ class StudioTests(TestCase):
             plan = service.preview_output(dict(data, upscale_scale=4, attachments={"image_guide": wide["path"]}))
             self.assertEqual(plan["resolution"], "9216x1024")
             self.assertFalse(plan["warnings"])
+
+    def test_viggle_character_swap_order_settings_and_restore(self):
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            md = self.session.get_model_def.return_value
+            md.update(qwen21_variant="viggle_image_swap", resolution_budget="1024x1024",
+                      image_ref_choices={"choices": [["Picture then sheets", "KI"]]})
+            md["metadata"]["media_inputs"] = {"image": {"reference": True}}
+            src = service.upload_attachment("scene.png", _png_bytes((640, 480)))
+            sheet = service.upload_attachment("sheet.png", _png_bytes((768, 512)))
+            refs = [src["path"], sheet["path"]]
+            data = dict(model_type="swap", task_name="Character Swap", prompt="Replace the person on the left.",
+                        quality="high", attachments={"image_refs": refs, "image_mask": "old.png"})
+            settings, _, _ = service._prepare_settings(self.session, data)
+            self.assertEqual(settings["image_refs"], [src["abs_path"], sheet["abs_path"]])
+            self.assertEqual(settings["video_prompt_type"], "KI")
+            self.assertEqual(settings["sample_solver"], "viggle_v02")
+            self.assertEqual(settings["num_inference_steps"], 6)
+            self.assertEqual(settings["guidance_scale"], 1)
+            self.assertNotIn("image_mask", settings)
+            with self.assertRaisesRegex(ValueError, "character sheet"):
+                service._prepare_settings(self.session, dict(data, attachments={"image_refs": refs[:1]}))
+            with self.assertRaisesRegex(ValueError, "compatible model"):
+                service._prepare_settings(self.session, dict(data, task_name="AI Edit"))
+            result = Path(directory) / "swap.png"
+            result.write_bytes(_png_bytes())
+            result.with_suffix(".json").write_text(json.dumps({"type": "WanGP", **settings}))
+            service._save_sources(result, {"edit_task": "Character Swap", "image_refs": refs})
+            restored = service.image_settings(result.name, str(result.stat().st_mtime_ns))
+            self.assertEqual(restored["task"], "Character Swap")
+            self.assertEqual([r["path"] for r in restored["attachments"]["image_refs"]], refs)
+
+    def test_editor_routes_and_specialists(self):
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            md = self.session.get_model_def.return_value
+            md.update(image_ref_choices={"choices": [["Main", "KI"], ["Reference", "I"]]}, architecture="fibo2_edit_turbo")
+            md["metadata"]["media_inputs"] = {"image": {"reference": True}}
+            image = service.upload_attachment("source.png", _png_bytes((512, 320)))["path"]
+            data = dict(model_type="editor", task_name="AI Edit", prompt="Change the sky", attachments={"image_refs": [image]})
+            def settings(task, refs=None):
+                return service._prepare_settings(self.session, dict(data, task_name=task,
+                    attachments={"image_refs": refs or [image]}))[0]
+            self.assertEqual(settings("AI Edit")["resolution"], "512x320")
+            with self.assertRaisesRegex(ValueError, "style reference"):
+                settings("Style Transfer")
+            self.assertIn("style of image 2", settings("Style Transfer", [image, image])["prompt"])
+            with self.assertRaisesRegex(ValueError, "up to 4"):
+                settings("AI Edit", [image]*5)
+            md["matting"] = True
+            self.session.get_default_settings.return_value["prompt"] = "Fixed matte instruction"
+            matte = settings("Remove Background")
+            self.assertEqual(matte["custom_settings"]["rgba"], "Enabled")
+            self.assertEqual(matte["prompt"], "Fixed matte instruction")
+            md.pop("matting")
+            md["architecture"] = "ming_image_0_1_design_layer"
+            self.assertEqual(settings("Layer Decomposition")["video_prompt_type"], "KI")
+            md.update(architecture="qwen_image_layered_20B", guide_preprocessing={"selection": ["V"]},
+                      specialities=[{"name": "layer decomposition"}], image_ref_choices=None)
+            md["metadata"]["media_inputs"] = {}
+            layers = settings("Layer Decomposition")
+            self.assertIn("image_guide", layers)
+            self.assertNotIn("image_refs", layers)
+            md.pop("specialities")
+            self.assertEqual(settings("AI Edit")["video_prompt_type"], "V")

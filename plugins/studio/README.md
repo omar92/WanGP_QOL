@@ -70,6 +70,14 @@ Studio is organized as a focused 3-column workspace (with collapsible sidebars a
 - **Remake a video**: Viggle Remake workflow requiring source video + painted reference frames.
 
 ### 2. Image Mode
+
+Select **AI Edit** beside the preview to start from the displayed picture, or open **Edit** in the preview or lightbox. The original stays in slot 1. Use ↺ to replace it, drag subsequent references to reorder them, and click a thumbnail to inspect it. **Follow generation** opens a slider comparison against the original when the result is visible. **Recreate this** uses Studio’s local source links to recover the task and ordered inputs.
+
+- **AI Edit** accepts a change request and optional references. Assign character, style, background or object roles and use **Add reference instructions** to review the prompt. The picker groups fast, high-resolution, reference and control editors. The canvas preserves the source proportions and uses either the source size within budget or the model budget. Actual dimensions depend on native model behavior. Adjustable denoising appears for supported modes.
+- **Character Swap · Viggle** opens the dedicated Qwen Image 2.1 swap model. Add one 3:2 character sheet per person after the original. Use a portrait on the left and front, side and back full-body views on the right (1536×1024 recommended). The aspect warning checks shape only. Identify each person by clothing and position. **Build swap prompt** numbers the images in order and updates with sheet changes until you manually edit the text. **Enhance swap prompt** uses WanGP’s configured prompt enhancer. **Save sheets** stores links in this browser for reuse with a different original. Defaults are six steps, CFG 1 and Viggle Turbo at about 1 MP. The adapter is licensed for non-commercial research and evaluation.
+- **Quick Edit · Viggle Turbo** selects Qwen Image 2.1 base and its six-step v0.2.1 acceleration profile for general edits. Compatible Viggle and Pruna profiles appear as shortcuts with file status. Complex edits, more than three references and 2K output are unverified with Viggle Turbo.
+- **Style Transfer** expects the original followed by a style image. **Layer Decomposition** routes a single image to Ming Design-Layer or Qwen Layered. Describe visible layers from front to back or leave the prompt empty. **Remove Background** uses Fibo RMBG-3.0’s native prompt and transparent PNG output. Partial and missing models may need downloads.
+
 - **Text to image**: Generate images from prompt.
 - **Edit with references**: Multi-reference editing (`image_refs`) with reference drag-reordering, **Reference sets** (save/load sets in browser storage), and **Previous uploads** picker.
 - **Image to image**: Guided `image_guide` control / restyling with model-aware **Edit mode** and **Strength** (`denoising_strength`).
@@ -101,7 +109,7 @@ Quick workflows are grouped under consistent action bars in both the main Previe
   - **Tools ▾**: *Upscale / Interpolate* (grouped upscaler cards with output-quality stars, speed tags, best-for guidance, and Installed/Download-needed badges).
 - **For Images** — `[ Animate ]  [ Edit ▾ ]  [ Tools ▾ ]`:
   - **Animate**: Sends image straight to `Video → Animate an image`.
-  - **Edit ▾**: *Edit with references*, *Inpaint (paint mask)*, *Outpaint canvas*, *Image to image / Control*, *Turn into 3D*.
+  - **Edit ▾**: *AI Edit*, *Character Swap · Viggle*, *Quick Edit · Viggle Turbo*, *Style Transfer*, *Layer Decomposition*, *Remove Background*, *Edit with references*, *Inpaint (paint mask)*, *Outpaint canvas*, *Image to image / Control*, *Turn into 3D*.
   - **Tools ▾**: *Variations* (restores settings with `-1` seed), *Upscale / Face Refine*, *AI Upscale* (opens the dedicated image generation task using the displayed picture), *Crop & Resize* (interactive cropper with `Free`, `16:9`, `9:16`, `1:1`, `4:3`, `2.39:1` aspect locks, **Save copy**, and **Crop & Animate**).
 - **Universal Actions**: **Recreate this** (loads model, task, prompt, resolution, exact video frame count, LoRAs, outpaint/edit settings, and attached or missing-recoverable inputs across all media types), **Compare**, **Full size**, and **Delete** (safely moves media + `.json` / `.studio-sources` sidecars into `outputs/.studio-trash`).
 
@@ -141,6 +149,8 @@ Quick workflows are grouped under consistent action bars in both the main Previe
 | [`README.md`](README.md) / [`CHANGELOG.md`](CHANGELOG.md) | User/developer documentation and commit-by-commit version notes |
 
 ### REST & WebSocket Endpoints (`api.py`)
+
+For the image editors, **GET /api/catalog** exposes `editor` (kind, route, limit and optional swap prompt template) and task capabilities. **POST /api/output-size** and **POST /api/generate** accept `task_name` of `AI Edit`, `Character Swap`, `Style Transfer`, `Layer Decomposition` or `Remove Background`, with `model_type` and `attachments.image_refs` ordered original first. Set `edit_size` to `source` or `model` for AI Edit and Style Transfer. Studio maps the list to native reference or control inputs. Submit a prompt for AI Edit and Character Swap. The preview returns `source`, `resolution` and `edit_route`. Jobs include `edit_source` for comparison. Quick Edit uses AI Edit with a native preset.
 
 For **AI Upscale**, send `task_name="AI Upscale"`, `model_type`, `attachments.image_guide`, `upscale_scale` and `upscale_tiled` to **POST /api/output-size** or **POST /api/generate**. The size preview returns `source`, `resolution`, `route` and optional `tile` and `count`. The model catalog and preview expose `upscale_limits` with pixel budget, fallback flag, minimum, optional axis bounds and fixed sizes. The preview returns advisory messages in `warnings` for requests over recommended limits. Generation accepts `upscale_detail` (faithful, balanced or creative), `upscale_preserve` (a list of composition, style and identity), optional `prompt` and mode-dependent `denoising_strength`. Jobs expose `upscale_source` and `upscale_target`. **GET /api/catalog** reports `capabilities.ai_upscale`, `upscale_route`, pixel and dimension limits. The server routes the source to a selected-size reference (`I`) or a control image (`VG`, `GV`, `V`) and checks the generated dimensions.
 

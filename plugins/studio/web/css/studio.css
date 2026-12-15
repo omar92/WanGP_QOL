@@ -1337,3 +1337,15 @@ dialog.crop-dialog { width: min(880px, 95vw); }
 #upscale-size { display: block; font-size: 12px; line-height: 1.5; color: var(--accent); }
 #upscale-size.warn { color: var(--warn); }
 #upscale-controls input[type=checkbox] { vertical-align: middle; accent-color: var(--accent); }
+
+#editor-panel { font-size: 12px; line-height: 1.5; }
+#editor-title { color: var(--accent); font-size: 14px; }
+#editor-model { overflow-wrap: anywhere; }
+#editor-inputs, #editor-fast { display: grid; gap: 6px; min-width: 0; }
+#editor-inputs:empty, #editor-fast:empty { display: none; }
+.editor-role { display: grid; grid-template-columns: 72px minmax(0,1fr); align-items: center; gap: 8px; }
+.editor-role img { width: 72px; height: 54px; object-fit: contain; background: #111; border-radius: 6px; }
+.editor-role input, .editor-role select { width: 100%; padding: 6px; margin-top: 3px; }
+.editor-role small { display: block; color: var(--warn); }
+.menu-popover:has([data-image-action="AI Edit"]) { max-height: min(55vh, 420px); overflow-y: auto; min-width: 224px; }
+.menu-popover [data-image-action="Character Swap"] { color: var(--accent); }

@@ -432,6 +432,40 @@ def _upscale_route(md, meta):
     return "V" if "V" in modes else ""
 
 
+EDIT_TASKS = {"AI Edit": "ai_edit", "Character Swap": "character_swap", "Style Transfer": "style_transfer",
+              "Layer Decomposition": "layers", "Remove Background": "matting"}
+
+
+def _editor(md, meta):
+    if _classify_media_type(md, meta) != "image":
+        return {}
+    image = (meta.get("media_inputs") or {}).get("image") or {}
+    modes = _declared_choice_values(md.get("image_ref_choices"))
+    architecture = str(md.get("architecture") or md.get("model_type") or "")
+    kind = "general"
+    if md.get("qwen21_variant") == "viggle_image_swap":
+        kind = "swap"
+    elif md.get("matting"):
+        kind = "matte"
+    elif "decompos" in str(md.get("specialities", "")).lower() or architecture.endswith("_design_layer"):
+        kind = "layers"
+    route = next((m for m in ("KI", "I") if m in modes and image.get("reference")), "")
+    if not route:
+        route = _upscale_route(md, meta)
+    if kind == "layers" and not route and any(v["value"] == "V" for v in _image_edit_choices(md)):
+        route = "V"
+    if not route:
+        return {}
+    limit = MAX_REFERENCE_IMAGES
+    if image.get("single_reference") or kind in ("layers", "matte") or "V" in route:
+        limit = 1
+    elif architecture.startswith("fibo2"):
+        limit = 4
+    elif architecture.startswith("qwen_image_21") or kind == "swap":
+        limit = 10
+    return dict(kind=kind, route=route, limit=limit, swap_prompt=md.get("character_swap_prompt"))
+
+
 def _capabilities_for(model_def: dict[str, Any], metadata: dict[str, Any]) -> dict[str, bool]:
     inputs = metadata.get("media_inputs") or {}
     image = inputs.get("image", {})
@@ -443,7 +477,14 @@ def _capabilities_for(model_def: dict[str, Any], metadata: dict[str, Any]) -> di
     media_type = _classify_media_type(model_def, metadata)
     text_key = f"text_to_{media_type}"
     vgo = model_def.get("video_guide_outpainting") or ()
+    editor = _editor(model_def, metadata)
+    kind = editor.get("kind")
     return {
+        "ai_edit": kind == "general",
+        "style_transfer": kind == "general" and editor["limit"] > 1,
+        "character_swap": kind == "swap",
+        "layers": kind == "layers",
+        "matting": kind == "matte",
         "ai_upscale": bool(_upscale_route(model_def, metadata)),
         "required_file": bool((inputs.get("custom_file") or {}).get("required")),
         "fixed_steps": bool(model_def.get("lock_inference_steps")),
@@ -680,6 +721,7 @@ class StudioService:
                     "capabilities": _capabilities_for(model_def, meta),
                     "video_edit_modes": _video_edit_choices(model_def),
                     "image_edit_modes": _image_edit_choices(model_def),
+                    "editor": _editor(model_def, meta),
                     "upscale_route": _upscale_route(model_def, meta),
                     "max_width": model_def.get("max_width"),
                     "max_height": model_def.get("max_height"),
@@ -992,7 +1034,31 @@ class StudioService:
             warnings.append(f"{tw}x{th} is below this model’s recommended minimum.")
         return plan
 
+    def _edit_plan(self, payload, md):
+        task = payload["task_name"]
+        meta = md.get("metadata") or {}
+        caps = _capabilities_for(md, meta)
+        if not caps[EDIT_TASKS[task]] or caps["required_file"]:
+            raise ValueError(f"Select a compatible model for {task}.")
+        editor = _editor(md, meta)
+        refs = (payload.get("attachments") or {}).get("image_refs")
+        if not isinstance(refs, list) or not refs or not all(isinstance(r, str) and r for r in refs):
+            raise ValueError("Add the original picture first.")
+        if len(refs) > editor["limit"]:
+            raise ValueError(f"This editor accepts up to {editor['limit']} images including the original.")
+        w, h = self._guide_size({"attachments": {"image_guide": refs[0]}}, "image")
+        budget = _upscale_limits(md)["pixels"]
+        ratio = min(1, math.sqrt(budget / (w*h)))
+        if task in ("Character Swap", "Layer Decomposition", "Remove Background"):
+            ratio = math.sqrt(min(budget, 1024**2) / (w*h))
+        elif payload.get("edit_size") == "model":
+            ratio = math.sqrt(budget / (w*h))
+        width, height = _fit_dimensions_to_budget(round(w*ratio), round(h*ratio), md, upscale=True)
+        return dict(resolution=f"{width}x{height}", edit_route=editor["route"], source=f"{w}x{h}")
+
     def _resolve_output(self, payload, model_def, media_type):
+        if payload.get("task_name") in EDIT_TASKS:
+            return self._edit_plan(payload, model_def)
         if payload.get("task_name") == "AI Upscale":
             return self._upscale_plan(payload, model_def)
         """Resolve output geometry and timing without materializing masks or submitting jobs."""
@@ -1107,6 +1173,39 @@ class StudioService:
 
         # Apply attachments non-destructively according to model capabilities
         attachments = dict(payload.get("attachments") or {})
+        if "edit_route" in sizing:
+            edit_task = payload["task_name"]
+            route = sizing["edit_route"]
+            refs = attachments["image_refs"]
+            if len(refs) < 2 and edit_task in ("Character Swap", "Style Transfer"):
+                raise ValueError("Add a character sheet." if edit_task == "Character Swap" else "Add a style reference.")
+            for key in ("image_guide", "image_mask", "image_refs", "video_guide", "video_source"):
+                settings.pop(key, None)
+            settings.update(image_mode=1, image_prompt_type="", video_prompt_type=route)
+            attachments = {"image_guide": refs[0]} if "V" in route else {"image_refs": refs}
+            payload = dict(payload, reference_mode=route, image_edit_mode=route)
+            advanced.pop("denoising_strength", None)
+            if "G" not in route:
+                payload["denoising_strength"] = None
+            if edit_task == "AI Edit" and not prompt:
+                raise ValueError("Describe the change to make.")
+            if edit_task == "Character Swap":
+                settings.update(num_inference_steps=6, guidance_scale=1, sample_solver="viggle_v02")
+                for key in ("sample_solver", "num_inference_steps", "guidance_scale"):
+                    advanced.pop(key, None)
+                if not prompt:
+                    raise ValueError("Describe who to replace or build a swap prompt.")
+            elif edit_task == "Remove Background":
+                settings.update(prompt=defaults.get("prompt") or "Remove the background.", num_inference_steps=4,
+                                guidance_scale=1, custom_settings={"rgba": "Enabled"})
+                for key in ("rgba", "num_inference_steps", "guidance_scale"):
+                    advanced.pop(key, None)
+            elif edit_task == "Layer Decomposition" and not prompt:
+                settings["prompt"] = defaults.get("prompt") or "Decompose this image into 4 layers."
+            elif edit_task == "Style Transfer":
+                instruction = "Apply the style of image 2 to image 1. Preserve the composition and subjects of image 1."
+                if not prompt.startswith(instruction):
+                    settings["prompt"] = (instruction + " " + prompt).strip()
         if "route" in sizing:
             route = sizing["route"]
             source = attachments["image_guide"]
@@ -1492,6 +1591,8 @@ class StudioService:
                 "error": None,
                 "created_at": time.time(),
             }
+            if payload.get("task_name") in EDIT_TASKS:
+                record["edit_source"] = payload["attachments"]["image_refs"][0]
             if upscale:
                 record.update(upscale_source=payload["attachments"]["image_guide"], upscale_target=settings["resolution"])
             with self._lock:
@@ -1530,6 +1631,9 @@ class StudioService:
             sources = {key: value for key, value in payload.get("attachments", {}).items()
                        if key in ("image_refs", "image_guide", "image_mask", "image_start", "image_end",
                                   "video_source", "video_guide", "video_mask", "audio_guide") and value}
+            if payload.get("task_name") in EDIT_TASKS:
+                sources = {"edit_task": payload["task_name"], "image_refs": payload["attachments"]["image_refs"],
+                           "edit_size": payload.get("edit_size", "source")}
             if upscale:
                 sources = {k: settings[k] for k in ("image_refs", "image_guide") if settings.get(k)}
             if payload.get("task_name") in ("Outpaint image", "Outpaint a video"):
@@ -1862,7 +1966,11 @@ class StudioService:
 
         if media_type == "image":
             task = "Text to image"
-            if (has_src("image_guide") or sources.get("image_guide")) and is_outpainting:
+            if sources.get("edit_task") in EDIT_TASKS and caps.get(EDIT_TASKS[sources["edit_task"]]):
+                task = sources["edit_task"]
+            elif caps["character_swap"] and refs:
+                task = "Character Swap"
+            elif (has_src("image_guide") or sources.get("image_guide")) and is_outpainting:
                 task = "Outpaint image"
             elif has_src("image_mask") or saved.get("image_mode") == 2 or ("V" in flags and "A" in flags):
                 task = "Inpaint"
@@ -1908,7 +2016,7 @@ class StudioService:
             attachments["image_refs"] = [self._restore_source(path, ref, "image") for ref in (refs or [None])]
         for slot, expected in (("image_guide", "image"), ("image_mask", "image"), ("image_start", "image"), ("image_end", "image"),
                                ("video_source", "video"), ("video_guide", "video"), ("video_mask", ("image", "video")), ("audio_guide", "audio")):
-            if has_src(slot) or (task == "Inpaint" and slot in ("image_guide", "image_mask")):
+            if task not in EDIT_TASKS and (has_src(slot) or (task == "Inpaint" and slot in ("image_guide", "image_mask"))):
                 attachments[slot] = self._restore_source(path, sources.get(slot) or raw.get(slot), expected)
         duration_s = None
         if media_type == "video" and saved.get("video_length"):
@@ -1917,6 +2025,8 @@ class StudioService:
             duration_s = values["video_length"] / max(1.0, fps)
         extra: dict[str, Any] = {}
         if media_type == "image":
+            if task in EDIT_TASKS:
+                extra["edit_size"] = sources.get("edit_size", "source")
             if task == "Image to image":
                 if flags:
                     extra["image_edit_mode"] = flags

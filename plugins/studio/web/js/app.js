@@ -22,7 +22,11 @@ const CAP_REQUIREMENTS = [
   ['audio_guide', 'audio_drive', 'Audio Drive'],
 ];
 
+const editTasks = {'AI Edit':'ai_edit','Character Swap':'character_swap','Style Transfer':'style_transfer',
+  'Layer Decomposition':'layers','Remove Background':'matting'};
+function editKind() { return editTasks[task?.[0]]; }
 function slotCapKey(slot, targetTask = task) {
+  if (slot === 'image_refs' && editTasks[targetTask?.[0]]) return editTasks[targetTask[0]];
   if (slot === 'video_guide') {
     if (targetTask?.[0] === 'Remake a video') return 'remake';
     if (targetTask?.[0] === 'Outpaint a video') return 'video_outpaint';
@@ -157,6 +161,7 @@ const tasks = {
   ],
   image: [
     ['Text to image', [], []],
+    ...Object.keys(editTasks).map(name => [name, ['image_refs'], []]),
     ['Edit with references', ['image_refs'], []],
     ['AI Upscale', ['image_guide'], []],
     ['Image to image', ['image_guide'], ['image_refs']],
@@ -167,7 +172,7 @@ const tasks = {
   speech: [['Text to speech', [], []], ['Voice reference', ['audio_guide'], []]],
   '3d': [['Image to 3D', ['image_refs'], []], ['Text to 3D', [], []]],
 };
-const draftFields = ['prompt-input', 'neg-prompt-input', 'aspect-select', 'res-tier-select',
+const draftFields = ['editor-size','editor-strength','prompt-input', 'neg-prompt-input', 'aspect-select', 'res-tier-select',
   'duration-select', 'quality-select', 'seed-input', 'batch-select',
   'extend-keep-frames', 'video-edit-mode', 'video-edit-strength',
   'outpaint-ratio', 'outpaint-anchor', 'outpaint-top', 'outpaint-bottom', 'outpaint-left', 'outpaint-right'];
@@ -187,6 +192,7 @@ function saveDraft() {
     attachments: state.attachments,
     restored: state.restored,
     referenceMode: state.referenceMode,
+    builtPrompt: editKind() && $('prompt-input').dataset.built === $('prompt-input').value,
     upscale: isUpscale() ? upscaleValues() : undefined,
     outpaintMode,
     values: Object.fromEntries(draftFields.map(id => [id, $(id).value || $(id).dataset.pending || ''])),
@@ -203,27 +209,31 @@ function hasInput(slot) {
 function addReference(item, replace = null) {
   const refs = state.attachments.image_refs;
   const index = replace ? refs.indexOf(replace) : refs.findIndex(ref => ref.missing);
-  if (index >= 0) refs[index] = item;
+  if (index >= 0) refs[index] = {...item, role:refs[index].role, who:refs[index].who};
   else refs.push(item);
 }
 
 function modelCompatibility(model) {
   const caps = model.capabilities;
   const missing = [];
+  if (editKind() && !caps[editKind()]) missing.push('Does not support ' + task[0]);
+  if (task[0] === 'Text to image' && caps.character_swap) missing.push('Use Character Swap');
   if (task[0] === 'Text to 3D' && caps.ref_images) missing.push('Image reconstruction model');
   if (caps.required_file) missing.push('Requires a specialized input file');
   if (caps.remake && !task[1].includes('video_guide')) missing.push('Requires original video');
   if (!task[1].length && caps.text === false) missing.push('Requires media');
   for (const [slot, , label] of CAP_REQUIREMENTS) {
     const key = slotCapKey(slot);
-    if ((task[1].includes(slot) || hasInput(slot)) && !caps[key]) missing.push(key === 'ai_upscale' ? 'No plain control or selected-size reference mode' : 'No ' + label);
+    if (!(editKind() && slot === 'image_refs') && (task[1].includes(slot) || hasInput(slot)) && !caps[key]) missing.push(key === 'ai_upscale' ? 'No plain control or selected-size reference mode' : 'No ' + label);
   }
+  if (editKind() && model.editor?.limit && state.attachments.image_refs.length > model.editor.limit)
+    missing.push('Maximum ' + model.editor.limit + ' images including original');
   if (caps.single_reference && state.attachments.image_refs.length > 1) missing.push('One reference only');
   return { compatible: !missing.length, missing };
 }
 
 function isModelAvailable(model) {
-  return model.availability?.status === 'available';
+  return model?.availability?.status === 'available';
 }
 
 function isFastModel(model) {
@@ -245,7 +255,17 @@ function pickDefaultModel() {
   return candidates.sort((a, b) => score(b) - score(a))[0]?.model_type || null;
 }
 
+function syncBuiltPrompt() {
+  const input = $('prompt-input');
+  if (editKind() && input.dataset.built && input.value === input.dataset.built) {
+    input.value = state.attachments.image_refs.length > 1 ? buildEditPrompt() :
+      editKind() === 'character_swap' ? '' : editPromptBody();
+    input.dataset.built = input.value;
+  }
+}
+
 function inputsChanged() {
+  syncBuiltPrompt();
   saveDraft();
   rememberWork();
   const current = getActiveModelRecord();
@@ -326,6 +346,7 @@ function setMode(mode, name, restoredDraft) {
   }
   state.attachments = structuredClone(draft?.attachments || { image_refs: [] });
   for (const id of draftFields) $(id).value = draft?.values[id] ?? initial[id];
+  $('prompt-input').dataset.built = draft?.builtPrompt ? $('prompt-input').value : '';
   const editSel = $('video-edit-mode');
   if (draft?.values['video-edit-mode']) editSel.dataset.pending = draft.values['video-edit-mode'];
   else delete editSel.dataset.pending;
@@ -354,7 +375,7 @@ function setMode(mode, name, restoredDraft) {
 function renderActiveModelBar() {
   const m = getActiveModelRecord();
   const negative = m?.capabilities.negative !== false;
-  $('quality-select').disabled = Boolean(m?.capabilities.fixed_steps || state.presetId ||
+  $('quality-select').disabled = Boolean(['character_swap','matting'].includes(editKind()) || m?.capabilities.fixed_steps || state.presetId ||
     state.overridesByModel[tuningKey()]?.num_inference_steps != null);
   $('quality-select').title = $('quality-select').disabled ? 'Step count set by the model, preset or advanced controls' : '';
   $('neg-toggle-btn').disabled = !negative;
@@ -365,17 +386,19 @@ function renderActiveModelBar() {
   const lost = missingMask || state.attachments.image_refs.some(item => item.missing);
   renderProfileBar();
   const issue = state.loadingProfiles ? 'Reading presets…' : currentSchema() ? profileFailure(activeProfile()) || (missingLora(activeProfile()) ? 'Remove or replace missing LoRAs in Settings.' : '') : '';
-  const needsPrompt = task && !task[1].length && !$('prompt-input').value.trim() && !patch.prompts.prompt?.trim();
-  const message = issue || (missingMask ? 'Missing video mask · Replace or remove it.' : lost ? 'Missing reference · Select a replacement or remove the missing slot.' :
+  const needsPrompt = task && (!task[1].length || (editKind() === 'ai_edit' && !state.attachments.image_refs.slice(1).some(ref => ref.role))) && !$('prompt-input').value.trim() && !patch.prompts.prompt?.trim();
+  const editIssue = editKind() && hasInput('image_refs') && state.attachments.image_refs.length < 2
+    ? ({character_swap:'Add a character sheet.',style_transfer:'Add a style reference.'}[editKind()] || '') : '';
+  const message = issue || editIssue || (missingMask ? 'Missing video mask · Replace or remove it.' : lost ? 'Missing reference · Select a replacement or remove the missing slot.' :
     !m ? 'No matching model' : conflict || (missing.length
     ? 'Add ' + missing.map(row => row[2].toLowerCase()).join(' and ')
     : needsPrompt ? 'Write a prompt first' : ''));
   $('attention').textContent = uploading ? 'Uploading…' : message;
-  $('enhance-btn').disabled = enhancing || uploading > 0 || !!issue || lost || !state.schemas.has(state.activeModel);
+  $('enhance-btn').disabled = !!editIssue || (editKind() && (!hasInput('image_refs') || !!conflict)) || enhancing || uploading > 0 || !!issue || lost || !state.schemas.has(state.activeModel);
   $('generate-btn').disabled = Boolean(enhancing || submitting || uploading || message || (isUpscale() && !upscaleReady) || !state.schemas.has(state.activeModel));
   $('model-picker-btn').title = m?.description || 'Choose a model';
   $('active-model-name').textContent = m?.name || 'Choose model';
-  $('active-model-meta').textContent = m ? (isModelAvailable(m) ? 'Installed' : 'Download needed') : '';
+  $('active-model-meta').textContent = m ? (isModelAvailable(m) ? 'Installed' : m.availability?.status === 'partial' ? 'Partial download' : 'Download needed') : '';
 }
 
 function outputRequest() {
@@ -388,6 +411,11 @@ function outputRequest() {
     video_length: restoredFrames(),
     duration_s: parseFloat($('duration-select').value || '5'),
   };
+  if (editKind()) {
+    payload.attachments = {image_refs:state.attachments.image_refs.map(ref => ref.path)};
+    payload.edit_size = $('editor-size').value;
+    if (getActiveModelRecord()?.editor?.route?.includes('G')) payload.denoising_strength = +$('editor-strength').value;
+  }
   if (isUpscale()) {
     payload.attachments = { image_guide: state.attachments.image_guide?.path };
     payload.upscale_scale = upscaleScale();
@@ -424,7 +452,7 @@ const requestReadout = debounce(async (version, body, fps) => {
       renderActiveModelBar();
       return;
     }
-    const parts = [result.resolution];
+    const parts = [result.source ? result.source + ' → ' + result.resolution + ' target' : result.resolution];
     if (result.adjusted_from) parts.push('Adjusted from ' + result.adjusted_from);
     if (result.video_length) parts.push(result.video_length + 'f @ ' + fps + 'fps');
     $('computed-readout').textContent = parts.join(' · ');
@@ -461,6 +489,7 @@ function renderReadout() {
   const model = getActiveModelRecord();
   $('computed-readout').textContent = '';
   if (!model || !['image','video'].includes(state.mode)) return;
+  if (editKind() && !hasInput('image_refs')) return;
   const request = outputRequest();
   if (request.video_outpaint_mode === 'margins') {
     const key = state.mode + '_guide';
@@ -470,6 +499,7 @@ function renderReadout() {
 }
 
 function renderAttachmentChips() {
+  renderEditor();
   const container = $('attachment-chips');
   if (task?.[0] === 'Outpaint a video' || task?.[0] === 'Outpaint image') renderOutpaintPreview();
   container.innerHTML = '';
@@ -480,7 +510,7 @@ function renderAttachmentChips() {
     !task[2].includes('video_mask') || !caps.video_mask);
   $('recover-references').classList.toggle('hidden', ![...task[1], ...task[2]].includes('image_refs'));
   $('save-references').classList.toggle('hidden', !recovery);
-  $('save-set').disabled = !hasInput('image_refs') || uploading > 0;
+  $('save-set').disabled = !hasInput('image_refs') || uploading > 0 || (editKind() === 'character_swap' && state.attachments.image_refs.length < 2);
   $('save-references').disabled = !hasInput('image_refs') || !caps.ref_images || uploading > 0;
   $('paint-mask-btn').classList.toggle('hidden', !(task && task[1].includes('image_mask') && hasInput('image_guide')));
 
@@ -502,7 +532,7 @@ function renderAttachmentChips() {
       chip.replaceChildren();
       const replace = document.createElement('button');
       replace.type = 'button';
-      replace.textContent = slot === 'image_refs' ? 'Missing reference ' + label.split(' ')[1] : 'Missing ' + label;
+      replace.textContent = slot === 'image_refs' && !editKind() ? 'Missing reference ' + label.split(' ')[1] : 'Missing ' + label;
       replace.title = 'Choose replacement';
       replace.onclick = () => {
         state.pendingReplacement = fileObj;
@@ -540,7 +570,13 @@ function renderAttachmentChips() {
     }
   }
   state.attachments.image_refs.forEach((fileObj, idx) => {
-    addChip(`Ref ${idx + 1}`, 'image_refs', 'ref_images', fileObj, () => {
+    const label = editKind() ? editLabel(idx) : `Ref ${idx + 1}`;
+    addChip(label, 'image_refs', slotCapKey('image_refs'), fileObj, () => {
+      if (editKind() && !idx && state.attachments.image_refs.length > 1) {
+        state.attachments.image_refs[0] = {missing:true, name:'Original'};
+        inputsChanged();
+        return;
+      }
       state.attachments.image_refs.splice(idx, 1);
       inputsChanged();
     });
@@ -749,7 +785,7 @@ function renderModelPickerList() {
 
   const groupMap = new Map();
   for (const item of items) {
-    const family = isUpscale() ? upscaleGroup(item.model, item.compatible)
+    const family = editKind() ? editorGroup(item.model, item.compatible) : isUpscale() ? upscaleGroup(item.model, item.compatible)
       : item.model.family_label || item.model.family || 'Other';
     let group = groupMap.get(family);
     if (!group) {
@@ -801,6 +837,15 @@ function renderModelPickerList() {
       card.className = `model-card ${model.model_type === state.activeModel ? 'selected' : ''} ${compatible ? '' : 'incompatible'}`;
       const caps = model.capabilities || {};
       const badges = [];
+      if (editKind()) {
+        card.disabled = !compatible;
+        if (available) badges.push('<span class="badge ok">Installed</span>');
+        if (model.availability?.status === 'partial') badges.push('<span class="badge warn">Partially installed</span>');
+        if (compatible) {
+          badges.push('<span class="badge">' + model.editor.limit + ' images max</span>');
+          badges.push('<span class="badge">' + (model.upscale_limits.pixels / 1e6).toFixed(2) + ' MP</span>');
+        }
+      }
       if (isUpscale()) {
         card.disabled = !compatible;
         if (available) badges.push('<span class="badge ok">Installed</span>');
@@ -836,7 +881,7 @@ function renderModelPickerList() {
       if (caps.video_outpaint || caps.image_outpaint) badges.push('<span class="badge">Outpaint</span>');
       if (caps.loras) badges.push('<span class="badge">LoRA</span>');
       if (model.accelerated && model.accelerated !== 'none') badges.push('<span class="badge ok">Fast</span>');
-      if (!available) badges.push('<span class="badge warn">Download needed</span>');
+      if (!available && !(editKind() && model.availability?.status === 'partial')) badges.push('<span class="badge warn">Download needed</span>');
       if (!compatible) badges.push(`<span class="badge warn">${escapeHtml(missing.join(', '))}</span>`);
       card.innerHTML = `
         <div class="media-title">${escapeHtml(model.name || model.model_type)}</div>
@@ -1236,6 +1281,13 @@ function generationPayload() {
       .filter(field => !sliderOwns(field.key) && Object.hasOwn(changes, field.key))
       .map(field => [field.key, changes[field.key]])),
   };
+  if (editKind() && getActiveModelRecord()?.editor?.route?.includes('G')) delete payload.advanced_overrides.denoising_strength;
+  if (editKind() === 'character_swap' && !payload.prompt.trim()) payload.prompt = buildEditPrompt();
+  if (['ai_edit','style_transfer'].includes(editKind()) &&
+      state.attachments.image_refs.slice(1).some(ref => ref.role) &&
+      !payload.prompt.startsWith('Edit image 1.') && !payload.prompt.startsWith('Apply the style of image 2')) {
+    payload.prompt = buildEditPrompt();
+  }
   if (taskName === 'Extend a video') {
     const keepRaw = $('extend-keep-frames').value.trim();
     if (keepRaw) payload.keep_frames_video_source = parseInt(keepRaw, 10);
@@ -1253,6 +1305,7 @@ async function enhancePrompt() {
   const input = $('prompt-input');
   const button = $('enhance-btn');
   if (button.disabled) return;
+  if (!input.value.trim() && editKind() === 'character_swap') input.value = buildEditPrompt();
   if (!input.value.trim()) {
     input.focus();
     toast('Enter a prompt to enhance.');
@@ -1283,7 +1336,7 @@ async function enhancePrompt() {
     toast(error.message === 'Not Found' ? 'Restart Wan2GP to load the Studio prompt enhancer.' : error.message, 'error');
   } finally {
     enhancing = false;
-    button.textContent = '✦ Enhance prompt';
+    button.textContent = editKind() === 'character_swap' ? '✦ Enhance swap prompt' : '✦ Enhance prompt';
     renderActiveModelBar();
   }
 }
@@ -1342,10 +1395,11 @@ async function refreshGallery(outputName) {
     renderGallery();
     const output = state.gallery.find(item => item.name === outputName);
     if (output && $('follow').checked && visibleItems.includes(output)) {
-      const job = state.jobs.find(j => j.upscale_source && j.outputs?.some(f => f.split(/[\\/]/).pop() === outputName));
+      const job = state.jobs.find(j => (j.upscale_source || j.edit_source) && j.outputs?.some(f => f.split(/[\\/]/).pop() === outputName));
       if (job) {
-        compareItem = state.gallery.find(i => i.path === job.upscale_source) ||
-          {kind:'image', name:'Original', path:job.upscale_source};
+        const original = job.upscale_source || job.edit_source;
+        compareItem = state.gallery.find(i => i.path === original) ||
+          {kind:'image', name:'Original', path:original};
       }
       browseOutput(output);
       if (job) {
@@ -1491,6 +1545,7 @@ async function restoreSettings(saved, item) {
   const tier = Object.keys(STANDARD_RES[aspect]).find(key => STANDARD_RES[aspect][key] === resolution);
   const values = {
     ...initial,
+    'editor-size': saved.edit_size || 'source',
     'prompt-input': saved.prompt || '',
     'neg-prompt-input': saved.negative_prompt || '',
     'seed-input': String(saved.seed ?? -1),
@@ -1600,6 +1655,7 @@ function bindEvents() {
     button.onclick = () => imageAction(button);
   });
   $('inspect').onclick = () => openLightbox(previewItem);
+  $('edit-again').onclick = () => openEditor(previewItem, 'AI Edit');
   $('compare').onclick = () => {
     compareItem = compareItem ? null : previewItem;
     if (compareItem) toast('Choose a second result below.');
@@ -1613,6 +1669,14 @@ function bindEvents() {
     renderUpscaleControls();
     saveDraft();
     if (['upscale-tiled','upscale-scale','upscale-custom'].includes(event.target.id)) renderReadout();
+  };
+  $('editor-size').onchange = renderReadout;
+  $('build-edit').onclick = () => {
+    $('prompt-input').value = buildEditPrompt();
+    $('prompt-input').dataset.built = $('prompt-input').value;
+    saveDraft();
+    renderActiveModelBar();
+    $('prompt-input').focus();
   };
   $('task').onchange = () => setMode(state.mode, $('task').value);
   for (const id of draftFields) $(id).addEventListener('input', () => {
@@ -1647,6 +1711,7 @@ function bindEvents() {
     $('undo-enhance').classList.add('hidden');
   };
   $('prompt-input').addEventListener('input', () => {
+    delete $('prompt-input').dataset.built;
     $('undo-enhance').classList.toggle('hidden', $('prompt-input').value !== undoEnhancement?.enhanced);
     renderActiveModelBar();
   });
@@ -1902,11 +1967,13 @@ function setupLibrary() {
   }
   listSets();
   $('save-set').onclick = () => {
-    const name = prompt('Name this reference set')?.trim();
+    const name = prompt(editKind() === 'character_swap' ? 'Name these character sheets' : 'Name this reference set')?.trim();
     if (!name) return;
     if (refSets.some(set => set.name === name)) return toast('Choose a different set name.', 'error');
-    const refs = state.attachments.image_refs.map(({name,path}) => ({name,path}));
-    refSets.push({name,refs});
+    const sheets = editKind() === 'character_swap';
+    const refs = state.attachments.image_refs.slice(sheets ? 1 : 0).map(({name,path,role}) => ({name,path,role}));
+    if (!refs.length) return toast('Add a character sheet first.', 'error');
+    refSets.push({name,refs,sheets});
     saveJson('studio.referenceSets', refSets);
     listSets();
     toast('Saved reference set in this browser.');
@@ -1914,7 +1981,10 @@ function setupLibrary() {
   picker.onchange = () => {
     $('remove-set').classList.toggle('hidden', !picker.value);
     if (!picker.value) return;
-    state.attachments.image_refs = structuredClone(refSets[picker.value].refs);
+    const set = refSets[picker.value];
+    const refs = structuredClone(set.refs);
+    if (editKind() === 'character_swap' && set.sheets) refs.unshift(state.attachments.image_refs[0] || {missing:true,name:'Original'});
+    state.attachments.image_refs = refs;
     inputsChanged();
   };
   $('remove-set').onclick = () => {
@@ -2062,7 +2132,7 @@ function decorateReference(chip, img, file, slot, label) {
     const refs = state.attachments.image_refs;
     const from = Number(e.dataTransfer.getData('application/x-studio-index'));
     const to = refs.indexOf(file);
-    if (!refs[from] || to < 0) return;
+    if (!refs[from] || to < 0 || (editKind() && (!from || !to))) return;
     refs.splice(to, 0, refs.splice(from, 1)[0]);
     inputsChanged();
   };
@@ -2132,7 +2202,7 @@ function restoreWork(p, reset=false) {
   const saved = !reset && w?.revision === p.revision ? w : null;
   patch = structuredClone(saved?.patch || presetBase(p));
   state.loras = structuredClone(saved?.loras ?? p.loras ?? []);
-  if (p.refs?.length && [...task[1],...task[2]].includes('image_refs'))
+  if (!editKind() && p.refs?.length && [...task[1],...task[2]].includes('image_refs'))
     state.attachments.image_refs = structuredClone(saved?.refs ?? p.refs);
   return {...p.draft,...saved?.values};
 }
@@ -2698,6 +2768,7 @@ async function loadSchema(model, refresh = false) {
   } finally {
     if (request === schemaRequest) {
       state.loadingProfiles = false;
+      if (editKind()) renderEditor();
       $('profile-refresh').disabled = false;
       renderActiveModelBar();
       if ($('profiles').open) renderProfileBrowser();
@@ -2918,7 +2989,7 @@ function closeActionMenus() {
 }
 
 function setupActionMenus() {
-  document.addEventListener('click', (e) => {
+  document.addEventListener('click', async (e) => {
     const trigger = e.target.closest('.action-menu .menu-trigger');
     if (trigger) {
       e.stopPropagation();
@@ -2955,7 +3026,24 @@ function setupActionMenus() {
       const item = inLightbox ? state.lightboxItem : previewItem;
       closeActionMenus();
       if (!item) return;
-      if (action === 'edit-refs') sendImageToTask(item, 'image', 'Edit with references', 'image_refs');
+      if (action === 'viggle-turbo') {
+        const model = viggleBase();
+        if (!model) return toast('Qwen Image 2.1 base is unavailable.', 'error');
+        await sendImageToTask(item, 'image', 'AI Edit', 'image_refs', false, true);
+        if (task?.[0] !== 'AI Edit') return;
+        const original = state.attachments;
+        await selectModel(model.model_type);
+        if (state.attachments !== original || state.activeModel !== model.model_type) return;
+        const turbo = profiles().find(p => p.type === 'accelerator profile' && /viggle/i.test(p.name) && p.values.num_inference_steps === 6);
+        if (turbo && !profileFailure(turbo)) applyProfile(turbo, true);
+        else toast('Viggle six-step profile unavailable. Check the preset picker.', 'error');
+        state.attachments.image_refs = [{path:item.path,name:item.name}];
+        $('prompt-input').value = $('neg-prompt-input').value = '';
+        inputsChanged();
+        $('editor-panel').scrollIntoView({block:'center'});
+      }
+      else if (Object.hasOwn(editTasks, action)) await openEditor(item, action);
+      else if (action === 'edit-refs') sendImageToTask(item, 'image', 'Edit with references', 'image_refs');
       else if (action === 'inpaint') sendImageToTask(item, 'image', 'Inpaint', 'image_guide', true);
       else if (action === 'outpaint') sendImageToTask(item, 'image', 'Outpaint image', 'image_guide');
       else if (action === 'img2img') sendImageToTask(item, 'image', 'Image to image', 'image_guide');
@@ -2973,6 +3061,144 @@ function setupActionMenus() {
   });
 }
 
+async function openEditor(item, action) {
+  if (!item) return;
+  await sendImageToTask(item, 'image', action, 'image_refs', false, true);
+  if (task?.[0] !== action) return;
+  $('prompt-input').value = $('neg-prompt-input').value = '';
+  $('neg-prompt-input').classList.add('hidden');
+  renderActiveModelBar();
+  saveDraft();
+  $('editor-panel').scrollIntoView({block:'center'});
+}
+
+function viggleBase() {
+  return modelsForMode('image').find(m => m.capabilities.ai_edit && m.model_type === 'qwen_image_21_7B');
+}
+
+function editLabel(i) {
+  if (!i) return 'Original';
+  if (editKind() === 'character_swap') return 'Sheet ' + i;
+  if (editKind() === 'style_transfer' && i === 1) return 'Style';
+  return 'Ref ' + (i + 1);
+}
+
+function editorGroup(model, compatible) {
+  if (!compatible) return 'Unsupported';
+  if (editKind() === 'character_swap') return 'Viggle Image Swap';
+  if (editKind() === 'matting') return 'Background removal';
+  if (editKind() === 'layers') return 'Layer decomposition';
+  if (model.editor.route.includes('V')) return 'Control image';
+  if (model.upscale_limits.pixels >= 3840 * 2160) return 'High resolution';
+  return isFastModel(model) ? 'Fast editors' : 'Reference editors';
+}
+
+function editPromptBody() {
+  return $('prompt-input').value.trim().replace(/^Edit image 1\.\s*|^Apply the style of image 2 to image 1\. Preserve the composition and subjects of image 1\.\s*/, '')
+    .replace(/^(Use image \d+ as the (visual reference|character|style|background|object)\.\s*)+/, '');
+}
+
+function buildEditPrompt() {
+  const refs = state.attachments.image_refs.slice(1);
+  if (editKind() === 'character_swap') {
+    const template = getActiveModelRecord()?.editor?.swap_prompt;
+    const person = template?.person || 'Replace {who} in image 1 with the character from image {image}.';
+    return [...refs.map((ref,i) => person.replace('{image}', i + 2).replace('{who}', () =>
+      ref.who?.trim() || (refs.length === 1 ? 'the person' : 'person ' + (i + 1) + ' from the left'))),
+      template?.end || 'Preserve the pose, expression, lighting and background.'].join(' ');
+  }
+  const originalPrompt = editPromptBody();
+  const roles = refs.map((ref,i) => 'Use image ' + (i+2) + ' as the ' + (ref.role || 'visual reference') + '.');
+  if (editKind() === 'style_transfer') roles.shift();
+  return [editKind() === 'style_transfer' ? 'Apply the style of image 2 to image 1. Preserve the composition and subjects of image 1.' :
+    'Edit image 1.', ...roles, originalPrompt].filter(Boolean).join(' ');
+}
+
+function renderEditor() {
+  const kind = editKind();
+  const refs = state.attachments.image_refs;
+  const swap = kind === 'character_swap';
+  const model = getActiveModelRecord();
+  const editor = model?.editor;
+  const general = kind === 'ai_edit' || kind === 'style_transfer';
+  $('editor-panel').classList.toggle('hidden', !kind);
+  const trigger = document.querySelector('[data-attach-slot="image_refs"]');
+  trigger.textContent = !kind ? '+ Reference' : !refs.length ? '+ Original picture' : swap ? '+ Character sheet' :
+    kind === 'style_transfer' && refs.length === 1 ? '+ Style image' : '+ Reference';
+  $('save-set').textContent = swap ? 'Save sheets' : 'Save set';
+  if (!enhancing) $('enhance-btn').textContent = swap ? '✦ Enhance swap prompt' : '✦ Enhance prompt';
+  document.querySelector('.prompt-row').classList.toggle('hidden', kind === 'matting');
+  if (!kind) return;
+  $('editor-title').textContent = swap ? 'Viggle · Character Swap' : task[0];
+  $('editor-help').textContent = {
+    character_swap:'Add the original first, then one 3:2 sheet per person (1536×1024). Portrait on the left, front, side and back views on the right. A face photo alone won’t work. Non-commercial research and evaluation only.',
+    style_transfer:'Image 1 supplies the scene. Image 2 supplies the style. Add further references only if needed.',
+    ai_edit:'Describe the change to the original. Add optional references and assign their roles before building the prompt.',
+    layers:'Add one picture. Describe visible layers from front to back, or leave the prompt empty for the model default.',
+    matting:'Add one picture for a transparent PNG cutout. The model supplies its own prompt.'
+  }[kind];
+  $('prompt-input').placeholder = swap ? 'Describe who to replace or build the prompt above…' :
+    kind === 'layers' ? 'Optional layer instructions…' : kind === 'matting' ? 'Fixed background removal prompt' : 'What should change?';
+  const availability = isModelAvailable(model) ? 'Installed' : model?.availability?.status === 'partial' ? 'Partially installed · files needed' : 'Download needed';
+  $('editor-model').textContent = !editor?.route ? 'Choose an editor' :
+    [availability, swap ? '6 steps · CFG 1 · Viggle Turbo' : editor.route.includes('V') ? 'Control image' : 'Original aspect',
+      refs.length + '/' + editor.limit + ' images', (model.upscale_limits.pixels / 1e6).toFixed(2) + ' MP recommended'].join(' · ');
+  $('editor-size-row').classList.toggle('hidden', !general);
+  $('editor-strength-row').classList.toggle('hidden', !editor?.route?.includes('G'));
+  if (general && /viggle/i.test(activeProfile()?.name || '')) {
+    $('editor-model').textContent += ' · Viggle Turbo is best for simple edits with up to three images. 2K is unverified.';
+  }
+  const rows = $('editor-inputs');
+  rows.replaceChildren();
+  refs.forEach((ref,i) => {
+    if (!i || !ref.path || !general && !swap) return;
+    const row = document.createElement('label');
+    row.className = 'editor-role';
+    const img = new Image();
+    img.alt = editLabel(i);
+    const info = document.createElement('span');
+    info.textContent = editLabel(i) + ' · Image ' + (i + 1);
+    if (swap) {
+      const who = document.createElement('input');
+      who.placeholder = 'e.g. the person in red on the left';
+      who.value = ref.who || '';
+      who.oninput = () => { ref.who = who.value; syncBuiltPrompt(); saveDraft(); };
+      info.append(who);
+      img.onload = () => {
+        if (Math.abs(img.naturalWidth / img.naturalHeight - 1.5) > 0.06) {
+          const note = document.createElement('small');
+          note.textContent = 'Check sheet layout · expected 3:2';
+          info.append(note);
+        }
+      };
+    } else if (!(kind === 'style_transfer' && i === 1)) {
+      const role = document.createElement('select');
+      for (const value of ['visual reference','character','style','background','object']) role.add(new Option(value,value));
+      role.value = ref.role || 'visual reference';
+      role.onchange = () => { ref.role = role.value; syncBuiltPrompt(); saveDraft(); renderActiveModelBar(); };
+      info.append(role);
+    }
+    img.src = 'api/file?path=' + encodeURIComponent(ref.path);
+    row.append(img, info);
+    rows.append(row);
+  });
+  $('build-edit').classList.toggle('hidden', !(swap || general) || refs.length < 2);
+  $('build-edit').textContent = swap ? 'Build swap prompt' : 'Add reference instructions';
+  const fast = $('editor-fast');
+  fast.replaceChildren();
+  if (general && currentSchema()) {
+    for (const profile of profiles().filter(p => /viggle|pruna/i.test(p.name) && p.type !== 'personal')) {
+      const btn = document.createElement('button');
+      btn.className = 'small-btn';
+      btn.type = 'button';
+      btn.textContent = profile.name + ' · ' + fileStatus(profile);
+      btn.disabled = !!profileFailure(profile) || missingLora(profile);
+      btn.onclick = () => applyProfile(profile);
+      fast.append(btn);
+    }
+  }
+}
+
 function renderTaskControls() {
   const name = task?.[0] || '';
   const isEditTask = name === 'Edit a video' || name === 'Image to image';
@@ -2980,12 +3206,13 @@ function renderTaskControls() {
   $('extend-controls').classList.toggle('hidden', name !== 'Extend a video');
   $('video-edit-controls').classList.toggle('hidden', !isEditTask);
   $('video-outpaint-controls').classList.toggle('hidden', !isOutpaintTask);
-  $('aspect-select').closest('.chip-control')?.classList.toggle('hidden', isOutpaintTask || isUpscale() || !['video','image'].includes(state.mode));
-  $('res-tier-select').closest('.chip-control').classList.toggle('hidden', isUpscale() || !['video','image'].includes(state.mode));
+  $('aspect-select').closest('.chip-control')?.classList.toggle('hidden', isOutpaintTask || isUpscale() || !!editKind() || !['video','image'].includes(state.mode));
+  $('res-tier-select').closest('.chip-control').classList.toggle('hidden', isUpscale() || !!editKind() || !['video','image'].includes(state.mode));
   $('upscale-controls').classList.toggle('hidden', !isUpscale());
   $('upscale-size').classList.toggle('hidden', !isUpscale());
   $('computed-readout').classList.toggle('hidden', isUpscale());
   if (isUpscale()) renderUpscaleControls();
+  if (editKind()) renderEditor();
 
   if (isEditTask) {
     const sel = $('video-edit-mode');
@@ -3727,6 +3954,7 @@ async function init() {
     refreshGallery();
     const catData = await api('api/catalog');
     state.models = catData.models || [];
+    for (const btn of document.querySelectorAll('[data-image-action="viggle-turbo"]')) btn.disabled = !viggleBase();
     if (!state.models.some(m => m.capabilities.ai_upscale)) {
       for (const button of document.querySelectorAll('[data-image-action="ai-upscale"]')) {
         button.disabled = true;

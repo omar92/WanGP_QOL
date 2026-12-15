@@ -64,6 +64,20 @@
         </div>
       </div>
 
+      <div id="editor-panel" class="task-subpanel hidden">
+        <strong id="editor-title"></strong>
+        <div id="editor-help" class="muted"></div>
+        <div id="editor-inputs"></div>
+        <button type="button" id="build-edit" class="small-btn">Build prompt</button>
+        <div id="editor-model"></div>
+        <label class="chip-control" id="editor-size-row">Canvas
+          <select id="editor-size"><option value="source">Source size if it fits</option><option value="model">Model budget</option></select>
+        </label>
+        <label class="range-chip" id="editor-strength-row">Strength
+          <input type="range" id="editor-strength" min="0.05" max="1" step="0.01" value="0.65">
+        </label>
+        <div id="editor-fast"></div>
+      </div>
       <div class="prompt-row">
         <div class="prompt-inputs">
           <label for="prompt-input">Prompt</label>
@@ -284,10 +298,17 @@
           <input id="divider" type="range" min="0" max="100" value="50" class="hidden" aria-label="Comparison divider">
         </div>
         <div class="image-actions">
+          <button type="button" id="edit-again" class="small-btn image-only hidden" data-mode-required="image" data-cap-required="ai_edit">AI Edit</button>
           <button type="button" id="animate" class="small-btn image-only hidden">Animate</button>
           <div class="action-menu image-only hidden" id="image-edit-menu">
             <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Edit ▾</button>
             <div class="menu-popover hidden" role="menu">
+              <button type="button" role="menuitem" data-image-action="AI Edit" data-mode-required="image" data-cap-required="ai_edit">AI Edit</button>
+              <button type="button" role="menuitem" data-image-action="Character Swap" data-mode-required="image" data-cap-required="character_swap">Character Swap · Viggle</button>
+              <button type="button" role="menuitem" data-image-action="viggle-turbo">Quick Edit · Viggle Turbo</button>
+              <button type="button" role="menuitem" data-image-action="Style Transfer" data-mode-required="image" data-cap-required="style_transfer">Style Transfer</button>
+              <button type="button" role="menuitem" data-image-action="Layer Decomposition" data-mode-required="image" data-cap-required="layers">Layer Decomposition</button>
+              <button type="button" role="menuitem" data-image-action="Remove Background" data-mode-required="image" data-cap-required="matting">Remove Background</button>
               <button type="button" role="menuitem" data-image-action="edit-refs">Edit with references</button>
               <button type="button" role="menuitem" data-image-action="inpaint">Inpaint (paint mask)</button>
               <button type="button" role="menuitem" data-image-action="outpaint">Outpaint canvas</button>
@@ -495,6 +516,12 @@
           <div class="action-menu image-only hidden" id="lb-image-edit-menu">
             <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Edit ▾</button>
             <div class="menu-popover hidden" role="menu">
+              <button type="button" role="menuitem" data-image-action="AI Edit" data-mode-required="image" data-cap-required="ai_edit">AI Edit</button>
+              <button type="button" role="menuitem" data-image-action="Character Swap" data-mode-required="image" data-cap-required="character_swap">Character Swap · Viggle</button>
+              <button type="button" role="menuitem" data-image-action="viggle-turbo">Quick Edit · Viggle Turbo</button>
+              <button type="button" role="menuitem" data-image-action="Style Transfer" data-mode-required="image" data-cap-required="style_transfer">Style Transfer</button>
+              <button type="button" role="menuitem" data-image-action="Layer Decomposition" data-mode-required="image" data-cap-required="layers">Layer Decomposition</button>
+              <button type="button" role="menuitem" data-image-action="Remove Background" data-mode-required="image" data-cap-required="matting">Remove Background</button>
               <button type="button" role="menuitem" data-image-action="edit-refs">Edit with references</button>
               <button type="button" role="menuitem" data-image-action="inpaint">Inpaint (paint mask)</button>
               <button type="button" role="menuitem" data-image-action="outpaint">Outpaint canvas</button>
