@@ -4,7 +4,19 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
-## v0.30.0 (2026-12-15)
+## v0.31.0 (2026-12-15)
+
+**Batch A — Video parity**
+
+- **Match-source framing & length**: Extended `Match original` / `Original aspect · model budget` / `Custom` framing to `Animate an image`, `First and last frame`, `Edit a video`, `Remake a video`, and `Extend a video`. Defaulted `Edit a video`, `Remake a video`, and `Outpaint a video` duration to `Match source`, and added clear aspect/length mismatch and limit-clamping warnings in the readout.
+- **Clean video task handoff**: `sendVideoToTask`, `grabVideoFrame`, and `useLastFrame` now clear stale draft attachments/restored state and reset framing/duration defaults cleanly.
+- **Rich video & audio attachment chips**: Video chips show a hover-playable thumbnail, dimensions, duration, click-to-inspect preview modal, and replace button; audio chips include an inline `<audio controls>` audition player and duration.
+- **Auto-compare & synced video comparison**: Video Edit/Outpaint/Extend/Remake/postprocess results auto-compare against their source when following generation; two-video comparison in `#compare-banner` supports synced play/pause/seek/rate across both `Slider` and `Side by side` modes.
+- **Menu parity**: Added video `Variations`, `Remake a video` and `Grab current frame → AI Edit` in the video Edit/Tools menus (Preview & Lightbox), and `Use as end frame` / `Reference to video` in the image Edit menu.
+- **Custom duration & cached video metadata**: Added a `Custom…` seconds input constrained by per-model `frames_minimum`, `frames_maximum` (`frames_selection_maximum` / `sliding_window`), and `video_length_locked` bounds; probed and cached video `dimensions`, `duration_s`, `fps`, and `frames` in `/api/gallery`, `/api/upload`, and `GET /api/media-meta` for History cards and Lightbox details.
+- Added backend and Playwright UI regression tests in `tests/test_studio.py` and `tests/test_studio_ui.py`.
+
+## v0.30.0 (2026-12-15) · `6426a5d`
 
 - Added **Prompt History** (`History ▾` in the composer storing the last 20 submitted prompts in `localStorage`) and a **Copy prompt** button in the Lightbox.
 - Added a **?** **Shortcuts & Tips** modal dialog in the top bar (also opened with `?`).

@@ -1647,3 +1647,107 @@ class StudioTests(TestCase):
             self.assertFalse(self.service._download_needed("Lanczos"))
             self.assertIsNone(self.service._download_needed("Unknown processor"))
             self.assertTrue(self.service._download_needed("Test Processor"))
+
+    def test_video_source_framing_duration_bounds_and_warnings(self):
+        from shared.tinyvae.media import encode_video
+
+        clip = encode_video([Image.new("RGB", (96, 160), c) for c in ("red", "blue", "green")] * 11, 16, lambda: False)
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            md = self.session.get_model_def.return_value
+            md.update(
+                metadata={"main_output": ["video"], "media_inputs": {"image": {"start": True}, "video": {"control": True}}},
+                resolution_budget="1280x720",
+                fps=16,
+                frames_minimum=17,
+                frames_steps=4,
+                frames_selection_maximum=81,
+                guide_custom_choices={"choices": [["Control", "VG"]]},
+            )
+            portrait = service.upload_attachment("portrait.png", _png_bytes((512, 768)))["path"]
+            anim = service.preview_output({
+                "model_type": "example", "task_name": "Animate an image", "image_framing": "source",
+                "attachments": {"image_start": portrait},
+            })
+            self.assertEqual(anim["resolution"], "512x768")
+            self.assertEqual(anim["source"], "512x768")
+            anim_manual = service.preview_output({
+                "model_type": "example", "task_name": "Animate an image", "image_framing": "manual",
+                "aspect": "16:9", "resolution_tier": "720p", "attachments": {"image_start": portrait},
+            })
+            self.assertTrue(any("differs from source" in w for w in anim_manual.get("warnings", [])))
+
+            vid = service.upload_attachment("portrait_clip.mp4", clip.video)
+            self.assertEqual(vid["dimensions"], "96x160")
+            self.assertGreater(vid["duration_s"], 1.5)
+            edit_auto = service.preview_output({
+                "model_type": "example", "task_name": "Edit a video", "image_framing": "source",
+                "duration_mode": "auto", "attachments": {"video_guide": vid["path"]},
+            })
+            self.assertEqual(edit_auto["resolution"], "96x160")
+            self.assertEqual(edit_auto["video_length"], 33)
+
+            edit_diff = service.preview_output({
+                "model_type": "example", "task_name": "Edit a video", "image_framing": "source",
+                "duration_mode": "manual", "duration_s": 5.0, "attachments": {"video_guide": vid["path"]},
+            })
+            self.assertTrue(any("Output length" in w for w in edit_diff.get("warnings", [])))
+
+            clamped = service.preview_output({
+                "model_type": "example", "task_name": "Text to video", "duration_mode": "manual", "duration_s": 15.0,
+            })
+            self.assertEqual(clamped["video_length"], 81)
+            self.assertTrue(any("exceeds model max" in w for w in clamped.get("warnings", [])))
+
+            md.update(fps="control", video_length_locked=49)
+            locked = service.preview_output({
+                "model_type": "example", "task_name": "Text to video", "duration_mode": "manual", "duration_s": 5.0,
+            })
+            self.assertEqual(locked["video_length"], 49)
+            self.assertEqual(locked["video_length_locked"], 49)
+
+    def test_video_gallery_metadata_media_meta_and_edit_source(self):
+        from shared.tinyvae.media import encode_video
+
+        clip = encode_video([Image.new("RGB", (128, 80), c) for c in ("red", "green", "blue")] * 6, 12, lambda: False)
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            client = TestClient(create_app(service))
+            out = Path(directory) / "vid_out.mp4"
+            out.write_bytes(clip.video)
+
+            with patch.object(service, "_probe_media_meta", wraps=service._probe_media_meta) as probe:
+                items = service.list_gallery()
+                self.assertEqual(items[0]["dimensions"], "128x80")
+                self.assertEqual(items[0]["fps"], 12.0)
+                self.assertEqual(items[0]["frames"], 18)
+                self.assertAlmostEqual(items[0]["duration_s"], 1.5, places=1)
+                self.assertEqual(probe.call_count, 1)
+                service.list_gallery()
+                self.assertEqual(probe.call_count, 1)
+
+            meta_res = client.get("/api/media-meta", params={"path": "vid_out.mp4"})
+            self.assertEqual(meta_res.status_code, 200)
+            self.assertEqual(meta_res.json()["dimensions"], "128x80")
+            self.assertEqual(client.get("/api/media-meta", params={"path": "../secret.mp4"}).status_code, 403)
+            self.assertEqual(client.get("/api/media-meta", params={"path": "missing.mp4"}).status_code, 404)
+
+            md = self.session.get_model_def.return_value
+            md.update(metadata={"main_output": ["video"], "media_inputs": {"video": {"control": True}}},
+                      guide_custom_choices={"choices": [["Control", "VG"]]})
+            with patch("plugins.studio.service.threading.Thread"):
+                res = service.generate({
+                    "model_type": "example", "task_name": "Edit a video",
+                    "attachments": {"video_guide": "vid_out.mp4"},
+                })
+            self.assertEqual(res["jobs"][0]["edit_source"], "vid_out.mp4")
+
+            from postprocessing import catalog as pp_catalog
+            proc = {"id": "lanczos", "label": "Lanczos", "type": pp_catalog.PROCESS_TYPE_SPATIAL_UPSAMPLING, "parameters": []}
+            with patch.object(pp_catalog, "find_processes", return_value=[proc]), \
+                 patch.object(pp_catalog, "normalize_parameters", return_value=({}, None)), \
+                 patch.object(pp_catalog, "build_process_value", return_value="L"), \
+                 patch.object(pp_catalog, "task_parameters", return_value={}), \
+                 patch("plugins.studio.service.threading.Thread"):
+                pp = service.postprocess({"path": "vid_out.mp4", "revision": items[0]["revision"], "process_id": "lanczos"})
+            self.assertEqual(pp["jobs"][0]["edit_source"], "vid_out.mp4")

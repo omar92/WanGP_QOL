@@ -338,6 +338,44 @@ def _model_max_pixels(model_def: dict[str, Any]) -> int | None:
     return int(px) if px and px > 0 else None
 
 
+def _safe_fps(model_def: dict[str, Any]) -> float:
+    raw = model_def.get("fps", 16)
+    try:
+        val = float(raw)
+        return val if math.isfinite(val) and val > 0 else 16.0
+    except (TypeError, ValueError):
+        return 16.0
+
+
+def _video_frame_bounds(model_def: dict[str, Any]) -> tuple[int, int, int, int | None]:
+    locked_raw = model_def.get("video_length_locked")
+    locked = int(locked_raw) if isinstance(locked_raw, (int, float)) and locked_raw > 0 else None
+    minimum = int(locked or model_def.get("frames_minimum") or 17)
+    step = max(1, int(model_def.get("frames_steps") or 4))
+    if locked is not None:
+        return locked, locked, step, locked
+    raw_max = model_def.get("frames_selection_maximum") or model_def.get("frames_maximum")
+    if not isinstance(raw_max, (int, float)) or raw_max <= 0:
+        raw_max = 737 if model_def.get("sliding_window") else 337
+    raw_max = max(minimum, min(MAX_VIDEO_LENGTH, int(raw_max)))
+    k = max(0, (raw_max - minimum) // step)
+    maximum = minimum + k * step
+    return minimum, max(minimum, maximum), step, None
+
+
+def _video_max_pixels(model_def: dict[str, Any]) -> int:
+    explicit = _model_max_pixels(model_def)
+    if explicit:
+        return explicit
+    areas = []
+    for entry in model_def.get("resolutions") or ():
+        text = entry[1] if isinstance(entry, (list, tuple)) and len(entry) >= 2 else str(entry)
+        match = re.fullmatch(r"\s*(\d+)\s*x\s*(\d+)\s*", text)
+        if match:
+            areas.append(int(match.group(1)) * int(match.group(2)))
+    return max(areas) if areas else 1280 * 720
+
+
 def _upscale_limits(md):
     from shared.resolutions import resolution_metadata
     limits = resolution_metadata(md)
@@ -351,7 +389,7 @@ def _upscale_limits(md):
     }
 
 
-def _fit_dimensions_to_budget(w: int, h: int, model_def: dict[str, Any] | None, *, upscale=False) -> tuple[int, int]:
+def _fit_dimensions_to_budget(w: int, h: int, model_def: dict[str, Any] | None, *, upscale=False, budget_override: int | None = None) -> tuple[int, int]:
     md = model_def or {}
     block = max(16, int(md.get("vae_block_size") or 16))
     if upscale:
@@ -360,7 +398,7 @@ def _fit_dimensions_to_budget(w: int, h: int, model_def: dict[str, Any] | None, 
         max_w = limits["width"] or max(w, block)
         max_h = limits["height"] or max(h, block)
     else:
-        budget = min(_model_max_pixels(md) or MAX_CUSTOM_RESOLUTION_PIXELS, MAX_CUSTOM_RESOLUTION_PIXELS)
+        budget = min(budget_override or _model_max_pixels(md) or MAX_CUSTOM_RESOLUTION_PIXELS, MAX_CUSTOM_RESOLUTION_PIXELS)
         max_w = min(int(md.get("max_width") or 8192), 8192)
         max_h = min(int(md.get("max_height") or 8192), 8192)
     if block * block > budget or min(max_w, max_h) < block:
@@ -442,6 +480,14 @@ def _upscale_route(md, meta):
 
 EDIT_TASKS = {"AI Edit": "ai_edit", "Character Swap": "character_swap", "Style Transfer": "style_transfer",
               "Layer Decomposition": "layers", "Remove Background": "matting"}
+VIDEO_SOURCE_FRAMING_TASKS = {
+    "Animate an image": ("image_start", "image"),
+    "First and last frame": ("image_start", "image"),
+    "Edit a video": ("video_guide", "video"),
+    "Remake a video": ("video_guide", "video"),
+    "Extend a video": ("video_source", "video"),
+}
+VIDEO_MATCH_LENGTH_TASKS = {"Edit a video", "Remake a video", "Outpaint a video"}
 
 
 def _reference_limit(md, image, architecture, kind, route):
@@ -683,6 +729,7 @@ class StudioService:
         self._previews: dict[str, dict[str, str | None]] = {}
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
         self._gallery_meta_cache: dict[tuple[Path, tuple], dict[str, Any]] = {}
+        self._media_meta_cache: dict[tuple[str, int, int], dict[str, Any]] = {}
 
     def _session(self):
         if self._session_override is not None:
@@ -771,9 +818,11 @@ class StudioService:
                     "upscale_limits": _upscale_limits(model_def) if media_type == "image" else None,
                     "max_pixels": _model_max_pixels(model_def),
                     "vae_block_size": max(16, int(model_def.get("vae_block_size") or 16)),
-                    "fps": model_def.get("fps", 16),
-                    "frames_minimum": model_def.get("frames_minimum", 17),
-                    "frames_steps": model_def.get("frames_steps", 4),
+                    "fps": _safe_fps(model_def),
+                    "frames_minimum": _video_frame_bounds(model_def)[0],
+                    "frames_maximum": _video_frame_bounds(model_def)[1],
+                    "frames_steps": _video_frame_bounds(model_def)[2],
+                    "video_length_locked": _video_frame_bounds(model_def)[3],
                     "resolutions": model_def.get("resolutions") or [],
                 }
             )
@@ -786,6 +835,7 @@ class StudioService:
             raise KeyError(f"Unknown model_type: {model_type}")
         defaults = session.get_default_settings(model_type)
         loras = [] if model_def.get("no_lora") else list(session.list_loras(model_type).get("loras") or [])
+        min_f, max_f, step_f, locked_f = _video_frame_bounds(model_def)
 
         return {
             "model_type": model_type,
@@ -794,9 +844,11 @@ class StudioService:
             "presets": _preset_catalog(session, model_type, defaults, loras),
             "loras": loras,
             "fields": self._model_fields(model_def, defaults),
-            "fps": model_def.get("fps", 16),
-            "frames_minimum": model_def.get("frames_minimum", 17),
-            "frames_steps": model_def.get("frames_steps", 4),
+            "fps": _safe_fps(model_def),
+            "frames_minimum": min_f,
+            "frames_maximum": max_f,
+            "frames_steps": step_f,
+            "video_length_locked": locked_f,
             "capabilities": _capabilities_for(model_def, model_def.get("metadata") or {}),
             "video_edit_modes": _video_edit_choices(model_def),
             "image_edit_modes": _image_edit_choices(model_def),
@@ -927,8 +979,82 @@ class StudioService:
         return snapped
 
     def resolve_video_length(self, duration_s: float, model_def: dict[str, Any]) -> int:
-        fps = float(model_def.get("fps") or 16)
+        fps = _safe_fps(model_def)
         return self._snap_video_length(round(float(duration_s) * fps), model_def)
+
+    def _probe_media_meta(self, path: Path) -> dict[str, Any]:
+        kind = _kind_from_suffix(path)
+        if not kind or not path.is_file():
+            return {}
+        try:
+            stat = path.stat()
+        except OSError:
+            return {}
+        cache_key = (str(path), stat.st_mtime_ns, stat.st_size)
+        with self._lock:
+            cached = self._media_meta_cache.get(cache_key)
+        if cached is not None:
+            return dict(cached)
+        meta: dict[str, Any] = {}
+        if kind == "image":
+            from PIL import Image
+            try:
+                with Image.open(path) as img:
+                    w, h = img.size[::-1] if img.getexif().get(274) in (5, 6, 7, 8) else img.size
+                    meta["dimensions"] = f"{w}x{h}"
+            except (OSError, ValueError, Image.DecompressionBombError):
+                pass
+        elif kind == "video":
+            try:
+                import av
+                with av.open(str(path), options={"protocol_whitelist": "file"}) as clip:
+                    meta["has_audio"] = bool(clip.streams.audio)
+                    stream = clip.streams.video[0] if clip.streams.video else None
+                    if stream is not None:
+                        if stream.width and stream.height:
+                            meta["dimensions"] = f"{stream.width}x{stream.height}"
+                        rate = float(stream.average_rate or stream.base_rate or 0)
+                        if rate > 0 and math.isfinite(rate):
+                            meta["fps"] = round(rate, 2)
+                        frames = int(stream.frames or 0)
+                        dur = None
+                        if stream.duration and stream.time_base:
+                            dur = float(stream.duration * stream.time_base)
+                        elif clip.duration:
+                            dur = float(clip.duration) / 1_000_000.0
+                        if frames <= 0 and dur and rate > 0:
+                            frames = round(dur * rate)
+                        if frames > 0:
+                            meta["frames"] = frames
+                        if (not dur or dur <= 0) and frames > 0 and rate > 0:
+                            dur = frames / rate
+                        if dur and dur > 0 and math.isfinite(dur):
+                            meta["duration_s"] = round(dur, 2)
+            except Exception:
+                pass
+        elif kind == "audio":
+            try:
+                import av
+                with av.open(str(path), options={"protocol_whitelist": "file"}) as clip:
+                    dur = float(clip.duration) / 1_000_000.0 if clip.duration else None
+                    if (not dur or dur <= 0) and clip.streams.audio:
+                        astream = clip.streams.audio[0]
+                        if astream.duration and astream.time_base:
+                            dur = float(astream.duration * astream.time_base)
+                    if dur and dur > 0 and math.isfinite(dur):
+                        meta["duration_s"] = round(dur, 2)
+            except Exception:
+                pass
+        with self._lock:
+            if len(self._media_meta_cache) >= 1000:
+                self._media_meta_cache.pop(next(iter(self._media_meta_cache)))
+            self._media_meta_cache[cache_key] = dict(meta)
+        return meta
+
+    def media_meta(self, raw_path: str) -> dict[str, Any]:
+        path = self.resolve_safe_file(raw_path)
+        meta = self._probe_media_meta(path)
+        return {k: meta[k] for k in ("dimensions", "duration_s", "fps", "frames") if k in meta}
 
     # Uploads & Safe File Access ---------------------------------------------------------------------------------------------
     def upload_attachment(self, filename: str, data: bytes) -> dict[str, Any]:
@@ -954,7 +1080,14 @@ class StudioService:
         dest = self.uploads_dir() / f"{uuid.uuid4().hex[:8]}-{safe_name}"
         dest.write_bytes(data)
         rel = dest.relative_to(self.outputs_dir()).as_posix()
-        return {"path": rel, "abs_path": str(dest), "name": safe_name, "kind": _kind_from_suffix(dest) or "file"}
+        meta = self._probe_media_meta(dest)
+        return {
+            "path": rel,
+            "abs_path": str(dest),
+            "name": safe_name,
+            "kind": _kind_from_suffix(dest) or "file",
+            **{k: meta[k] for k in ("dimensions", "duration_s", "fps", "frames") if k in meta},
+        }
 
     def resolve_safe_file(self, raw_path: str) -> Path:
         if not raw_path or not str(raw_path).strip():
@@ -988,43 +1121,37 @@ class StudioService:
             path = self.resolve_safe_file(str(raw_path))
             if _kind_from_suffix(path) != "video":
                 return None, False
-            import av
-            with av.open(str(path), options={"protocol_whitelist": "file"}) as clip:
-                has_audio = bool(clip.streams.audio)
-                stream = clip.streams.video[0] if clip.streams.video else None
-                if stream is None:
-                    return None, has_audio
-                frame_count = int(stream.frames or 0)
-                if frame_count <= 0 and stream.duration and stream.time_base and stream.average_rate:
-                    frame_count = round(float(stream.duration * stream.time_base) * float(stream.average_rate))
-                return (frame_count if frame_count > 0 else None), has_audio
+            meta = self._probe_media_meta(path)
+            frames = meta.get("frames")
+            return (int(frames) if frames and int(frames) > 0 else None), bool(meta.get("has_audio"))
         except Exception:
             return None, False
 
-    def _guide_size(self, payload, media_type):
-        slot = media_type + "_guide"
-        source = (payload.get("attachments") or {}).get(slot)
-        if not source:
-            raise ValueError(f"Add a source {media_type} to calculate margins.")
+    def _slot_media_size(self, source: str, expected_kind: str) -> tuple[int, int]:
         path = self.resolve_safe_file(source)
-        if _kind_from_suffix(path) != media_type:
-            raise ValueError(f"Wrong file type for {slot}.")
-        if media_type == "image":
+        if _kind_from_suffix(path) != expected_kind:
+            raise ValueError(f"Wrong file type for {expected_kind}.")
+        if expected_kind == "image":
             from PIL import Image
             try:
                 with Image.open(path) as img:
                     return img.size[::-1] if img.getexif().get(274) in (5, 6, 7, 8) else img.size
             except OSError as error:
                 raise ValueError("Cannot read the source image dimensions.") from error
-        import av
-        try:
-            with av.open(str(path), options={"protocol_whitelist": "file"}) as clip:
-                stream = clip.streams.video[0]
-                if stream.width and stream.height:
-                    return stream.width, stream.height
-        except (OSError, ValueError, IndexError):
-            pass
+        meta = self._probe_media_meta(path)
+        dims = meta.get("dimensions")
+        if dims and "x" in dims:
+            w, h = map(int, dims.split("x"))
+            if w > 0 and h > 0:
+                return w, h
         raise ValueError("Cannot read the source video dimensions.")
+
+    def _guide_size(self, payload, media_type):
+        slot = media_type + "_guide"
+        source = (payload.get("attachments") or {}).get(slot)
+        if not source:
+            raise ValueError(f"Add a source {media_type} to calculate margins.")
+        return self._slot_media_size(source, media_type)
 
     @staticmethod
     def _tile_size(width, height, md):
@@ -1101,6 +1228,79 @@ class StudioService:
         width, height = _fit_dimensions_to_budget(round(w*ratio), round(h*ratio), md, upscale=True)
         return dict(resolution=f"{width}x{height}", edit_route=editor["route"], source=f"{w}x{h}")
 
+    def _resolve_video_timing(self, payload: dict[str, Any], model_def: dict[str, Any], mode: str, warnings: list[str]) -> dict[str, Any]:
+        fps = _safe_fps(model_def)
+        min_f, max_f, _, locked_f = _video_frame_bounds(model_def)
+        duration_s = float(payload.get("duration_s") or 5.0)
+        if not math.isfinite(duration_s) or not 0 < duration_s <= MAX_DURATION_S:
+            raise ValueError(f"Duration must be between 0 and {MAX_DURATION_S:g} seconds.")
+        duration_mode = str(payload.get("duration_mode") or "manual").strip()
+        task_name = str(payload.get("task_name") or "").strip()
+        attachments = payload.get("attachments") or {}
+        src_path = attachments.get("video_guide") or attachments.get("video_source")
+        src_meta: dict[str, Any] = {}
+        if src_path:
+            try:
+                src_meta = self._probe_media_meta(self.resolve_safe_file(str(src_path)))
+            except (OSError, ValueError, PermissionError):
+                src_meta = {}
+        src_frames = src_meta.get("frames")
+        src_dur = src_meta.get("duration_s")
+        if attachments.get("video_guide") and not src_frames:
+            probed_frames, _ = self._probe_video_guide(attachments["video_guide"])
+            if probed_frames:
+                src_frames = probed_frames
+
+        # Preserve the original integer count until the duration is edited.
+        explicit_length = payload.get("video_length")
+        if locked_f is not None:
+            video_length = locked_f
+            if explicit_length is not None and int(explicit_length) != locked_f:
+                warnings.append(f"Model locks length to {locked_f}f ({locked_f / fps:.1f}s).")
+            elif duration_mode == "manual" and abs(duration_s - locked_f / fps) > 0.4:
+                warnings.append(f"Model locks length to {locked_f}f ({locked_f / fps:.1f}s).")
+        elif explicit_length is not None:
+            video_length = int(explicit_length)
+            if not 1 <= video_length <= MAX_VIDEO_LENGTH:
+                raise ValueError(f"Video length must be between 1 and {MAX_VIDEO_LENGTH} frames.")
+        elif (duration_mode == "auto" or mode) and (task_name in VIDEO_MATCH_LENGTH_TASKS or mode) and attachments.get("video_guide") and (src_frames or src_dur):
+            if src_dur and src_meta.get("fps") and "force_fps" not in model_def and abs(src_meta["fps"] - fps) > 1.5:
+                raw_target = round(src_dur * fps)
+            else:
+                raw_target = int(src_frames or round(src_dur * fps))
+            snapped = self._snap_video_length(raw_target, model_def)
+            if snapped > max_f:
+                video_length = max_f
+                src_label = f"{src_dur:.1f}s" if src_dur else f"{raw_target}f"
+                warnings.append(f"Source length ({src_label}) exceeds model max; clamped to {max_f / fps:.1f}s ({max_f}f).")
+            else:
+                video_length = snapped
+        else:
+            raw_dur_frames = self.resolve_video_length(duration_s, model_def)
+            if raw_dur_frames > max_f:
+                video_length = max_f
+                warnings.append(f"Requested {duration_s:g}s exceeds model max ({max_f / fps:.1f}s / {max_f}f); clamped.")
+            else:
+                video_length = raw_dur_frames
+
+        if (task_name in VIDEO_MATCH_LENGTH_TASKS or mode) and attachments.get("video_guide") and (src_frames or src_dur) and duration_mode != "auto" and not mode:
+            src_fps_val = float(src_meta.get("fps") or fps)
+            src_s = float(src_dur or (src_frames / max(1.0, src_fps_val)))
+            out_s = video_length / fps
+            cmp_frames = int(src_frames or round(src_s * fps))
+            if abs(out_s - src_s) / max(0.5, src_s) > 0.15 and abs(video_length - cmp_frames) > 4:
+                warnings.append(f"Output length ({out_s:.1f}s / {video_length}f) differs from source ({src_s:.1f}s).")
+
+        return {
+            "video_length": video_length,
+            "fps": fps,
+            "frames_minimum": min_f,
+            "frames_maximum": max_f,
+            "duration_min": round(min_f / fps, 2),
+            "duration_max": round(max_f / fps, 2),
+            "video_length_locked": locked_f,
+        }
+
     def _resolve_output(self, payload, model_def, media_type):
         """Resolve output geometry without generating media or writing masks."""
         if payload.get("task_name") in EDIT_TASKS:
@@ -1109,25 +1309,27 @@ class StudioService:
             return self._upscale_plan(payload, model_def)
         if media_type not in ("image", "video"):
             return {}
+        task_name = str(payload.get("task_name") or "").strip()
         framing = payload.get("image_framing")
         if (media_type == "image" and framing in ("source", "model")
-                and payload.get("task_name") in ("Edit with references", "Image to image", "Inpaint")):
+                and task_name in ("Edit with references", "Image to image", "Inpaint")):
             attachments = payload.get("attachments") or {}
             refs = attachments.get("image_refs") or []
-            source = refs[0] if payload["task_name"] == "Edit with references" and isinstance(refs, list) and refs else attachments.get("image_guide")
+            source = refs[0] if task_name == "Edit with references" and isinstance(refs, list) and refs else attachments.get("image_guide")
             if not isinstance(source, str) or not source:
                 raise ValueError("Add a source image to calculate framing.")
             w, h = self._guide_size({"attachments": {"image_guide": source}}, "image")
             ratio = math.sqrt(_upscale_limits(model_def)["pixels"] / (w * h)) if framing == "model" else 1
             tw, th = _fit_dimensions_to_budget(round(w*ratio), round(h*ratio), model_def, upscale=True)
             return {"source": f"{w}x{h}", "resolution": f"{tw}x{th}"}
-        settings = {}
+        settings: dict[str, Any] = {}
+        warnings: list[str] = []
         tier = str(payload.get("resolution_tier") or "720p")
         aspect = str(payload.get("aspect") or "16:9")
         mode = str(payload.get("video_outpaint_mode") or "").strip()
         ratio = str(payload.get("video_outpaint_ratio") or "").strip()
         margins = str(payload.get("video_outpaint_margins") or "").strip()
-        if mode or ratio or margins or payload.get("task_name") in ("Outpaint image", "Outpaint a video"):
+        if mode or ratio or margins or task_name in ("Outpaint image", "Outpaint a video"):
             mode = mode or ("margins" if margins and not ratio else "ratio")
             if mode == "ratio":
                 aspect = ratio = _normalize_outpaint_ratio(ratio)
@@ -1143,31 +1345,59 @@ class StudioService:
                 raise ValueError(f"Unsupported {media_type} outpainting mode.")
             settings.update(mode=mode, ratio=ratio, margins=margins)
 
-        if re.fullmatch(r"\d{2,5}x\d{2,5}", tier):
-            width, height = map(int, tier.split("x"))
-            if min(width, height) < 16 or max(width, height) > 8192 or width * height > MAX_CUSTOM_RESOLUTION_PIXELS:
-                raise ValueError("Invalid saved image dimensions.")
-        elif mode == "margins" or (mode == "ratio" and aspect not in ASPECT_RATIOS):
-            if mode == "margins":
-                w, h = self._guide_size(payload, media_type)
-                top, bottom, left, right = map(int, margins.split())
-                w += round(w * left / 100) + round(w * right / 100)
-                h += round(h * top / 100) + round(h * bottom / 100)
-            else:
-                w, h = map(float, aspect.split(":"))
-                if not math.isfinite(w / h) or not 0.001 <= w / h <= 1000:
-                    raise ValueError("Invalid outpaint aspect ratio.")
-            short = TIER_SHORT_SIDE.get(tier, 720)
-            width, height = round(short * w / min(w, h)), round(short * h / min(w, h))
+        video_source_spec = VIDEO_SOURCE_FRAMING_TASKS.get(task_name) if media_type == "video" and not mode else None
+        if video_source_spec and framing in ("source", "model"):
+            slot, expected_kind = video_source_spec
+            source = (payload.get("attachments") or {}).get(slot)
+            if not isinstance(source, str) or not source:
+                raise ValueError(f"Add a source {expected_kind} to calculate framing.")
+            sw, sh = self._slot_media_size(source, expected_kind)
+            budget = _video_max_pixels(model_def)
+            scale = min(1.0, math.sqrt(budget / max(1, sw * sh))) if framing == "source" else math.sqrt(budget / max(1, sw * sh))
+            w, h = _fit_dimensions_to_budget(round(sw * scale), round(sh * scale), model_def, budget_override=budget)
+            settings["source"] = f"{sw}x{sh}"
+            settings["resolution"] = f"{w}x{h}"
+            if (round(sw * scale), round(sh * scale)) != (w, h):
+                settings["adjusted_from"] = f"{round(sw * scale)}x{round(sh * scale)}"
         else:
-            width, height = map(int, self.resolve_resolution(aspect, tier, model_def).split("x"))
-        w, h = _fit_dimensions_to_budget(width, height, model_def)
-        settings["resolution"] = f"{w}x{h}"
-        if (width, height) != (w, h):
-            settings["adjusted_from"] = f"{width}x{height}"
+            if re.fullmatch(r"\d{2,5}x\d{2,5}", tier):
+                width, height = map(int, tier.split("x"))
+                if min(width, height) < 16 or max(width, height) > 8192 or width * height > MAX_CUSTOM_RESOLUTION_PIXELS:
+                    raise ValueError("Invalid saved image dimensions.")
+            elif mode == "margins" or (mode == "ratio" and aspect not in ASPECT_RATIOS):
+                if mode == "margins":
+                    w, h = self._guide_size(payload, media_type)
+                    top, bottom, left, right = map(int, margins.split())
+                    w += round(w * left / 100) + round(w * right / 100)
+                    h += round(h * top / 100) + round(h * bottom / 100)
+                else:
+                    w, h = map(float, aspect.split(":"))
+                    if not math.isfinite(w / h) or not 0.001 <= w / h <= 1000:
+                        raise ValueError("Invalid outpaint aspect ratio.")
+                short = TIER_SHORT_SIDE.get(tier, 720)
+                width, height = round(short * w / min(w, h)), round(short * h / min(w, h))
+            else:
+                width, height = map(int, self.resolve_resolution(aspect, tier, model_def).split("x"))
+            w, h = _fit_dimensions_to_budget(width, height, model_def)
+            settings["resolution"] = f"{w}x{h}"
+            if (width, height) != (w, h):
+                settings["adjusted_from"] = f"{width}x{height}"
+            if video_source_spec:
+                slot, expected_kind = video_source_spec
+                source = (payload.get("attachments") or {}).get(slot)
+                if isinstance(source, str) and source:
+                    try:
+                        sw, sh = self._slot_media_size(source, expected_kind)
+                        settings["source"] = f"{sw}x{sh}"
+                        out_ratio = w / max(1, h)
+                        src_ratio = sw / max(1, sh)
+                        if abs(out_ratio - src_ratio) / max(out_ratio, src_ratio) > 0.08:
+                            warnings.append(f"Output aspect ({w}x{h}) differs from source ({sw}x{sh}) and may crop or stretch.")
+                    except ValueError:
+                        pass
+
         if media_type == "image" and mode:
             limits = _upscale_limits(model_def)
-            warnings = []
             if limits["allowed"] is not None and settings["resolution"] not in limits["allowed"]:
                 warnings.append("Outside this model’s fixed sizes. WanGP may resize or reject it.")
             elif w*h < limits["minimum"]:
@@ -1181,20 +1411,9 @@ class StudioService:
                         warnings.append("More than half the canvas is new. Large extensions may drift.")
             settings["warnings"] = warnings
         if media_type == "video":
-            duration_s = float(payload.get("duration_s") or 5.0)
-            if not math.isfinite(duration_s) or not 0 < duration_s <= MAX_DURATION_S:
-                raise ValueError(f"Duration must be between 0 and {MAX_DURATION_S:g} seconds.")
-            # Preserve the original integer count until the duration is edited.
-            video_length = payload.get("video_length")
-            if video_length is not None:
-                video_length = int(video_length)
-                if not 1 <= video_length <= MAX_VIDEO_LENGTH:
-                    raise ValueError(f"Video length must be between 1 and {MAX_VIDEO_LENGTH} frames.")
-            elif mode and (payload.get("attachments") or {}).get("video_guide"):
-                probed_frames, _ = self._probe_video_guide(payload["attachments"]["video_guide"])
-                if probed_frames:
-                    video_length = self._snap_video_length(probed_frames, model_def)
-            settings["video_length"] = video_length or self.resolve_video_length(duration_s, model_def)
+            settings.update(self._resolve_video_timing(payload, model_def, mode, warnings))
+            if warnings:
+                settings["warnings"] = warnings
 
         return settings
 
@@ -1684,6 +1903,9 @@ class StudioService:
             elif media_type == "image" and payload.get("task_name") in ("Edit with references", "Image to image", "Inpaint"):
                 inputs = payload.get("attachments") or {}
                 record["edit_source"] = inputs.get("image_guide") or (inputs.get("image_refs") or [None])[0]
+            elif media_type == "video" and payload.get("task_name") in ("Edit a video", "Outpaint a video", "Remake a video", "Extend a video"):
+                inputs = payload.get("attachments") or {}
+                record["edit_source"] = inputs.get("video_guide") or inputs.get("video_source")
             if editor_outpaint:
                 record["edit_source"] = payload["attachments"]["image_guide"]
             if upscale:
@@ -2410,7 +2632,7 @@ class StudioService:
         record = {
             "id": job_id,
             "model_type": process_id,
-            "edit_source": name if kind == "image" else None,
+            "edit_source": name if kind in ("image", "video") else None,
             "model_name": process.get("label") or process_id,
             "media_type": kind,
             "prompt": f"{process.get('label') or process_id}: {path.name}"[:160],
@@ -2485,14 +2707,11 @@ class StudioService:
                         }
                 except Exception:
                     meta = {}
-                if kind == "image":
-                    from PIL import Image
-                    try:
-                        with Image.open(path) as img:
-                            w, h = img.size[::-1] if img.getexif().get(274) in (5, 6, 7, 8) else img.size
-                            meta["dimensions"] = f"{w}x{h}"
-                    except (OSError, ValueError, Image.DecompressionBombError):
-                        pass
+                if kind in ("image", "video", "audio"):
+                    probed = self._probe_media_meta(path)
+                    for k in ("dimensions", "duration_s", "fps", "frames"):
+                        if k in probed:
+                            meta[k] = probed[k]
                 with self._lock:
                     if len(self._gallery_meta_cache) >= 1000:
                         self._gallery_meta_cache.pop(next(iter(self._gallery_meta_cache)))
@@ -2507,6 +2726,9 @@ class StudioService:
                     "revision": str(mtime_ns),
                     "mtime": mtime,
                     "dimensions": meta.pop("dimensions", None),
+                    "duration_s": meta.pop("duration_s", None),
+                    "fps": meta.pop("fps", None),
+                    "frames": meta.pop("frames", None),
                     "settings": meta,
                 }
             )

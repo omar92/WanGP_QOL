@@ -336,3 +336,69 @@ class StudioBrowserTests(TestCase):
         page.locator('[data-outpaint-preset="25 25 25 25"]').click()
         page.wait_for_function("$('computed-readout').textContent.includes('1088x720')")
         self.assertFalse(self.errors)
+
+    def test_video_parity_framing_chips_compare_and_menus(self):
+        import io, json, wave
+        page = self.page
+        root = Path(self.service.outputs_dir())
+        for name in ("clip_a.mp4", "clip_b.mp4"):
+            (root / name).write_bytes(self.clip.video)
+            (root / name).with_suffix(".json").write_text(json.dumps({
+                "type": "WanGP", "model_type": "demo", "prompt": f"Prompt {name}", "seed": 42, "resolution": "96x64", "video_length": 18,
+            }), encoding="utf-8")
+        page.reload()
+        page.wait_for_function("window.state?.schemas.has('demo') && document.querySelectorAll('.media-card').length === 4")
+        self.assertIn("96x64", page.locator(".media-card", has_text="clip_a.mp4").locator(".media-title").get_attribute("title"))
+
+        # Stale attachment must be cleared when sending a video to a task, and framing/duration match source.
+        page.evaluate("state.attachments.image_start = {name:'first.png', path:'first.png'}")
+        page.locator(".media-card", has_text="clip_a.mp4").press("Enter")
+        page.locator("#lb-video-edit-menu .menu-trigger").click()
+        page.locator('#lb-video-edit-menu [data-video-action="edit"]').click()
+        page.wait_for_function("!$('lightbox').open && $('task').value === 'Edit a video' && !!state.attachments.video_guide?.path")
+        self.assertIsNone(page.evaluate("state.attachments.image_start"))
+        self.assertEqual(page.locator("#image-framing").input_value(), "source")
+        self.assertEqual(page.locator("#duration-select").input_value(), "auto")
+        page.wait_for_function("$('computed-readout').textContent.includes('96x64')")
+        self.assertEqual(page.locator(".attach-chip.visual video").count(), 1)
+
+        # Custom duration input is wired and clamped by model bounds.
+        page.select_option("#duration-select", "custom")
+        self.assertFalse(page.locator("#duration-custom-label").is_hidden())
+        page.locator("#duration-custom").fill("2.5")
+        self.assertEqual(page.evaluate("generationPayload().duration_s"), 2.5)
+        self.assertEqual(page.evaluate("generationPayload().duration_mode"), "manual")
+
+        # Audio attachment chip includes an inline audio audition player.
+        wav_buf = io.BytesIO()
+        with wave.open(wav_buf, "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000); w.writeframes(b"\x00\x00" * 4000)
+        with page.expect_file_chooser() as picker:
+            page.locator('[data-attach-slot="audio_guide"]').click()
+        picker.value.set_files({"name": "voice.wav", "mimeType": "audio/wav", "buffer": wav_buf.getvalue()})
+        page.wait_for_function("!!state.attachments.audio_guide?.path")
+        self.assertEqual(page.locator(".attach-chip.visual.visual-audio audio[controls]").count(), 1)
+
+        # Synced video compare reuses #compare-banner and pairs 2 video frames.
+        page.locator(".media-card", has_text="first.png").click()
+        page.locator(".media-card", has_text="clip_b.mp4").click()
+        page.locator("#compare").click()
+        page.locator(".media-card", has_text="clip_a.mp4").click()
+        page.wait_for_function("document.querySelectorAll('#preview .image-frame > video').length === 2")
+        self.assertFalse(page.locator("#compare-banner").is_hidden())
+        self.assertFalse(page.locator("#compare-mode-btn").is_hidden())
+        page.locator("#compare-mode-btn").click()
+        self.assertTrue(page.evaluate("$('preview').classList.contains('wiping')"))
+        page.locator("#compare-exit-btn").click()
+        self.assertTrue(page.locator("#compare-banner").is_hidden())
+
+        # Menu parity: video Variations + Grab frame -> AI Edit + image Use as end frame.
+        page.locator("#video-tools-menu .menu-trigger").click()
+        page.locator('#video-tools-menu [data-video-action="variation"]').click()
+        page.wait_for_function("$('seed-input').value === '-1' && $('prompt-input').value === 'Prompt clip_a.mp4'")
+
+        page.locator(".media-card", has_text="first.png").click()
+        page.locator("#image-edit-menu .menu-trigger").click()
+        self.assertEqual(page.locator('#image-edit-menu [data-image-action="end-frame"]').count(), 1)
+        self.assertEqual(page.locator('#image-edit-menu [data-image-action="ref-video"]').count(), 1)
+        self.assertFalse(self.errors)

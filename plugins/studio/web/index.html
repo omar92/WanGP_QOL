@@ -141,13 +141,19 @@
           <label class="chip-control" data-for-modes="video">
             <span>Length</span>
             <select id="duration-select">
+              <option value="auto" class="hidden">Match source</option>
               <option value="3">3s</option>
               <option value="5" selected>5s</option>
               <option value="8">8s</option>
               <option value="10">10s</option>
               <option value="12">12s</option>
               <option value="15">15s</option>
+              <option value="custom">Custom…</option>
             </select>
+          </label>
+          <label class="chip-control hidden" id="duration-custom-label" data-for-modes="video">
+            <span>Sec</span>
+            <input type="number" id="duration-custom" min="0.5" max="600" step="0.1" value="5">
           </label>
           <label class="chip-control">
             <span>Quality</span>
@@ -343,7 +349,9 @@
               <button type="button" role="menuitem" data-image-action="inpaint">Inpaint (paint mask)</button>
               <button type="button" role="menuitem" data-image-action="outpaint">Outpaint canvas</button>
               <button type="button" role="menuitem" data-image-action="img2img">Image to image / Control</button>
-              <div class="menu-group-label" role="presentation">3D</div>
+              <div class="menu-group-label" role="presentation">Video &amp; 3D</div>
+              <button type="button" role="menuitem" data-image-action="end-frame" data-mode-required="video" data-cap-required="end_frame">Use as end frame</button>
+              <button type="button" role="menuitem" data-image-action="ref-video" data-mode-required="video" data-cap-required="ref_images">Reference to video</button>
               <button type="button" role="menuitem" data-image-action="to-3d">Turn into 3D</button>
             </div>
           </div>
@@ -360,15 +368,20 @@
           <div class="action-menu video-only hidden" id="video-edit-menu">
             <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Edit ▾</button>
             <div class="menu-popover hidden" role="menu">
-              <button type="button" role="menuitem" data-video-action="edit">Edit / Restyle video</button>
-              <button type="button" role="menuitem" data-video-action="outpaint">Outpaint canvas</button>
-              <button type="button" role="menuitem" data-video-action="grab-frame">Grab current frame</button>
-              <button type="button" role="menuitem" data-video-action="last-frame">Use last frame</button>
+              <div class="menu-group-label" role="presentation">Video Editors</div>
+              <button type="button" role="menuitem" data-video-action="edit" data-mode-required="video" data-cap-required="video_edit">Edit / Restyle video</button>
+              <button type="button" role="menuitem" data-video-action="outpaint" data-mode-required="video" data-cap-required="video_outpaint">Outpaint canvas</button>
+              <button type="button" role="menuitem" data-video-action="remake" data-mode-required="video" data-cap-required="remake">Remake a video</button>
+              <div class="menu-group-label" role="presentation">Extract Frame</div>
+              <button type="button" role="menuitem" data-video-action="grab-frame" data-mode-required="video" data-cap-required="start_frame">Grab current frame → Animate</button>
+              <button type="button" role="menuitem" data-video-action="grab-frame-edit" data-mode-required="image" data-cap-required="ai_edit">Grab current frame → AI Edit</button>
+              <button type="button" role="menuitem" data-video-action="last-frame" data-mode-required="video" data-cap-required="start_frame">Use last frame → Animate</button>
             </div>
           </div>
           <div class="action-menu video-only hidden" id="video-tools-menu">
             <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Tools ▾</button>
             <div class="menu-popover hidden" role="menu">
+              <button type="button" role="menuitem" data-video-action="variation">Variations</button>
               <button type="button" role="menuitem" data-video-action="upscale">Upscale / Interpolate</button>
             </div>
           </div>
@@ -454,9 +467,12 @@
 
   </div>
 
-  <dialog id="ref-view" class="studio-dialog" closedby="any" aria-label="Reference preview">
-    <button type="button" class="small-btn" data-close-dialog="ref-view">Close</button>
-    <img alt="Reference preview">
+  <dialog id="ref-view" class="studio-dialog" closedby="any" aria-label="Attachment preview">
+    <div class="dialog-head">
+      <strong id="ref-view-title">Preview</strong>
+      <button type="button" class="small-btn" data-close-dialog="ref-view">Close</button>
+    </div>
+    <div id="ref-view-body" class="ref-view-body"></div>
   </dialog>
   <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 
@@ -562,7 +578,9 @@
               <button type="button" role="menuitem" data-image-action="inpaint">Inpaint (paint mask)</button>
               <button type="button" role="menuitem" data-image-action="outpaint">Outpaint canvas</button>
               <button type="button" role="menuitem" data-image-action="img2img">Image to image / Control</button>
-              <div class="menu-group-label" role="presentation">3D</div>
+              <div class="menu-group-label" role="presentation">Video &amp; 3D</div>
+              <button type="button" role="menuitem" data-image-action="end-frame" data-mode-required="video" data-cap-required="end_frame">Use as end frame</button>
+              <button type="button" role="menuitem" data-image-action="ref-video" data-mode-required="video" data-cap-required="ref_images">Reference to video</button>
               <button type="button" role="menuitem" data-image-action="to-3d">Turn into 3D</button>
             </div>
           </div>
@@ -579,15 +597,20 @@
           <div class="action-menu video-only hidden" id="lb-video-edit-menu">
             <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Edit ▾</button>
             <div class="menu-popover hidden" role="menu">
-              <button type="button" role="menuitem" data-video-action="edit">Edit / Restyle video</button>
-              <button type="button" role="menuitem" data-video-action="outpaint">Outpaint canvas</button>
-              <button type="button" role="menuitem" data-video-action="grab-frame">Grab current frame</button>
-              <button type="button" role="menuitem" data-video-action="last-frame">Use last frame</button>
+              <div class="menu-group-label" role="presentation">Video Editors</div>
+              <button type="button" role="menuitem" data-video-action="edit" data-mode-required="video" data-cap-required="video_edit">Edit / Restyle video</button>
+              <button type="button" role="menuitem" data-video-action="outpaint" data-mode-required="video" data-cap-required="video_outpaint">Outpaint canvas</button>
+              <button type="button" role="menuitem" data-video-action="remake" data-mode-required="video" data-cap-required="remake">Remake a video</button>
+              <div class="menu-group-label" role="presentation">Extract Frame</div>
+              <button type="button" role="menuitem" data-video-action="grab-frame" data-mode-required="video" data-cap-required="start_frame">Grab current frame → Animate</button>
+              <button type="button" role="menuitem" data-video-action="grab-frame-edit" data-mode-required="image" data-cap-required="ai_edit">Grab current frame → AI Edit</button>
+              <button type="button" role="menuitem" data-video-action="last-frame" data-mode-required="video" data-cap-required="start_frame">Use last frame → Animate</button>
             </div>
           </div>
           <div class="action-menu video-only hidden" id="lb-video-tools-menu">
             <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Tools ▾</button>
             <div class="menu-popover hidden" role="menu">
+              <button type="button" role="menuitem" data-video-action="variation">Variations</button>
               <button type="button" role="menuitem" data-video-action="upscale">Upscale / Interpolate</button>
             </div>
           </div>

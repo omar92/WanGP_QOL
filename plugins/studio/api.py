@@ -27,6 +27,7 @@ class GenerateRequest(BaseModel):
     aspect: str = "16:9"
     resolution_tier: str = Field(default="720p", max_length=32)
     duration_s: float = Field(default=5.0, gt=0, le=600)
+    duration_mode: str = Field(default="manual", pattern="^(auto|manual)$")
     video_length: int | None = Field(default=None, ge=1, le=20_000)
     quality: str = "balanced"
     seed: int = Field(default=-1, ge=-1, le=2**63 - 1)
@@ -262,6 +263,15 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
         except FileNotFoundError as error:
             raise HTTPException(404, str(error)) from None
         return FileResponse(file, filename=file.name if download else None, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/media-meta")
+    async def media_meta(path: str):
+        try:
+            return await run_in_threadpool(service.media_meta, path)
+        except PermissionError as error:
+            raise HTTPException(403, str(error)) from None
+        except FileNotFoundError as error:
+            raise HTTPException(404, str(error)) from None
 
     @app.websocket("/api/events")
     async def events(socket: WebSocket):

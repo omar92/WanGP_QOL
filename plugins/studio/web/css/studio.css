@@ -1649,3 +1649,74 @@ kbd {
   border-radius: 5px;
   background: var(--elev);
 }
+
+#computed-readout.warn { color: var(--warn); }
+#duration-custom { width: 64px; text-align: right; }
+
+.attach-chip.visual video {
+  width: 100%;
+  height: 70px;
+  grid-column: 1 / -1;
+  object-fit: cover;
+  border-radius: 4px;
+  background: #08090b;
+  cursor: zoom-in;
+}
+
+.attach-chip.visual .chip-meta {
+  grid-column: 1 / -1;
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.attach-chip.visual.visual-audio {
+  width: min(100%, 240px);
+  grid-template-columns: 1fr auto auto;
+}
+
+.attach-chip.visual.visual-audio audio {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 30px;
+}
+
+.ref-view-body {
+  padding: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ref-view-body :is(img, video) {
+  display: block;
+  max-width: 85vw;
+  max-height: 75vh;
+  border-radius: 8px;
+}
+
+.ref-view-body audio {
+  width: min(420px, 80vw);
+}
+
+.media-meta-pill {
+  position: absolute;
+  bottom: 5px;
+  right: 5px;
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: #0d1016cc;
+  color: #f1f5f9;
+  font-size: 10px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+#preview .image-frame video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
