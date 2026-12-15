@@ -4,7 +4,13 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
-## v0.28.0 (2026-12-15)
+## v0.29.0 (2026-12-15)
+
+- Grouped secondary Tier 3 model parameters under a collapsible **Advanced settings** section in the Inspector (automatically expanding when any advanced setting has an active override).
+- Added a live override and LoRA count badge on the top-bar **Settings** button.
+- Persisted Inspector open/closed state in `localStorage` (defaulting to collapsed on first visit for a cleaner workspace) and updated `test_add_creative_lora_to_grouped_preset` to open Settings.
+
+## v0.28.0 (2026-12-15) · `bc5b30b`
 
 - Added a persistent floating **Compare** banner inside the preview stage showing comparison status, a `Slider` / `Side by side` toggle, and `Exit`.
 - Added a **Grid / Strip** toggle in the History header (persisted in `localStorage`) to expand History into a full multi-column gallery grid.

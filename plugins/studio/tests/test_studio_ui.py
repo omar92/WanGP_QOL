@@ -196,6 +196,8 @@ class StudioBrowserTests(TestCase):
         }
         self.session.submit_task.return_value.result.return_value = SimpleNamespace(success=True)
         page = self.page
+        if page.locator(".workspace.inspector-collapsed").count():
+            page.locator("#inspector-toggle").click()
         page.locator("#profile-open").click()
         page.locator(".profile-pick").filter(has_text="Grouped").click()
         page.locator("#apply-profile").click()

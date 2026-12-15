@@ -37,7 +37,7 @@ Studio uses WanGP’s runtime dependencies. Individual models, LoRAs and process
 
 Studio is organized as a focused 3-column workspace (with collapsible sidebars and draggable split grips):
 
-- **Top Bar**: Media mode tabs (**Video**, **Image**, **Audio**, **Speech**, **3D**), **Create** panel toggle, live **Queue** pill (showing active count, live percentage, and progress bar fill), **Settings** inspector toggle, and **Light / Dark** theme toggle.
+- **Top Bar**: Media mode tabs (**Video**, **Image**, **Audio**, **Speech**, **3D**), **Create** panel toggle, live **Queue** pill (showing active count, live percentage, and progress bar fill), **Settings** inspector toggle (with active override and LoRA count badge), and **Light / Dark** theme toggle.
 - **Left — Composer Dock**:
   - **Task selector** (grouped by **Create**, **AI Edit**, **Canvas & Upscale**, **Edit & Extend**, and **Audio**) & dynamic **Attachment slots** (drag-and-drop from gallery cards, drag from disk onto the composer or preview stage, paste from clipboard, or click to upload; dropping media on a text-only task auto-switches to the best matching task with quick-switch toast buttons; tasks with missing required inputs display a dashed drop/paste zone).
   - **Contextual task subpanels** (appear only when relevant: *Overlap frames* for Extend, *Edit mode & Strength* for Video Edit / Image-to-Image, *Outpaint framing* for Image / Video Outpaint).
@@ -48,8 +48,8 @@ Studio is organized as a focused 3-column workspace (with collapsible sidebars a
   - **Compare** mode (persistent floating Compare banner, side-by-side or draggable wipe **Slider**, and quick exit).
   - Clean unified action bars under Preview & inside Lightbox (`Extend`/`Animate`, `Edit ▾`, `Tools ▾`, `Recreate this`, `Compare`, `Full size`, `Delete`).
   - Filterable **History** strip or expandable **Grid** view (`Grid` / `Strip` toggle, `☆` Favorites only, search by prompt/model/filename, filter by media type), with card type icons and hover quick-actions (`☆/★` favorite, `⇔` compare).
-- **Right — Inspector**:
-  - **Settings** tab: Active preset summary, **Creative LoRAs** (with per-LoRA strength sliders), and **Model settings** (curated + model custom settings with per-model overrides memory).
+- **Right — Inspector** (collapsed by default on first visit; state persisted in `localStorage`):
+  - **Settings** tab: Active preset summary, **Creative LoRAs** (with per-LoRA strength sliders), and **Model settings** (core settings upfront + collapsible **Advanced settings** section that auto-expands when modified, with per-model overrides memory).
   - **Queue** shows every active job and up to eight recent finished jobs with elapsed time. Choose **View result →** on a completed job to open its output in the preview. Cancel remains available until cancellation starts. Progress can reset when the generation phase or video window changes. Reconnecting refreshes the job list and keeps updates received during the refresh.
 
 Drag a divider to resize a panel. Double-click it to reset the width. Studio remembers panel sizes, theme, task drafts and model choices in the current browser.

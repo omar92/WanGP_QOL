@@ -744,6 +744,10 @@ function renderInspectorModel(schema) {
   renderActiveLoras();
 
   // Tier 3 model-specific fields with per-model memory
+  const CORE_FIELDS = new Set([
+    'num_inference_steps', 'guidance_scale', 'denoising_strength',
+    'flow_shift', 'seed', 'frames_per_second',
+  ]);
   const overrides = state.overridesByModel[tuningKey()] || {};
   const container = $('tier3-fields');
   container.innerHTML = '';
@@ -751,7 +755,11 @@ function renderInspectorModel(schema) {
   if (!fields.length) {
     container.innerHTML = '<p class="muted">No additional engine settings exposed for this model.</p>';
   }
-  for (const field of fields) {
+  const hasCore = fields.some(f => CORE_FIELDS.has(f.key));
+  const coreFields = hasCore ? fields.filter(f => CORE_FIELDS.has(f.key)) : fields.slice(0, 3);
+  const advFields = hasCore ? fields.filter(f => !CORE_FIELDS.has(f.key)) : fields.slice(3);
+
+  const renderField = (field, targetParent) => {
     const hasOverride = Object.prototype.hasOwnProperty.call(overrides, field.key);
     const base = Object.hasOwn(profile.values,field.key) ? profile.values[field.key] : field.default;
     const val = hasOverride ? overrides[field.key] : base;
@@ -836,9 +844,30 @@ function renderInspectorModel(schema) {
       desc.textContent = field.description;
       wrap.appendChild(desc);
     }
-    container.appendChild(wrap);
+    targetParent.appendChild(wrap);
+  };
+
+  for (const field of coreFields) renderField(field, container);
+  if (advFields.length) {
+    const details = document.createElement('details');
+    details.className = 'advanced-fields';
+    details.open = advFields.some(f => Object.hasOwn(overrides, f.key));
+    const summary = document.createElement('summary');
+    summary.textContent = `Advanced settings (${advFields.length})`;
+    details.appendChild(summary);
+    for (const field of advFields) renderField(field, details);
+    container.appendChild(details);
   }
   updateModifiedBadge(schema.model_type);
+}
+
+function updateSettingsNavBadge() {
+  const overridesCount = Object.keys(state.overridesByModel[tuningKey()] || {}).filter(k => !sliderOwns(k)).length;
+  const loraCount = state.loras.length + patch.edits.length;
+  const total = overridesCount + loraCount;
+  const navBadge = $('inspector-badge');
+  navBadge.textContent = total ? String(total) : '';
+  navBadge.classList.toggle('hidden', total === 0);
 }
 
 function updateModifiedBadge(modelType) {
@@ -846,6 +875,7 @@ function updateModifiedBadge(modelType) {
   const badge = $('modified-badge');
   badge.textContent = `${count} modified`;
   badge.classList.toggle('hidden', count === 0);
+  updateSettingsNavBadge();
 }
 
 function renderActiveLoras() {
@@ -886,6 +916,7 @@ function renderActiveLoras() {
     });
     list.appendChild(row);
   });
+  updateSettingsNavBadge();
 }
 
 // Model Picker Dialog
@@ -2240,9 +2271,10 @@ function showComposer(open) {
   if (open && matchMedia('(max-width:720px)').matches) $('composer-dock').scrollIntoView();
 }
 
-function showPanel(name) {
+function showPanel(name, { persist = true } = {}) {
   workspace.classList.toggle('inspector-collapsed', !name);
   $('inspector-toggle').setAttribute('aria-expanded', !!name);
+  if (persist) saveJson('studio.inspectorOpen.v1', Boolean(name));
   if (!name) return;
   $('inspector').classList.toggle('show-queue', name === 'queue');
   for (const tab of ['queue', 'settings']) $(tab + '-tab').setAttribute('aria-pressed', tab === name);
@@ -2342,7 +2374,7 @@ function setupLibrary() {
 
 function setupWorkspace() {
   setupLibrary();
-  matchMedia('(max-width:1060px)').addEventListener('change', e => { if (e.matches) showPanel(null); });
+  matchMedia('(max-width:1060px)').addEventListener('change', e => { if (e.matches) showPanel(null, { persist: false }); });
   $('compose-toggle').onclick = () => showComposer(workspace.classList.contains('fold-create'));
   $('queue-pill').onclick = $('queue-tab').onclick = () => showPanel('queue');
   $('settings-tab').onclick = () => showPanel('settings');
@@ -4526,10 +4558,9 @@ function setupUpscaleDialog() {
 
 async function init() {
   applyTheme();
-  if (matchMedia('(max-width: 1060px)').matches) {
-    document.querySelector('.workspace').classList.add('inspector-collapsed');
-    $('inspector-toggle').setAttribute('aria-expanded', 'false');
-  }
+  const savedInspector = loadJson('studio.inspectorOpen.v1', null);
+  const openInspector = savedInspector === null ? false : Boolean(savedInspector) && !matchMedia('(max-width: 1060px)').matches;
+  if (!openInspector) showPanel(null, { persist: false });
   setupDialogs();
   bindEvents();
   try {
