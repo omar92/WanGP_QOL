@@ -20,7 +20,7 @@ Tested with WanGP 21.21. No extra Python packages — Studio uses only what WanG
 
 ---
 
-Studio mounts at `/studio` (and as the **Studio** tab inside Wan2GP), automatically prioritizing fast/accelerated compatible models and adapting aspect ratio, resolution, duration, and inputs to your task.
+**WanGP Studio** is a task-first creative workspace plugin for Wan2GP mounted at `/studio` (and embedded as the **Studio** tab inside Wan2GP). Instead of choosing an internal model architecture first and hunting through its settings, you start by choosing what you want to create (**Video**, **Image**, **Audio**, **Speech**, or **3D**) and what task you want to perform — Studio automatically matches compatible installed models (prioritizing fast/accelerated models) and adapts your aspect ratio, resolution, duration, and inputs cleanly.
 
 All Studio code lives strictly inside [`plugins/studio/`](.) with **zero changes to core Wan2GP** (`wgp.py`, `models/`, `shared/`).
 
@@ -38,7 +38,7 @@ Studio is organized as a focused 3-column workspace (with collapsible sidebars a
 - **Center — Preview Stage & History Strip**:
   - Live preview during generation for every media type WanGP provides frames for — image, video (frame strip or looping TinyVAE MP4 clip), and SVG post-processor previews (`Follow generation` toggle + clickable mini preview if browsing history while generating).
   - Interactive image **zoom / pan**, `100%` / `Fit`, **Focus mode** (`Space` / `Esc`), **Compare** mode (side-by-side or draggable wipe **Slider**), and **Full size** lightbox (`Enter`).
-  - Clean unified action bars under Preview & inside Lightbox (`Extend`/`Animate`, `Edit ▾`, `Tools ▾`, `Restore settings`, `Compare`, `Full size`, `Delete`).
+  - Clean unified action bars under Preview & inside Lightbox (`Extend`/`Animate`, `Edit ▾`, `Tools ▾`, `Recreate this`, `Compare`, `Full size`, `Delete`).
   - Filterable horizontal **History** strip (`☆` Favorites only, search by prompt/model/filename, filter by media type), each card with a type icon (video/image/audio/3D) in its top-right corner.
 - **Right — Inspector**:
   - **Settings** tab: Active preset summary, **Creative LoRAs** (with per-LoRA strength sliders), and **Model settings** (curated + model custom settings with per-model overrides memory).
@@ -97,7 +97,7 @@ Quick workflows are grouped under consistent action bars in both the main Previe
   - **Animate**: Sends image straight to `Video → Animate an image`.
   - **Edit ▾**: *Edit with references*, *Inpaint (paint mask)*, *Outpaint canvas*, *Image to image / Control*, *Turn into 3D*.
   - **Tools ▾**: *Variations* (restores settings with `-1` seed), *Upscale / Face Refine*, *Crop & Resize* (interactive cropper with `Free`, `16:9`, `9:16`, `1:1`, `4:3`, `2.39:1` aspect locks, **Save copy**, and **Crop & Animate**).
-- **Universal Actions**: **Restore settings** (loads model, task, prompt, resolution, exact video frame count, LoRAs, outpaint/edit settings, and attached or missing-recoverable inputs across all media types), **Compare**, **Full size**, and **Delete** (safely moves media + `.json` / `.studio-sources` sidecars into `outputs/.studio-trash`).
+- **Universal Actions**: **Recreate this** (loads model, task, prompt, resolution, exact video frame count, LoRAs, outpaint/edit settings, and attached or missing-recoverable inputs across all media types), **Compare**, **Full size**, and **Delete** (safely moves media + `.json` / `.studio-sources` sidecars into `outputs/.studio-trash`).
 
 ---
 
@@ -128,7 +128,7 @@ Quick workflows are grouped under consistent action bars in both the main Previe
 | [`web/index.html`](web/index.html) | Workspace shell, composer panels, preview/lightbox bars, Crop & Mask Painter & Upscale/Preset dialogs |
 | [`web/js/app.js`](web/js/app.js) | Client state, draft persistence, task compatibility, live framing previews, cropper, mask painter |
 | [`web/css/studio.css`](web/css/studio.css) | Responsive light/dark studio styling |
-| [`tests/test_studio.py`](tests/test_studio.py) | Unit & API regression suite (39 tests) |
+| [`tests/test_studio.py`](tests/test_studio.py) | Unit & API regression suite (38 tests) |
 | [`tests/test_studio_ui.py`](tests/test_studio_ui.py) | Optional browser checks against an isolated Studio server and simulated model session |
 | [`AGENTS.md`](AGENTS.md) | AI agent rules requiring doc updates, version bumps, tests, and clean git scoping |
 | [`README.md`](README.md) / [`CHANGELOG.md`](CHANGELOG.md) | User/developer documentation and commit-by-commit version notes |

@@ -4,6 +4,14 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.14.2 (2026-12-15)
+
+**"Restore settings" is now "Recreate this"**
+
+- The action that loads the prompt, model and settings that made a result is renamed to friendlier words, with an explanatory tooltip.
+
+---
+
 ## v0.14.1 (2026-12-15)
 
 **Outpaint framing preview tells the truth**
