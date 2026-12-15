@@ -4,7 +4,13 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
-## v0.24.0 (2026-12-15)
+## v0.25.0 (2026-12-15)
+
+- Compacted composer spacing and default prompt height so `Aspect`, `Size`, `Length`, `Quality`, `Batch`, and `Seed` stay visible above the fold.
+- Added a one-click `🎲` random seed button next to the Seed input.
+- Added a dashed upload/drop/paste prompt zone (`#attach-dropzone`) when a task has empty required media slots.
+
+## v0.24.0 (2026-12-15) · `db05d4d`
 
 - Added live progress percentage and progress fill to the top-bar `Queue` pill while jobs are running.
 - Added elapsed time on Queue job cards and made completed job cards clickable (`View result →`) to open their generated output directly in the Preview stage.

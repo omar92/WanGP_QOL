@@ -39,9 +39,9 @@ Studio is organized as a focused 3-column workspace (with collapsible sidebars a
 
 - **Top Bar**: Media mode tabs (**Video**, **Image**, **Audio**, **Speech**, **3D**), **Create** panel toggle, live **Queue** pill (showing active count, live percentage, and progress bar fill), **Settings** inspector toggle, and **Light / Dark** theme toggle.
 - **Left — Composer Dock**:
-  - **Task selector** & dynamic **Attachment slots** (drag-and-drop from gallery cards, drag from disk onto the composer or preview stage, paste from clipboard, or click to upload; dropping media on a text-only task auto-switches to the best matching task with quick-switch toast buttons).
+  - **Task selector** & dynamic **Attachment slots** (drag-and-drop from gallery cards, drag from disk onto the composer or preview stage, paste from clipboard, or click to upload; dropping media on a text-only task auto-switches to the best matching task with quick-switch toast buttons; tasks with missing required inputs display a dashed drop/paste zone).
   - **Contextual task subpanels** (appear only when relevant: *Overlap frames* for Extend, *Edit mode & Strength* for Video Edit / Image-to-Image, *Outpaint framing* for Image / Video Outpaint).
-  - **Prompt** & collapsible **Negative prompt**, **✦ Enhance prompt** (with **Undo**), **Model picker**, **Generation preset** bar, universal **Size / Quality / Batch / Seed** controls, and live **Computed resolution / frame readout**.
+  - **Prompt** & collapsible **Negative prompt**, **✦ Enhance prompt** (with **Undo**), **Model picker**, **Generation preset** bar, universal **Size / Quality / Batch / Seed** controls (with one-click **🎲 Random seed**), and live **Computed resolution / frame readout**.
 - **Center — Preview Stage & History Strip**:
   - Live preview during generation for every media type WanGP provides frames for — image, video (frame strip or looping TinyVAE MP4 clip), and SVG post-processor previews (`Follow generation` toggle + clickable mini preview if browsing history while generating).
   - Interactive image **zoom / pan**, `100%` / `Fit`, **Focus mode** (`Space` / `Esc`), **Compare** mode (side-by-side or draggable wipe **Slider**), and **Full size** lightbox (`Enter`).
@@ -49,9 +49,7 @@ Studio is organized as a focused 3-column workspace (with collapsible sidebars a
   - Filterable horizontal **History** strip (`☆` Favorites only, search by prompt/model/filename, filter by media type), each card with a type icon (video/image/audio/3D) in its top-right corner.
 - **Right — Inspector**:
   - **Settings** tab: Active preset summary, **Creative LoRAs** (with per-LoRA strength sliders), and **Model settings** (curated + model custom settings with per-model overrides memory).
-  - **Queue** shows every active job and up to eight recent finished jobs with elapsed time. Clicking a completed job jumps straight to its result in the Preview stage. Cancel remains available until cancellation starts. Progress can reset when the generation phase or video window changes. Reconnecting refreshes the job list and keeps updates received during the refresh.
-
----
+  - **Queue** shows every active job and up to eight recent finished jobs with elapsed time. Choose **View result →** on a completed job to open its output in the preview. Cancel remains available until cancellation starts. Progress can reset when the generation phase or video window changes. Reconnecting refreshes the job list and keeps updates received during the refresh.
 
 Drag a divider to resize a panel. Double-click it to reset the width. Studio remembers panel sizes, theme, task drafts and model choices in the current browser.
 
@@ -90,7 +88,6 @@ Uploads are limited to 512 MiB each. Studio checks image readability and limits 
 - **Enhance prompt** uses the configured WanGP enhancer and supported inputs. **Undo** restores your previous text. Expand **Negative prompt** to describe unwanted details when supported.
 - **Quality** offers Fast, Balanced and High. A model, preset, task or explicit step count can take control of sampling steps and disable the selector. **Batch** creates one to four queue entries. Seed `-1` requests a random seed. A fixed seed increments by one for each additional batch item.
 - If only part of a batch was accepted, check the queued entries before retrying. Some models only report progress without intermediate images.
-
 - **Size** uses the same server calculation for the readout and submission. Outpainting uses the target ratio or source dimensions plus custom margins. Changing the framing of an exact restored size returns to the 720p tier. The readout flags adjustments for pixel budgets, width and height limits, and VAE alignment.
 - **Strength** controls image-to-image and video edits, including restored jobs and personal presets. The inspector hides the duplicate control. Phase switch fields use model-specific labels, limits and steps. Fractional MiniMax H3 preset values retain their full precision.
 - On supported video guide tasks, choose **+ Video mask** or drop an image or clip on that button. Restoring a missing mask blocks generation until you replace it or remove its chip.
@@ -135,7 +132,6 @@ Start with **Text to image** for a new picture. For an existing image, choose th
 | Outpaint image | A source and a target aspect or expansion margins |
 
 **Framing** in Edit with references, Image to image and Inpaint defaults to **Match original**. Studio preserves the source aspect, fits the model budget and rounds to supported dimensions. **Original aspect · model budget** fills the available area. **Custom aspect and size** restores manual controls. Recreated settings open in manual mode. The picker shows recommended sizes and groups native, masked and experimental editor outpainting. The outpaint preview places the original picture inside the proposed canvas. Starting from a different picture clears old attachments. Animate and Turn into 3D include task-specific input tips.
-
 
 Select **Edit → AI Edit** in the preview or lightbox to start from the displayed picture. The original stays in slot 1. Use ↺ to replace it, drag subsequent references to reorder them, and click a thumbnail to inspect it. **Follow generation** opens a slider comparison against the original when the result is visible. **Recreate this** uses Studio’s local source links to recover the task and ordered inputs.
 
@@ -249,7 +245,7 @@ Open **Generation preset** to inspect a preset before applying it. Use **Refresh
 | Double-click the image preview | Fit the image |
 | Double-click a panel divider | Reset its size |
 | Ctrl or Cmd + Z in Mask Painter | Undo a stroke |
-| Ctrl or Cmd + Y or Shift + Ctrl or Cmd + Z in Mask Painter | Redo a stroke |
+| Ctrl/Cmd + Y or Ctrl/Cmd + Shift + Z in Mask Painter | Redo a stroke |
 
 ## Troubleshooting
 
@@ -266,7 +262,7 @@ Open **Generation preset** to inspect a preset before applying it. Use **Refresh
 
 | File | Purpose |
 |---|---|
-| [`plugin.py`](plugin.py) | WanGP plugin registration (`WEB_PATH = "/studio-dev"`, embedded Gradio tab) |
+| [`plugin.py`](plugin.py) | Plugin registration, standalone route and embedded Gradio tab |
 | [`plugin_info.json`](plugin_info.json) | Plugin metadata & current Studio version |
 | [`api.py`](api.py) | FastAPI routes, Pydantic request schemas, WebSocket `/api/events` |
 | [`outpaint.py`](outpaint.py) | Canvas placement, experimental reference jobs, preview and final image blending |
@@ -277,10 +273,14 @@ Open **Generation preset** to inspect a preset before applying it. Use **Refresh
 | [`web/css/studio.css`](web/css/studio.css) | Responsive light/dark studio styling |
 | [`tests/test_studio.py`](tests/test_studio.py) | Unit and API regression suite |
 | [`tests/test_studio_ui.py`](tests/test_studio_ui.py) | Optional browser checks against an isolated Studio server and simulated model session |
-| [`AGENTS.md`](AGENTS.md) | AI agent rules requiring doc updates, version bumps, tests, and clean git scoping |
+| `AGENTS.md` (development checkout) | Contributor guidance on model compatibility, documentation, testing and Git scope |
 | [`README.md`](README.md) / [`CHANGELOG.md`](CHANGELOG.md) | User/developer documentation and commit-by-commit version notes |
 
 ## API reference
+
+Paths below are relative to the plugin mount. For example, the development catalog is at `/studio-dev/api/catalog`. Use the `path` returned by an upload or gallery listing for an attachment. Gallery changes and post-processing require the current `path` and `revision` so an outdated selection cannot silently act on a replaced file.
+
+For **Outpaint image**, send `attachments.image_guide`, `model_type`, `task_name` and `video_outpaint_mode` to the size and generation endpoints. Use `ratio` with `video_outpaint_ratio` and anchor weights, or `margins` with `video_outpaint_margins` in top, bottom, left, right order. For example, `0 0 0 50` in margins mode extends the right side by 50%. The catalog reports `image_outpaint`, `image_outpaint_native` and `image_outpaint_editor` under capabilities. The preview can include `source`, `warnings` and the editor’s `placement` rectangle in output pixels.
 
 For Inpaint, Image to image and Edit with references, **POST /api/output-size** and **POST /api/generate** accept `image_framing` of `source`, `model`, or `manual` (API default). Automatic modes require `attachments.image_guide` or the first `attachments.image_refs` entry. **GET /api/gallery** includes EXIF-oriented image `dimensions` when readable.
 
@@ -290,31 +290,30 @@ For **AI Upscale**, send `task_name="AI Upscale"`, `model_type`, `attachments.im
 
 | Method & Path | Description |
 |---|---|
-| `GET /` & `GET /assets/{name}` | Serves Studio UI HTML and cache-busted JS/CSS assets |
+| `GET /` & `GET /assets/{name:path}` | Serves Studio UI HTML and cache-busted JS/CSS assets |
 | `GET /api/catalog` | Lists models, media types, capabilities, edit modes, `max_pixels`, `vae_block_size` |
 | `GET /api/models/{model_type}` | Returns model defaults, presets, installed LoRAs, and Tier 3 field schema |
-| `POST /api/upload` | Uploads reference/guide media into `outputs/studio_uploads/` (512 MB cap; images are decode-checked) |
+| `POST /api/upload` | Uploads reference/guide media into `outputs/studio_uploads/` (512 MiB cap, images are decode-checked) |
 | `POST /api/output-size` | Accepts model, size, task, duration and framing fields from a generation request. For custom margins include the guide attachment. Returns `resolution`, optional `adjusted_from` and video frame count `video_length` without queueing a job or writing masks. |
 | `POST /api/generate` | Validates inputs and queues generation batch jobs; a partial batch returns the queued jobs plus `partial`/`error` instead of failing the whole request |
 | `POST /api/enhance` | Runs Wan2GP's native prompt enhancer on the current prompt and attachments |
 | `GET /api/jobs` / `POST /api/jobs/{job_id}/cancel` | Lists active/recent jobs or cancels a running job |
-| `GET /api/gallery` / `GET /api/reference-uploads` | Lists outputs with metadata or uploaded reference images |
+| `GET /api/gallery` / `GET /api/reference-uploads` | Lists outputs with metadata (gallery limit defaults to 60, maximum 200) or uploaded reference images |
 | `POST /api/gallery/crop` | Crops an image in `outputs/` and saves a new PNG. Optional `output_width` and `output_height` resize after cropping (100 MP maximum). Specify one to preserve aspect ratio |
 | `POST /api/gallery/{action}` | `settings` (restore), `delete` (trash), `link` (relink refs), `last-frame`, `frame` (timestamped frame extraction) |
-| `GET /api/postprocess/catalog` / `POST /api/postprocess` | Lists and submits spatial/temporal upscalers & refiners |
-| `GET /api/file` | Safely serves media/download files within `outputs/` |
+| `GET /api/postprocess/catalog` / `POST /api/postprocess` | Lists processors and submits a selected process with its parameters and any supported reference images |
+| `GET /api/file` | Serves media from the output folder. Use `download=true` to save the file |
 | `WS /api/events` | Streams real-time `job`, `preview`, `gallery`, and `deleted` events |
 
 ---
 
 ## Running Tests
 
+Run these commands from the WanGP application root on Windows with the development plugin in `plugins/studio/`. The browser suite uses Playwright and Chrome or Playwright Chromium. It starts an isolated local server with a simulated model session. It checks the interface and submitted settings without running GPU inference.
+
 ```powershell
+env\Scripts\python.exe -m py_compile plugins\studio\service.py plugins\studio\api.py plugins\studio\upscale.py plugins\studio\outpaint.py plugins\studio\tests\test_studio.py
+node --check plugins\studio\web\js\app.js
 env\Scripts\python.exe -m unittest plugins.studio.tests.test_studio
-```
-
-The optional browser suite uses Playwright with Chrome or an installed Playwright Chromium browser. It runs on loopback and does not require a GPU.
-
-```powershell
-env\Scripts\python.exe -m unittest plugins.studio.tests.test_studio_ui
+env\Scripts\python.exe -u -m unittest plugins.studio.tests.test_studio_ui
 ```

@@ -695,8 +695,48 @@ textarea {
   padding: 2px 3px;
 }
 
+.seed-control {
+  gap: 4px;
+}
+
+.seed-control label {
+  color: var(--muted);
+}
+
 .seed-control input {
-  width: 82px;
+  width: 64px;
+  text-align: right;
+}
+
+.seed-rand-btn {
+  border: 0;
+  background: transparent;
+  padding: 1px 4px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.seed-rand-btn:hover {
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+}
+
+.attach-dropzone {
+  width: 100%;
+  border: 1px dashed color-mix(in srgb, var(--accent) 55%, var(--border));
+  border-radius: 9px;
+  padding: 9px 12px;
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: center;
+}
+
+.attach-dropzone:hover {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 /* Native <dialog> modals */
@@ -965,18 +1005,18 @@ dialog::backdrop {
 .attach-chip.missing { border-color: var(--warn); color: var(--warn); }
 .attach-chip.missing button:first-child { color: inherit; font-size: 12px; white-space: nowrap; }
 .prompt-row { grid-template-columns: minmax(0,1fr); }
-.prompt-inputs textarea { min-height: 115px; line-height: 1.55; padding: 12px; font-family: inherit; font-size: 14px; }
-.controls-bar { gap: 15px; }
-.model-btn { width: 100%; max-width: none; padding: 12px; display: grid; text-align: left; grid-template-columns: 1fr auto; }
+.prompt-inputs textarea { min-height: 74px; line-height: 1.5; padding: 10px 12px; font-family: inherit; font-size: 14px; }
+.controls-bar { gap: 10px; }
+.model-btn { width: 100%; max-width: none; padding: 10px 12px; display: grid; text-align: left; grid-template-columns: 1fr auto; }
 .model-btn-name { grid-row: 2; grid-column: 1 / -1; font-size: 14px; }
 .model-btn-meta { color: var(--accent); font-size: 12px; }
 .universal-controls { width: 100%; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
-.chip-control { justify-content: space-between; padding: 7px; }
+.chip-control { justify-content: space-between; padding: 5px 7px; }
 .chip-control select, .chip-control input { min-width: 0; color: var(--text); background: var(--elev); }
 .readout { grid-column: 1 / -1; }
-.submit-area { margin-top: auto; position: sticky; bottom: -20px; background: var(--panel); padding: 10px 0 18px; }
-#attention { color: var(--warn); margin-bottom: 8px; }
-#generate-btn { width: 100%; padding: 14px; font-size: 15px; }
+.submit-area { margin-top: auto; position: sticky; bottom: -16px; background: var(--panel); padding: 8px 0 14px; }
+#attention { color: var(--warn); margin-bottom: 6px; }
+#generate-btn { width: 100%; padding: 11px 14px; font-size: 14px; }
 .stage { display: grid; grid-template-rows: auto minmax(220px,1fr) auto minmax(120px,27%); gap: 14px; padding: 20px; }
 .section-head h3 { margin: 0; font-size: 14px; }
 #preview { background: #08090b; border-radius: 12px; border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; color: var(--muted); overflow: hidden; }
@@ -1080,11 +1120,11 @@ dialog::backdrop {
 .attach-chip.visual strong { font-size:11px; font-weight:500; }
 .attach-chip.visual.over { outline:2px solid var(--accent); }
 .attachment-chips { flex-wrap:wrap; }
-#prompt-input { min-height:106px; max-height:32vh; field-sizing:content; }
+#prompt-input { min-height:74px; max-height:28vh; field-sizing:content; }
 .topbar { padding:10px 16px; }
 .topbar-right { gap:7px; }
-.composer-dock { gap:14px; padding:16px; }
-.submit-area { bottom:-16px; padding-bottom:12px; z-index:1; }
+.composer-dock { gap:11px; padding:13px 16px; }
+.submit-area { bottom:-14px; padding-bottom:10px; z-index:1; }
 button svg { vertical-align:-3px; margin-right:5px; }
 @media(max-width:1000px) {
   .mode-tab { padding:7px; }

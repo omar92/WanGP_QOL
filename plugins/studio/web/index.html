@@ -54,6 +54,7 @@
           <input type="file" id="attach-file-input" class="sr-only">
         </div>
         <div class="attachment-chips" id="attachment-chips"></div>
+        <button type="button" class="attach-dropzone hidden" id="attach-dropzone">Drop or paste media here, or click to upload</button>
         <div class="hidden" id="recover-references">
           <button type="button" class="small-btn" id="browse-uploads">Previous uploads</button>
           <button type="button" class="small-btn" id="save-references">Remember references</button>
@@ -161,10 +162,11 @@
               <option value="4">4×</option>
             </select>
           </label>
-          <label class="chip-control seed-control">
-            <span>Seed</span>
+          <div class="chip-control seed-control">
+            <label for="seed-input">Seed</label>
             <input type="number" id="seed-input" value="-1" min="-1" step="1">
-          </label>
+            <button type="button" id="seed-random-btn" class="seed-rand-btn" title="Set random seed (-1)" aria-label="Set random seed">🎲</button>
+          </div>
           <span class="readout muted" id="computed-readout"></span>
         </div>
 

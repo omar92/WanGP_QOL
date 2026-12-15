@@ -557,6 +557,14 @@ function renderAttachmentChips() {
   $('save-set').disabled = !hasInput('image_refs') || uploading > 0 || (editKind() === 'character_swap' && state.attachments.image_refs.length < 2);
   $('save-references').disabled = !hasInput('image_refs') || !caps.ref_images || uploading > 0;
   $('paint-mask-btn').classList.toggle('hidden', !(task && task[1].includes('image_mask') && hasInput('image_guide')));
+  const missingReq = task ? task[1].filter(slot => slot === 'image_refs' ? !hasInput('image_refs') : !hasInput(slot)) : [];
+  const dropzone = $('attach-dropzone');
+  dropzone.classList.toggle('hidden', !missingReq.length);
+  if (missingReq.length) {
+    const firstLabel = CAP_REQUIREMENTS.find(r => r[0] === missingReq[0])?.[2] || 'media';
+    dropzone.textContent = `Drop or paste ${firstLabel.toLowerCase()} here, or click to upload`;
+    dropzone.dataset.slot = missingReq[0];
+  }
 
   const addChip = (label, slot, capKey, fileObj, onRemove) => {
     const chip = document.createElement('span');
@@ -1846,6 +1854,20 @@ function bindEvents() {
     renderActiveModelBar();
   });
   $('generate-btn').addEventListener('click', submitGeneration);
+  $('seed-random-btn').addEventListener('click', () => {
+    $('seed-input').value = '-1';
+    saveDraft();
+    rememberWork();
+    renderProfileBar();
+    toast('Seed set to random (-1).');
+  });
+  $('attach-dropzone').addEventListener('click', () => {
+    const slot = $('attach-dropzone').dataset.slot;
+    if (slot) {
+      state.pendingReplacement = null;
+      chooseAttachment(slot);
+    }
+  });
   $('prompt-input').addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
       e.preventDefault();
