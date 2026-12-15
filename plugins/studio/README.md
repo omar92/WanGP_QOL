@@ -19,12 +19,20 @@ Studio is organized as a focused 3-column workspace (with collapsible sidebars a
   - Live preview during generation for every media type WanGP provides frames for — image, video (frame strip or looping TinyVAE MP4 clip), and SVG post-processor previews (`Follow generation` toggle + clickable mini preview if browsing history while generating).
   - Interactive image **zoom / pan**, `100%` / `Fit`, **Focus mode** (`Space` / `Esc`), **Compare** mode (side-by-side or draggable wipe **Slider**), and **Full size** lightbox (`Enter`).
   - Clean unified action bars under Preview & inside Lightbox (`Extend`/`Animate`, `Edit ▾`, `Tools ▾`, `Restore settings`, `Compare`, `Full size`, `Delete`).
-  - Filterable horizontal **History** strip (`☆` Favorites only, search by prompt/model/filename, filter by media type).
+  - Filterable horizontal **History** strip (`☆` Favorites only, search by prompt/model/filename, filter by media type), each card with a type icon (video/image/audio/3D) in its top-right corner.
 - **Right — Inspector**:
   - **Settings** tab: Active preset summary, **Creative LoRAs** (with per-LoRA strength sliders), and **Model settings** (curated + model custom settings with per-model overrides memory).
-  - **Queue** tab: Real-time job status, progress bars, and job cancellation via WebSocket (`/api/events`).
+  - **Queue** shows every active job and up to eight recent finished jobs. Cancel remains available until cancellation starts. Progress can reset when the generation phase or video window changes. Reconnecting refreshes the job list and keeps updates received during the refresh.
 
 ---
+
+## Generation settings and history
+
+- **Size** uses the same server calculation for the readout and submission. Outpainting uses the target ratio or source dimensions plus custom margins. Changing the framing of an exact restored size returns to the 720p tier. The readout flags adjustments for pixel budgets, width and height limits, and VAE alignment.
+- **Strength** controls image-to-image and video edits, including restored jobs and personal presets. The inspector hides the duplicate control. Phase switch fields use model-specific labels, limits and steps. Fractional MiniMax H3 preset values retain their full precision.
+- On supported video guide tasks, choose **+ Video mask** or drop an image or clip on that button. Restoring a missing mask blocks generation until you replace it or remove its chip.
+- Click a history card or use the left and right arrow keys to stop following a live image or MP4. Click the floating **Live** button to resume. A clip without a poster shows a progress label. Switching to a still releases the video player. Studio combines pending preview updates for slow clients.
+- Gallery metadata refreshes when the media or its adjacent JSON file changes. Search updates after a short pause. Deleting an attached gallery item updates the current task.
 
 ## Media Modes & Tasks
 
@@ -96,7 +104,8 @@ Quick workflows are grouped under consistent action bars in both the main Previe
 | [`web/index.html`](web/index.html) | Workspace shell, composer panels, preview/lightbox bars, Crop & Mask Painter & Upscale/Preset dialogs |
 | [`web/js/app.js`](web/js/app.js) | Client state, draft persistence, task compatibility, live framing previews, cropper, mask painter |
 | [`web/css/studio.css`](web/css/studio.css) | Responsive light/dark studio styling |
-| [`tests/test_studio.py`](tests/test_studio.py) | Unit & API regression suite (24 tests) |
+| [`tests/test_studio.py`](tests/test_studio.py) | Unit & API regression suite (35 tests) |
+| [`tests/test_studio_ui.py`](tests/test_studio_ui.py) | Optional browser checks against an isolated Studio server and simulated model session |
 | [`AGENTS.md`](AGENTS.md) | AI agent rules requiring doc updates, version bumps, tests, and clean git scoping |
 | [`README.md`](README.md) / [`CHANGELOG.md`](CHANGELOG.md) | User/developer documentation and commit-by-commit version notes |
 
@@ -108,6 +117,7 @@ Quick workflows are grouped under consistent action bars in both the main Previe
 | `GET /api/catalog` | Lists models, media types, capabilities, edit modes, `max_pixels`, `vae_block_size` |
 | `GET /api/models/{model_type}` | Returns model defaults, presets, installed LoRAs, and Tier 3 field schema |
 | `POST /api/upload` | Uploads reference/guide media into `outputs/studio_uploads/` (512 MB cap; images are decode-checked) |
+| `POST /api/output-size` | Accepts model, size, task, duration and framing fields from a generation request. For custom margins include the guide attachment. Returns `resolution`, optional `adjusted_from` and video frame count `video_length` without queueing a job or writing masks. |
 | `POST /api/generate` | Validates inputs and queues generation batch jobs; a partial batch returns the queued jobs plus `partial`/`error` instead of failing the whole request |
 | `POST /api/enhance` | Runs Wan2GP's native prompt enhancer on the current prompt and attachments |
 | `GET /api/jobs` / `POST /api/jobs/{job_id}/cancel` | Lists active/recent jobs or cancels a running job |
@@ -124,4 +134,10 @@ Quick workflows are grouped under consistent action bars in both the main Previe
 
 ```powershell
 env\Scripts\python.exe -m unittest plugins.studio.tests.test_studio
+```
+
+The optional browser suite uses Playwright with Chrome or an installed Playwright Chromium browser. It runs on loopback and does not require a GPU.
+
+```powershell
+env\Scripts\python.exe -m unittest plugins.studio.tests.test_studio_ui
 ```

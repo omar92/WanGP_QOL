@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import subprocess
@@ -308,7 +309,9 @@ class StudioTests(TestCase):
 
         with TemporaryDirectory() as directory:
             service = StudioService(session_override=self.session, outputs_dir_override=directory)
-            guide = service.upload_attachment("clip.mp4", b"video")
+            clip = io.BytesIO()
+            Image.new("RGB", (160, 90)).save(clip, format="GIF")
+            guide = service.upload_attachment("clip.gif", clip.getvalue())
 
             self.session.get_model_def.return_value = ltx_def
             self.session.get_default_settings.return_value = {"video_guide_outpainting": "#"}
@@ -380,6 +383,7 @@ class StudioTests(TestCase):
             s_edit, _, _ = service._prepare_settings(self.session, {
                 "model_type": "v2v", "task_name": "Edit a video",
                 "video_edit_mode": "GV", "denoising_strength": 0.65,
+                "advanced_overrides": {"denoising_strength": 0.85},
                 "attachments": {"video_guide": guide["path"]},
             })
             self.assertEqual(s_edit["video_guide"], guide["abs_path"])
@@ -514,6 +518,7 @@ class StudioTests(TestCase):
             s_img, _, _ = service._prepare_settings(self.session, {
                 "model_type": "krea", "task_name": "Image to image",
                 "image_edit_mode": "VG", "denoising_strength": 0.55,
+                "advanced_overrides": {"denoising_strength": 0.85},
                 "attachments": {"image_guide": guide["path"]},
             })
             self.assertEqual(s_img["image_mode"], 1)
@@ -731,3 +736,303 @@ class StudioTests(TestCase):
         preview(SimpleNamespace(image=svg, video=None))
         self.assertEqual(self.service._previews[job]["image"], "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=")
         self.assertIsNone(self.service._previews[job]["video"])
+
+    def test_delete_image_moves_sidecars_and_rolls_back(self):
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            img = Path(directory) / "sample.png"
+            img.write_bytes(_png_bytes())
+            sidecar = img.with_suffix(".json")
+            sidecar.write_text(json.dumps({"type": "WanGP", "model_type": "example"}), encoding="utf-8")
+            service._save_sources(img, {"image_refs": ["ref.png"]})
+            links = service._source_links(img)
+            self.assertTrue(links.is_file())
+            rev = str(img.stat().st_mtime_ns)
+
+            with self.assertRaisesRegex(ValueError, "file changed"):
+                service.delete_image(img.name, "0")
+
+            real_rename = Path.rename
+            calls = []
+
+            def fail_second_rename(self_path, target):
+                calls.append(self_path)
+                if len(calls) == 2:
+                    raise OSError("disk full")
+                return real_rename(self_path, target)
+
+            with patch.object(Path, "rename", fail_second_rename):
+                with self.assertRaises(OSError):
+                    service.delete_image(img.name, rev)
+            # Rolled back cleanly on partial move failure.
+            self.assertTrue(img.is_file())
+            self.assertTrue(sidecar.is_file())
+            self.assertTrue(links.is_file())
+
+            res = service.delete_image(img.name, rev)
+            self.assertEqual(res, {"deleted": "sample.png"})
+            self.assertFalse(img.exists())
+            self.assertFalse(sidecar.exists())
+            self.assertFalse(links.exists())
+            trashed = list((Path(directory) / ".studio-trash").glob("*/*"))
+            self.assertEqual({p.name for p in trashed}, {"sample.png", "sample.json", links.name})
+
+    def test_list_gallery_caches_metadata_by_stat(self):
+        from plugins.studio import service as studio_service
+
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            img = Path(directory) / "out.png"
+            img.write_bytes(_png_bytes())
+            img.with_suffix(".json").write_text(
+                json.dumps({"type": "WanGP", "model_type": "example", "prompt": "a castle"}), encoding="utf-8"
+            )
+            (Path(directory) / ".studio-trash" / "t1").mkdir(parents=True)
+            (Path(directory) / ".studio-trash" / "t1" / "trashed.png").write_bytes(_png_bytes())
+            (Path(directory) / "studio_uploads").mkdir(parents=True)
+            (Path(directory) / "studio_uploads" / "up.png").write_bytes(_png_bytes())
+
+            real_read = studio_service.read_media_settings
+            with patch.object(studio_service, "read_media_settings", side_effect=real_read) as reader:
+                first = service.list_gallery()
+                self.assertEqual([item["name"] for item in first], ["out.png"])
+                self.assertEqual(first[0]["settings"]["prompt"], "a castle")
+                self.assertEqual(reader.call_count, 1)
+
+                second = service.list_gallery()
+                self.assertEqual(second[0]["settings"]["prompt"], "a castle")
+                self.assertEqual(reader.call_count, 1)
+
+                # A sidecar may change while the media file stays untouched.
+                img.with_suffix(".json").unlink()
+                self.assertEqual(service.list_gallery()[0]["settings"], {})
+                img.with_suffix(".json").write_text(
+                    json.dumps({"type": "WanGP", "prompt": "the replacement"}), encoding="utf-8")
+                self.assertEqual(service.list_gallery()[0]["settings"]["prompt"], "the replacement")
+                self.assertEqual(reader.call_count, 3)
+
+                # Mutate size + prompt -> cache key misses and reloads metadata.
+                img.write_bytes(_png_bytes((16, 16)))
+                img.with_suffix(".json").write_text(
+                    json.dumps({"type": "WanGP", "model_type": "example", "prompt": "a forest"}), encoding="utf-8"
+                )
+                third = service.list_gallery()
+                self.assertEqual(third[0]["settings"]["prompt"], "a forest")
+                self.assertEqual(reader.call_count, 4)
+
+    def test_enhance_rejects_concurrent_before_prepare(self):
+        self.assertTrue(self.service._enhance_lock.acquire(blocking=False))
+        try:
+            with patch.object(self.service, "_prepare_settings") as prepare:
+                with self.assertRaisesRegex(ValueError, "already enhancing"):
+                    self.service.enhance({"model_type": "example", "prompt": "a cat"})
+                prepare.assert_not_called()
+        finally:
+            self.service._enhance_lock.release()
+
+    def test_api_routes_gallery_upload_and_file_safety(self):
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            client = TestClient(create_app(service))
+
+            index_res = client.get("/")
+            self.assertEqual(index_res.status_code, 200)
+            self.assertIn("text/html", index_res.headers["content-type"])
+
+            self.assertEqual(client.get("/assets/js/app.js").status_code, 200)
+            self.assertEqual(client.get("/assets/../api.py").status_code, 404)
+
+            good_up = client.post("/api/upload", files={"file": ("ref.png", _png_bytes(), "image/png")})
+            self.assertEqual(good_up.status_code, 200)
+            self.assertEqual(good_up.json()["kind"], "image")
+
+            bad_up = client.post("/api/upload", files={"file": ("bad.png", b"not-a-png", "image/png")})
+            self.assertEqual(bad_up.status_code, 400)
+
+            out = Path(directory) / "gen.png"
+            out.write_bytes(_png_bytes())
+            gallery = client.get("/api/gallery")
+            self.assertEqual(gallery.status_code, 200)
+            items = gallery.json()["items"]
+            self.assertEqual([i["name"] for i in items], ["gen.png"])
+
+            self.assertEqual(client.get("/api/file", params={"path": "gen.png"}).status_code, 200)
+
+            del_res = client.post("/api/gallery/delete", json={"path": "gen.png", "revision": items[0]["revision"]})
+            self.assertEqual(del_res.status_code, 200)
+            self.assertEqual(client.get("/api/gallery").json()["items"], [])
+
+            trashed = next((Path(directory) / ".studio-trash").glob("*/*")).relative_to(directory).as_posix()
+            self.assertEqual(client.get("/api/file", params={"path": trashed}).status_code, 403)
+
+    @patch("plugins.studio.service.threading.Thread")
+    def test_model_threshold_precision_and_integer_fallback(self, thread):
+        md = self.session.get_model_def.return_value
+        spec = dict(type="number", min=0.7, max=1.0, step=0.0001, label="Phase 2 Noise Level Start")
+        md.update(guidance_max_phases=2, switch_threshold=spec)
+        defaults = self.session.get_default_settings.return_value
+        defaults.update(switch_threshold=0.7)
+        field = next(f for f in self.service._model_fields(md, defaults) if f["key"] == "switch_threshold")
+        self.assertEqual({k: field[k] for k in spec}, spec)
+        for value in (0.7, 0.9035, 0.909375, 0.834942, 1.0):
+            self.service.generate(dict(model_type="example", advanced_overrides={"switch_threshold": value}))
+            self.assertEqual(self.session.submit_task.call_args.args[0]["switch_threshold"], value)
+        for value in (0, 0.69, 1.01):
+            with self.assertRaises(ValueError):
+                self.service.generate(dict(model_type="example", advanced_overrides={"switch_threshold": value}))
+        del md["switch_threshold"]
+        with self.assertRaisesRegex(ValueError, "whole number"):
+            self.service.generate(dict(model_type="example", advanced_overrides={"switch_threshold": 0.7}))
+
+    def test_video_mask_round_trip(self):
+        model = {"metadata": {"main_output": ["video"], "media_inputs": {"video": {"control": True, "mask": True}}},
+                 "guide_custom_choices": {"choices": [["Video control", "GV"]]}}
+        self.session.get_model_def.return_value = model
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            guide = service.upload_attachment("clip.mp4", b"video")
+            output = Path(directory) / "result.mp4"
+            output.touch()
+            revision = str(output.stat().st_mtime_ns)
+            for name, data in [("mask.png", _png_bytes()), ("mask.mp4", b"mask")]:
+                mask = service.upload_attachment(name, data)
+                raw = dict(type="WanGP", model_type="example", video_prompt_type="GVA")
+                service._save_sources(output, dict(video_guide=guide["path"], video_mask=mask["path"]))
+                with patch("plugins.studio.service.read_media_settings", return_value=raw):
+                    restored = service.media_settings(output.name, revision)
+                    self.assertEqual(restored["video_edit_mode"], "GV")
+                    attachments = {k: v["path"] for k, v in restored["attachments"].items()}
+                    payload = dict(model_type="example", task_name="Edit a video", attachments=attachments,
+                                   video_edit_mode=restored["video_edit_mode"])
+                    settings = service._prepare_settings(self.session, payload)[0]
+                    self.assertEqual(settings["video_mask"], mask["abs_path"])
+                    self.assertEqual(settings["video_prompt_type"], "GVA")
+                    Path(mask["abs_path"]).unlink()
+                    missing = service.media_settings(output.name, revision)
+                    self.assertTrue(missing["attachments"]["video_mask"]["missing"])
+            model["metadata"]["media_inputs"]["video"]["mask"] = False
+            with self.assertRaisesRegex(ValueError, "Unsupported inputs: video_mask"):
+                service._prepare_settings(self.session, payload)
+
+    def test_output_size_matches_video_submission(self):
+        model = {"metadata": {"main_output": ["video"], "media_inputs": {"video": {"control": True}}},
+                 "video_guide_outpainting": [0], "guide_custom_choices": {"choices": [["Control", "VG"]]}}
+        self.session.get_model_def.return_value = model
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            client = TestClient(create_app(service))
+            guide = service.upload_attachment("clip.mp4", b"video")
+            payload = dict(model_type="example", task_name="Outpaint a video", video_outpaint_mode="ratio",
+                           attachments={"video_guide": guide["path"]}, resolution_tier="720p")
+            for ratio, expected in [("16:9", "1280x720"), ("9:16", "720x1280"), ("1:1", "1024x1024")]:
+                for aspect in ["16:9", "9:16"]:
+                    payload.update(aspect=aspect, video_outpaint_ratio=ratio)
+                    readout = client.post("/api/output-size", json=payload).json()
+                    settings = service._prepare_settings(self.session, payload)[0]
+                    self.assertEqual(readout["resolution"], expected)
+                    self.assertEqual(settings["resolution"], expected)
+                    self.assertEqual(readout["video_length"], settings["video_length"])
+            model.update(max_width=800, vae_block_size=32)
+            payload.update(resolution_tier="1600x1600")
+            readout = client.post("/api/output-size", json=payload).json()
+            self.assertEqual(readout["adjusted_from"], "1600x1600")
+            self.assertEqual(readout["resolution"], "800x800")
+            self.assertEqual(service._prepare_settings(self.session, payload)[0]["resolution"], "800x800")
+            self.session.submit_task.assert_not_called()
+
+    def test_output_size_custom_margins_and_saved_limits(self):
+        model = self.session.get_model_def.return_value
+        model.update(vae_block_size=32, max_height=400, inpaint_support=True)
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            src = service.upload_attachment("guide.png", _png_bytes((100, 100)))
+            payload = dict(model_type="example", task_name="Outpaint image", video_outpaint_mode="margins",
+                           video_outpaint_margins="0 0 50 50", attachments={"image_guide": src["path"]})
+            for native in [True, False]:
+                model["video_guide_outpainting"] = [1] if native else []
+                before = list(service.uploads_dir().iterdir())
+                readout = service.preview_output(payload)
+                self.assertEqual(before, list(service.uploads_dir().iterdir()))
+                self.assertEqual(readout["resolution"], "800x384")
+                settings = service._prepare_settings(self.session, payload)[0]
+                self.assertEqual(settings["resolution"], readout["resolution"])
+            exact = dict(model_type="example", resolution_tier="991x623")
+            out = service.preview_output(exact)
+            self.assertEqual(out["resolution"], "608x384")
+            self.assertEqual(out["adjusted_from"], "991x623")
+            with self.assertRaisesRegex(ValueError, "Invalid saved"):
+                service.preview_output(dict(exact, resolution_tier="8192x8192"))
+
+    def test_progress_phase_cancellation_and_preview_deduplication(self):
+        job = dict(id="x", status="queued", phase="queued", progress=0, created_at=0)
+        self.service._jobs["x"] = job
+        callbacks = self.service._job_callbacks("x", "video")
+        events = []
+        self.service.subscribe(events.append)
+        for pct in (60, 40):
+            callbacks.on_progress(SimpleNamespace(phase="infer", status="Working", progress=pct))
+        self.assertEqual(job["progress"], 60)
+        callbacks.on_progress(SimpleNamespace(phase="decode", progress=12))
+        self.assertEqual(job["progress"], 12)
+        for _ in range(3):
+            callbacks.on_preview(SimpleNamespace(video=b"clip"))
+        self.assertEqual(sum(e["type"] == "preview" for e in events), 1)
+        self.service.cancel_job("x")
+        snapshot = dict(job)
+        callbacks.on_progress(SimpleNamespace(phase="infer", status="Working", progress=85))
+        self.assertEqual(job, snapshot)
+        self.assertEqual(job["status_text"], "Cancelling…")
+
+    @patch("plugins.studio.service.threading.Thread")
+    def test_empty_prompt_clears_factory_and_preset_defaults(self, thread):
+        self.session.get_default_settings.return_value = {
+            "prompt": "factory demo prompt",
+            "negative_prompt": "factory negative",
+            "num_inference_steps": 8,
+            "guidance_scale": 1,
+        }
+        self.session.get_model_settings.return_value = {
+            "content": {"prompt": "preset prompt", "negative_prompt": "preset negative", "guidance_scale": 3}
+        }
+        self.service.generate({
+            "model_type": "example",
+            "preset_id": "builtin:demo",
+            "prompt": "",
+            "negative_prompt": "",
+        })
+        submitted = self.session.submit_task.call_args.args[0]
+        self.assertEqual(submitted["prompt"], "")
+        self.assertEqual(submitted["negative_prompt"], "")
+
+    def test_slow_preview_consumer_gets_latest_clip_and_completion(self):
+        service = self.service
+        endpoint = next(r.endpoint for r in create_app(service).routes if r.path == "/api/events")
+
+        async def run():
+            delivered = []
+            finished = asyncio.Event()
+
+            class SlowSocket:
+                async def accept(self):
+                    pass
+
+                async def iter_text(self):
+                    service.publish(dict(type="preview", id="a", video="first"))
+                    await finished.wait()
+                    yield ""
+
+                async def send_text(self, message):
+                    delivered.append(json.loads(message))
+                    if len(delivered) == 1:
+                        for i in range(20):
+                            service.publish(dict(type="preview", id="a", video=str(i)))
+                        service.publish(dict(type="job", job=dict(id="a", status="done")))
+                        await asyncio.sleep(0)
+                    elif delivered[-1]["type"] == "job":
+                        finished.set()
+
+            await asyncio.wait_for(endpoint(SlowSocket()), timeout=3)
+            self.assertEqual([msg.get("video") for msg in delivered], ["first", "19", None])
+            self.assertEqual(delivered[-1]["job"]["status"], "done")
+
+        asyncio.run(run())

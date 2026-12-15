@@ -50,6 +50,7 @@
           <button type="button" class="attach-btn" data-attach-slot="image_mask">+ Mask</button>
           <button type="button" class="attach-btn hidden" id="paint-mask-btn">Paint mask</button>
           <button type="button" class="attach-btn" data-attach-slot="video_guide">+ Original video</button>
+          <button type="button" class="attach-btn hidden" data-attach-slot="video_mask" title="Use an image or video as a mask">+ Video mask</button>
           <input type="file" id="attach-file-input" class="sr-only">
         </div>
         <div class="attachment-chips" id="attachment-chips"></div>
@@ -160,7 +161,7 @@
           </label>
           <label class="chip-control range-chip">
             <span>Strength <strong id="video-edit-strength-val">0.75</strong></span>
-            <input type="range" id="video-edit-strength" min="0.1" max="1" step="0.05" value="0.75">
+            <input type="range" id="video-edit-strength" min="0.05" max="1" step="0.01" value="0.75">
           </label>
         </div>
 

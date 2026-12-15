@@ -14,6 +14,7 @@ const CAP_REQUIREMENTS = [
   ['image_guide', 'inpaint', 'Source image'],
   ['image_mask', 'inpaint', 'Mask'],
   ['video_guide', 'remake', 'Source video'],
+  ['video_mask', 'video_mask', 'Video mask'],
   ['image_start', 'start_frame', 'Start Frame'],
   ['image_end', 'end_frame', 'End Frame'],
   ['image_refs', 'ref_images', 'Reference Images'],
@@ -146,9 +147,9 @@ const tasks = {
     ['Animate an image', ['image_start'], ['image_end', 'image_refs', 'audio_guide']],
     ['First and last frame', ['image_start', 'image_end'], ['audio_guide']],
     ['Reference to video', ['image_refs'], ['image_start', 'audio_guide']],
-    ['Edit a video', ['video_guide'], ['image_refs', 'audio_guide']],
-    ['Outpaint a video', ['video_guide'], ['image_refs', 'audio_guide']],
-    ['Remake a video', ['video_guide', 'image_refs'], ['audio_guide']],
+    ['Edit a video', ['video_guide'], ['video_mask', 'image_refs', 'audio_guide']],
+    ['Outpaint a video', ['video_guide'], ['video_mask', 'image_refs', 'audio_guide']],
+    ['Remake a video', ['video_guide', 'image_refs'], ['video_mask', 'audio_guide']],
     ['Extend a video', ['video_source'], ['image_end', 'audio_guide']],
     ['Audio-driven video', ['audio_guide'], ['image_start', 'image_refs']],
   ],
@@ -252,6 +253,7 @@ function inputsChanged() {
   }
   renderAttachmentChips();
   renderActiveModelBar();
+  renderReadout();
 }
 
 function getActiveModelRecord() {
@@ -273,7 +275,6 @@ async function selectModel(modelType, { save = true } = {}) {
   renderActiveModelBar();
   renderAttachmentChips();
   renderTaskControls();
-  renderReadout();
 
   if (!modelType) {
     schemaRequest++;
@@ -352,10 +353,11 @@ function renderActiveModelBar() {
   $('neg-prompt-input').disabled = !negative;
   const missing = CAP_REQUIREMENTS.filter(([slot]) => task[1].includes(slot) && !hasInput(slot));
   const conflict = m && modelCompatibility(m).missing.join(' · ');
-  const lost = state.attachments.image_refs.some(item => item.missing);
+  const missingMask = state.attachments.video_mask?.missing;
+  const lost = missingMask || state.attachments.image_refs.some(item => item.missing);
   renderProfileBar();
   const issue = state.loadingProfiles ? 'Reading presets…' : currentSchema() ? profileFailure(activeProfile()) : '';
-  const message = issue || (lost ? 'Missing reference · Select a replacement or remove the missing slot.' :
+  const message = issue || (missingMask ? 'Missing video mask · Replace or remove it.' : lost ? 'Missing reference · Select a replacement or remove the missing slot.' :
     !m ? 'No matching model' : conflict || (missing.length
     ? 'Add ' + missing.map(row => row[2].toLowerCase()).join(' and ') : ''));
   $('attention').textContent = uploading ? 'Uploading…' : message;
@@ -366,57 +368,54 @@ function renderActiveModelBar() {
   $('active-model-meta').textContent = m ? (isModelAvailable(m) ? 'Installed' : 'Download needed') : '';
 }
 
-function fitResToBudget(res, model) {
-  if (!res || !/^\d+x\d+$/.test(res) || !model?.max_pixels) return res;
-  let [w, h] = res.split('x').map(Number);
-  const budget = Number(model.max_pixels);
-  const block = Math.max(16, Number(model.vae_block_size || 16));
-  if (w * h <= budget) return `${w}x${h}`;
-  const scale = Math.sqrt(budget / (w * h));
-  w = Math.max(block, Math.floor((w * scale) / block) * block);
-  h = Math.max(block, Math.floor((h * scale) / block) * block);
-  while (w * h > budget && Math.max(w, h) > block) {
-    if (w >= h) w = Math.max(block, w - block);
-    else h = Math.max(block, h - block);
-  }
-  return `${w}x${h}`;
-}
-
-function renderReadout() {
-  const parts = [];
-  const m = getActiveModelRecord();
-  const isOutpaint = task && (task[0] === 'Outpaint a video' || task[0] === 'Outpaint image');
-  if (state.mode === 'video' || state.mode === 'image') {
-    const aspect = (isOutpaint && outpaintMode === 'ratio') ? $('outpaint-ratio').value : $('aspect-select').value;
-    const tier = $('res-tier-select').value;
-    if (isOutpaint && outpaintMode === 'margins') {
-      parts.push(`${tier} · scaled from margins`);
+function outputRequest() {
+  const taskName = task?.[0] || '';
+  const payload = {
+    model_type: state.activeModel,
+    task_name: taskName,
+    aspect: $('aspect-select').value,
+    resolution_tier: $('res-tier-select').value,
+    video_length: restoredFrames(),
+    duration_s: parseFloat($('duration-select').value || '5'),
+  };
+  if (taskName === 'Outpaint a video' || taskName === 'Outpaint image') {
+    payload.video_outpaint_mode = outpaintMode;
+    if (outpaintMode === 'ratio') {
+      payload.video_outpaint_ratio = $('outpaint-ratio').value;
+      payload.video_outpaint_margins = $('outpaint-anchor').value;
     } else {
-      let res = STANDARD_RES[aspect]?.[tier] || tier;
-      const sizes = (m?.resolutions || [])
-        .map(row => Array.isArray(row) ? row[1] : row).filter(size => /^\d+x\d+$/.test(size));
-      if (sizes.length && STANDARD_RES[aspect]?.[tier]) {
-        const [w, h] = res.split('x').map(Number);
-        const score = size => {
-          const [x, y] = size.split('x').map(Number);
-          return 2 * Math.abs(x / y - w / h) + Math.abs(Math.log(x * y / (w * h)));
-        };
-        res = sizes.sort((a, b) => score(a) - score(b))[0];
-      }
-      res = fitResToBudget(res, m);
-      if (res) parts.push(res);
+      const m = ['top', 'bottom', 'left', 'right'].map(side => Math.max(0, parseInt($('outpaint-' + side).value || '0', 10) || 0));
+      payload.video_outpaint_margins = m.join(' ');
     }
   }
-  if (state.mode === 'video' && m) {
-    const fps = Number(m.fps || 16);
-    const minF = Number(m.frames_minimum || 17);
-    const step = Math.max(1, Number(m.frames_steps || 4));
-    const sec = Number($('duration-select').value || 5);
-    const k = Math.max(0, Math.round((Math.max(minF, Math.round(sec * fps)) - minF) / step));
-    const frames = restoredFrames() ?? (minF + k * step);
-    parts.push(`${frames}f @ ${fps}fps`);
+  return payload;
+}
+
+let readoutVersion = 0;
+const requestReadout = debounce(async (version, body, fps) => {
+  try {
+    const result = await api('api/output-size', {method:'POST', headers:{'Content-Type':'application/json'}, body});
+    if (version !== readoutVersion) return;
+    const parts = [result.resolution];
+    if (result.adjusted_from) parts.push('Adjusted from ' + result.adjusted_from);
+    if (result.video_length) parts.push(result.video_length + 'f @ ' + fps + 'fps');
+    $('computed-readout').textContent = parts.join(' · ');
+  } catch (err) {
+    if (version === readoutVersion) $('computed-readout').textContent = err.message;
   }
-  $('computed-readout').textContent = parts.join(' · ');
+}, 80);
+
+function renderReadout() {
+  const version = ++readoutVersion;
+  const model = getActiveModelRecord();
+  $('computed-readout').textContent = '';
+  if (!model || !['image','video'].includes(state.mode)) return;
+  const request = outputRequest();
+  if (request.video_outpaint_mode === 'margins') {
+    const key = state.mode + '_guide';
+    request.attachments = { [key]: state.attachments[key]?.path };
+  }
+  requestReadout(version, JSON.stringify(request), model.fps || 16);
 }
 
 function renderAttachmentChips() {
@@ -425,6 +424,8 @@ function renderAttachmentChips() {
   const model = getActiveModelRecord();
   const caps = model?.capabilities || {};
   const recovery = state.restored?.source;
+  document.querySelector('[data-attach-slot="video_mask"]').classList.toggle('hidden',
+    !task[2].includes('video_mask') || !caps.video_mask);
   $('recover-references').classList.toggle('hidden', ![...task[1], ...task[2]].includes('image_refs'));
   $('save-references').classList.toggle('hidden', !recovery);
   $('save-set').disabled = !hasInput('image_refs') || uploading > 0;
@@ -442,6 +443,8 @@ function renderAttachmentChips() {
     btn.setAttribute('aria-label', `Remove ${label}`);
     btn.textContent = '×';
     btn.addEventListener('click', onRemove);
+    chip.slotName = slot;
+    chip.attachment = fileObj;
     if (fileObj.missing) {
       chip.classList.add('missing');
       chip.replaceChildren();
@@ -469,8 +472,6 @@ function renderAttachmentChips() {
         saveDraft();
       };
       decorateReference(chip, img, fileObj, slot, label);
-      chip.slotName = slot;
-      chip.attachment = fileObj;
     }
     chip.appendChild(btn);
     container.appendChild(chip);
@@ -526,7 +527,7 @@ function renderInspectorModel(schema) {
   const overrides = state.overridesByModel[tuningKey()] || {};
   const container = $('tier3-fields');
   container.innerHTML = '';
-  const fields = schema.fields || [];
+  const fields = (schema.fields || []).filter(field => !sliderOwns(field.key));
   if (!fields.length) {
     container.innerHTML = '<p class="muted">No additional engine settings exposed for this model.</p>';
   }
@@ -612,7 +613,7 @@ function renderInspectorModel(schema) {
 }
 
 function updateModifiedBadge(modelType) {
-  const count = Object.keys(state.overridesByModel[tuningKey()] || {}).length;
+  const count = Object.keys(state.overridesByModel[tuningKey()] || {}).filter(k => !sliderOwns(k)).length;
   const badge = $('modified-badge');
   badge.textContent = `${count} modified`;
   badge.classList.toggle('hidden', count === 0);
@@ -771,13 +772,20 @@ function renderModelPickerList() {
 // Gallery & Lightbox
 let previewItem;
 let compareItem;
+function isLivePreviewVisible() {
+  return !$('live-preview').classList.contains('hidden') || !$('live-preview-video').classList.contains('hidden');
+}
+
 function renderLivePreview() {
-  const active = state.jobs.find(j => j.preview && ['running', 'queued', 'cancelling'].includes(j.status));
+  const active = state.jobs.find(j => j.preview && isActiveJob(j));
   const job = $('follow').checked && active;
   const mini = $('live-mini');
   mini.classList.toggle('hidden', !active || !!job);
   if (active && !job) {
-    mini.querySelector('img').src = active.preview.image || '';
+    const poster = mini.querySelector('img');
+    poster.classList.toggle('hidden', !active.preview.image);
+    if (active.preview.image) poster.src = active.preview.image;
+    else poster.removeAttribute('src');
     mini.querySelector('span').textContent = 'Live · ' + active.progress + '%';
   } else mini.querySelector('img').removeAttribute('src');
   const image = $('live-preview');
@@ -804,13 +812,17 @@ function renderLivePreview() {
   $('preview-title').textContent = job ? `Generating · ${job.progress}%` : 'Preview';
   $('inspect').disabled = $('compare').disabled = !!job || !previewItem;
   updateView();
-  if (!job) {
-    image.removeAttribute('src');
+  if (!showVideo && liveVideo.hasAttribute('src')) {
     liveVideo.pause();
     liveVideo.removeAttribute('src');
-    return;
+    liveVideo.removeAttribute('poster');
+    liveVideo.load();
   }
+  if (!job || showVideo) image.removeAttribute('src');
+  if (!job) return;
   if (showVideo) {
+    if (job.preview.image) liveVideo.poster = job.preview.image;
+    else liveVideo.removeAttribute('poster');
     if (liveVideo.getAttribute('src') !== job.preview.video) {
       liveVideo.src = job.preview.video;
       liveVideo.play().catch(() => {});
@@ -826,7 +838,7 @@ function preview(item) {
   panel.classList.remove('wiping');
   fitView();
   renderLivePreview();
-  $('compare').disabled = !compareItem && (!item || !$('live-preview').classList.contains('hidden'));
+  $('compare').disabled = isLivePreviewVisible() || (!compareItem && !item);
   $('compare').textContent = compareItem ? 'Exit comparison' : 'Compare';
   if (!item) {
     panel.textContent = state.gallery.length ? 'No matching media' : 'Your preview will appear here';
@@ -861,6 +873,14 @@ function preview(item) {
   }
 }
 
+const KIND_ICONS = {
+  video: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>',
+  image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.6" fill="currentColor" stroke="none"/><path d="M3 17l5-4 4 3 3-2 6 4"/></svg>',
+  audio: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="3" y="10" width="2.4" height="4" rx="1.2"/><rect x="7.5" y="7" width="2.4" height="10" rx="1.2"/><rect x="12" y="4" width="2.4" height="16" rx="1.2"/><rect x="16.5" y="8" width="2.4" height="8" rx="1.2"/><rect x="21" y="10.5" width="2" height="3" rx="1"/></svg>',
+  '3d': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12L4 7.5M12 12v9"/></svg>',
+};
+const KIND_LABELS = { video: 'Video', image: 'Image', audio: 'Audio', '3d': '3D' };
+
 function renderGallery() {
   const grid = $('gallery-grid');
   const query = $('gallery-search').value.trim().toLowerCase();
@@ -880,7 +900,7 @@ function renderGallery() {
     card.className = 'media-card';
     card.dataset.id = item.id;
     card.tabIndex = 0;
-    if (item.kind === 'image') {
+    if (item.kind === 'image' || item.kind === 'video') {
       card.draggable = true;
       card.ondragstart = e => e.dataTransfer.setData('application/x-studio-gallery', item.path);
     }
@@ -908,8 +928,14 @@ function renderGallery() {
       img.loading = 'lazy';
       thumb.appendChild(img);
     } else {
-      thumb.innerHTML = `<span class="badge">${item.kind.toUpperCase()}</span>`;
+      thumb.innerHTML = `<span class="badge">${escapeHtml(item.kind.toUpperCase())}</span>`;
     }
+    const kindIcon = document.createElement('span');
+    kindIcon.className = 'kind-icon';
+    kindIcon.title = KIND_LABELS[item.kind] || item.kind;
+    kindIcon.setAttribute('aria-label', kindIcon.title);
+    kindIcon.innerHTML = KIND_ICONS[item.kind] || KIND_ICONS.image;
+    thumb.appendChild(kindIcon);
     const foot = document.createElement('div');
     foot.className = 'media-card-foot';
     foot.innerHTML = `
@@ -917,7 +943,7 @@ function renderGallery() {
       <span class="badge">${escapeHtml(item.settings?.model_type || item.kind)}</span>
     `;
     card.append(thumb, foot);
-    card.addEventListener('click', () => previewItem === item && $('live-preview').classList.contains('hidden') ? openLightbox(item) : browse(item));
+    card.addEventListener('click', () => previewItem === item && !isLivePreviewVisible() ? openLightbox(item) : browse(item));
     card.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
@@ -985,7 +1011,8 @@ function openLightbox(item) {
 // Jobs / Queue rendering
 function renderJobs() {
   renderLivePreview();
-  const activeCount = state.jobs.filter((j) => ['queued', 'running', 'cancelling'].includes(j.status)).length;
+  const active = state.jobs.filter(isActiveJob);
+  const activeCount = active.length;
   $('queue-pill-label').textContent = `Queue (${activeCount})`;
   $('queue-pill').classList.toggle('active', activeCount > 0);
   $('queue-summary').textContent = activeCount > 0 ? `${activeCount} active` : 'Idle';
@@ -996,10 +1023,11 @@ function renderJobs() {
     list.innerHTML = '<div class="muted">No jobs submitted yet.</div>';
     return;
   }
-  for (const job of state.jobs.slice(0, 8)) {
+  const recent = state.jobs.filter(j => !isActiveJob(j)).slice(0, 8);
+  for (const job of [...active, ...recent]) {
     const card = document.createElement('div');
     card.className = 'job-card';
-    const isActive = ['queued', 'running', 'cancelling'].includes(job.status);
+    const isActive = isActiveJob(job);
     card.innerHTML = `
       <div class="job-head">
         <strong class="media-title">${escapeHtml(job.model_name || job.model_type)}</strong>
@@ -1049,8 +1077,7 @@ async function uploadFileForSlot(file, slot, replace = null) {
     toast('Choose a task that accepts this input.', 'error');
     return;
   }
-  const type = slot.split('_')[0];
-  if (uploadKind(file) !== type) return toast('Choose a ' + type + ' file.', 'error');
+  if (!slotKinds(slot).includes(uploadKind(file))) return toast('Choose a supported ' + slotKinds(slot).join(' or ') + ' file.', 'error');
   const target = state.attachments;
   const form = new FormData();
   form.append('file', file);
@@ -1073,20 +1100,19 @@ function restoredFrames() {
     Number($('duration-select').value) === saved.duration ? saved.frames : undefined;
 }
 
+function sliderOwns(key) {
+  return key === 'denoising_strength' && ['Edit a video', 'Image to image'].includes(task?.[0]);
+}
+
 function generationPayload() {
   const changes = {...activeProfile()?.fields, ...state.overridesByModel[tuningKey()]};
   const taskName = task?.[0] || '';
   const payload = {
-    model_type: state.activeModel,
-    task_name: taskName,
+    ...outputRequest(),
     image_controls: state.restored?.model === state.activeModel ? state.restored.controls : {},
     reference_mode: state.restored?.model === state.activeModel ? state.restored.referenceMode : '',
     prompt: $('prompt-input').value,
     negative_prompt: $('neg-prompt-input').disabled ? '' : $('neg-prompt-input').value,
-    aspect: $('aspect-select').value,
-    resolution_tier: $('res-tier-select').value,
-    video_length: restoredFrames(),
-    duration_s: parseFloat($('duration-select').value || '5'),
     quality: state.presetId ? 'balanced' : $('quality-select').value,
     seed: parseInt($('seed-input').value || '-1', 10),
     batch_size: parseInt($('batch-select').value || '1', 10),
@@ -1097,7 +1123,7 @@ function generationPayload() {
     ])),
     loras: state.loras,
     advanced_overrides: Object.fromEntries(state.schemas.get(state.activeModel).fields
-      .filter(field => Object.hasOwn(changes, field.key))
+      .filter(field => !sliderOwns(field.key) && Object.hasOwn(changes, field.key))
       .map(field => [field.key, changes[field.key]])),
   };
   if (taskName === 'Extend a video') {
@@ -1109,15 +1135,6 @@ function generationPayload() {
   } else if (taskName === 'Image to image') {
     if ($('video-edit-mode').value) payload.image_edit_mode = $('video-edit-mode').value;
     payload.denoising_strength = parseFloat($('video-edit-strength').value || '0.75');
-  } else if (taskName === 'Outpaint a video' || taskName === 'Outpaint image') {
-    payload.video_outpaint_mode = outpaintMode;
-    if (outpaintMode === 'ratio') {
-      payload.video_outpaint_ratio = $('outpaint-ratio').value;
-      payload.video_outpaint_margins = $('outpaint-anchor').value;
-    } else {
-      const m = ['top', 'bottom', 'left', 'right'].map(side => Math.max(0, parseInt($('outpaint-' + side).value || '0', 10) || 0));
-      payload.video_outpaint_margins = m.join(' ');
-    }
   }
   return payload;
 }
@@ -1195,7 +1212,8 @@ async function submitGeneration() {
 function upsertJob(job) {
   const idx = state.jobs.findIndex((j) => j.id === job.id);
   if (idx >= 0 && ['done', 'error', 'cancelled'].includes(state.jobs[idx].status)) return;
-  if (idx >= 0 && job.status === 'queued') return;
+  if (idx >= 0 && (job.status === 'queued' ||
+      (state.jobs[idx].status === 'cancelling' && job.status === 'running'))) return;
   if (idx >= 0 && ['running', 'cancelling'].includes(job.status)) job.preview = state.jobs[idx].preview;
   if (job.status === 'done' && job.media_type === 'image' && $('follow').checked) compareItem = null;
   if (idx >= 0) state.jobs[idx] = job;
@@ -1215,22 +1233,62 @@ async function refreshGallery(outputName) {
   }
 }
 
+function debounce(fn, delay = 120) {
+  let timer;
+  return (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn(...args), delay);
+  };
+}
+
+function isActiveJob(job) {
+  return ['queued', 'running', 'cancelling'].includes(job.status);
+}
+
+// The snapshot owns membership. Keep jobs added or updated while it was in flight.
+// Preview events can arrive before the first snapshot containing their job.
+function reconcileJobs(incoming, before, previews) {
+  const jobs = new Map(incoming.map(job => [job.id, job]));
+  for (const local of state.jobs) {
+    const remote = jobs.get(local.id);
+    if (before.get(local.id) === local || (remote && !isActiveJob(remote))) continue;
+    if (remote?.status === 'cancelling' && isActiveJob(local)) continue;
+    jobs.set(local.id, {...local, preview: isActiveJob(local) ? local.preview ?? remote?.preview : null});
+  }
+  for (const [id, preview] of previews) {
+    const job = jobs.get(id);
+    if (job && isActiveJob(job)) job.preview = preview;
+  }
+  return [...jobs.values()].sort((a, b) => b.created_at - a.created_at);
+}
+
 function connectEvents() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const basePath = location.pathname.endsWith('/') ? location.pathname : `${location.pathname}/`;
   const ws = new WebSocket(`${proto}//${location.host}${basePath}api/events`);
+  let pendingPreviews = new Map();
   ws.addEventListener('open', async () => {
-    const data = await api('api/jobs');
-    state.jobs = data.jobs;
-    renderJobs();
+    const before = new Map(state.jobs.map(job => [job.id, job]));
+    try {
+      const data = await api('api/jobs');
+      if (ws.readyState !== WebSocket.OPEN) return;
+      state.jobs = reconcileJobs(data.jobs, before, pendingPreviews);
+      renderJobs();
+    } catch {
+      ws.close(); // Retry the snapshot on a new connection.
+    } finally {
+      pendingPreviews = null;
+    }
   });
   ws.addEventListener('message', (ev) => {
     try {
       const msg = JSON.parse(ev.data);
       if (msg.type === 'preview') {
+        const preview = {image: msg.image || null, video: msg.video || null};
+        pendingPreviews?.set(msg.id, preview);
         const job = state.jobs.find(j => j.id === msg.id);
         if (job && ['queued', 'running'].includes(job.status)) {
-          job.preview = { image: msg.image || null, video: msg.video || null };
+          job.preview = preview;
           renderLivePreview();
         }
       }
@@ -1272,9 +1330,15 @@ function removeGalleryImage(path) {
       delete ref.path;
     }
   }
+  for (const [slot, file] of Object.entries(state.attachments)) {
+    if (slot === 'image_refs' || file?.path !== path) continue;
+    state.attachments[slot] = slot === 'video_mask' ? {missing:true, name:file.name} : null;
+    if (slot === 'image_guide') state.attachments.image_mask = null;
+  }
   if (task) {
     renderAttachmentChips();
     renderActiveModelBar();
+    renderReadout();
     saveDraft();
   }
   state.gallery = state.gallery.filter(item => item.path !== path);
@@ -1329,7 +1393,7 @@ async function restoreSettings(saved, item) {
   }
   const overrides = {};
   for (const field of schema.fields) {
-    if (saved.fields[field.key] != null) overrides[field.key] = saved.fields[field.key];
+    if (!sliderOwns(field.key) && saved.fields[field.key] != null) overrides[field.key] = saved.fields[field.key];
   }
   state.overridesByModel[model.model_type] = overrides;
   saveJson(STORAGE_OVERRIDES, state.overridesByModel);
@@ -1391,12 +1455,15 @@ async function imageAction(button, isVariation = false) {
   }
 }
 
+function slotKinds(slot) {
+  return slot === 'video_mask' ? ['image', 'video'] : [slot.split('_')[0]];
+}
+
 function chooseAttachment(slot) {
   state.pendingAttachSlot = slot;
   const input = $('attach-file-input');
   input.value = '';
-  const kind = slot.split('_')[0];
-  input.accept = [kind + '/*', ...uploadExtensions[kind]].join(',');
+  input.accept = slotKinds(slot).flatMap(kind => [kind + '/*', ...uploadExtensions[kind]]).join(',');
   input.click();
 }
 
@@ -1420,18 +1487,16 @@ function bindEvents() {
     btn.addEventListener('click', () => setMode(btn.dataset.mode));
   });
   $('model-picker-btn').addEventListener('click', openModelPicker);
-  $('model-search-input').addEventListener('input', renderModelPickerList);
+  $('model-search-input').addEventListener('input', debounce(renderModelPickerList));
   $('show-incompatible-toggle').addEventListener('change', renderModelPickerList);
   $('aspect-select').addEventListener('change', () => {
-    const size = $('res-tier-select');
-    if (size.selectedOptions[0]?.hasAttribute('data-exact')) size.value = '720p';
-    size.querySelector('[data-exact]')?.remove();
+    clearExactSize();
     saveDraft();
     renderReadout();
   });
   $('res-tier-select').addEventListener('change', renderReadout);
   $('duration-select').addEventListener('change', renderReadout);
-  $('gallery-search').addEventListener('input', renderGallery);
+  $('gallery-search').addEventListener('input', debounce(renderGallery));
   $('gallery-filter').addEventListener('change', renderGallery);
   $('neg-toggle-btn').addEventListener('click', () => $('neg-prompt-input').classList.toggle('hidden'));
   $('enhance-btn').onclick = enhancePrompt;
@@ -1585,7 +1650,7 @@ const view = { scale: 1, x: 0, y: 0 };
 function updateView() {
   const panel = $('preview');
   const images = [...panel.querySelectorAll('img')];
-  const ready = images.length && images.length === panel.children.length && $('live-preview').classList.contains('hidden');
+  const ready = images.length && images.length === panel.children.length && !isLivePreviewVisible();
   $('zoom-tools').classList.toggle('hidden', !ready);
   $('wipe').classList.toggle('hidden', images.length !== 2);
   const wiping = ready && images.length === 2 && panel.classList.contains('wiping');
@@ -1640,7 +1705,7 @@ function setFocus(active) {
 
 function browse(item) {
   if (!item) return;
-  if (!$('live-preview').classList.contains('hidden')) $('follow').checked = false;
+  if (isLivePreviewVisible()) $('follow').checked = false;
   browseOutput(item);
 }
 
@@ -1858,7 +1923,7 @@ async function receiveMedia(file, item, slot, replacement) {
     else if (task[1].includes('image_refs') || state.mode === 'image') slot = 'image_refs';
     else slot = hasInput('image_start') && task[1].includes('image_end') ? 'image_end' : 'image_start';
   }
-  if (slot.split('_')[0] !== kind) return toast('Wrong media type for this input.', 'error');
+  if (!slotKinds(slot).includes(kind)) return toast('Wrong media type for this input.', 'error');
   if (state.mode === 'video' && !task[1].length && slot === 'image_start') setMode('video', 'Animate an image');
   if (state.mode === 'video' && !task[1].length && slot === 'video_source') setMode('video', 'Extend a video');
   if (state.mode === 'image' && !task[1].length && slot === 'image_refs') setMode('image', 'Edit with references');
@@ -1931,7 +1996,10 @@ function renderProfileBar() {
   $('profile-save').disabled = !p || !!p.error;
   $('profile-current').textContent = p?.name || (schema ? 'Choose another preset' : 'Loading presets…');
   const overrides = state.overridesByModel[tuningKey()] || {};
-  const changed = Object.keys(overrides).length || JSON.stringify(state.loras) !== JSON.stringify(p?.loras || []);
+  const strengthChanged = sliderOwns('denoising_strength') && p?.values?.denoising_strength != null &&
+    Number($('video-edit-strength').value) !== Number(p.values.denoising_strength);
+  const changed = strengthChanged || Object.keys(overrides).some(k => !sliderOwns(k)) ||
+    JSON.stringify(state.loras) !== JSON.stringify(p?.loras || []);
   const status = p && fileStatus(p);
   $('profile-state').textContent = p ? (changed && status === 'Ready' ? 'Modified' : status) : '';
   $('profile-state').classList.toggle('notice', !!status && status !== 'Ready');
@@ -2107,6 +2175,10 @@ function applyProfile(p, keepDraft = false) {
   if (p.type === 'personal') state.loras = structuredClone(p.loras || []);
   state.loras = state.loras.filter(l => !(p.inherited || p.files).some(f => f.file === l.file));
   if (!keepDraft) {
+    if (sliderOwns('denoising_strength') && p.values?.denoising_strength != null) {
+      $('video-edit-strength').value = p.values.denoising_strength;
+      $('video-edit-strength-val').textContent = Number($('video-edit-strength').value).toFixed(2);
+    }
     if (p.refs?.length) state.attachments.image_refs = structuredClone(p.refs);
     for (const [key,value] of Object.entries(p.draft || {})) {
       if (key === 'res-tier-select' && /^\d+x\d+$/.test(value)) {
@@ -2138,6 +2210,9 @@ function editProfile(p, mode) {
   const live = mode === 'new' || (mode === 'edit' && p.id === state.presetId);
   const schema = currentSchema();
   const fields = {...p.fields, ...(live ? state.overridesByModel[tuningKey()] : {})};
+  if (live && sliderOwns('denoising_strength') && schema.fields.some(f => f.key === 'denoising_strength')) {
+    fields.denoising_strength = Number($('video-edit-strength').value);
+  }
   if (live && !p.id && schema.fields.some(field => field.key === 'num_inference_steps') && !$('quality-select').disabled && $('quality-select').value !== 'balanced') {
     const steps = schema.defaults.num_inference_steps || 20;
     fields.num_inference_steps = $('quality-select').value === 'fast' ? Math.max(4,Math.round(steps*.6)) : Math.min(80,Math.round(steps*1.4));
@@ -2594,6 +2669,12 @@ function renderOutpaintPreview() {
   inner.style.top = anchor === '0 100 0 0' ? '4%' : anchor === '100 0 0 0' ? '42%' : '23%';
 }
 
+function clearExactSize() {
+  const size = $('res-tier-select');
+  if (size.selectedOptions[0]?.hasAttribute('data-exact')) size.value = '720p';
+  size.querySelector('[data-exact]')?.remove();
+}
+
 function setupTaskControls() {
   $('video-edit-mode').addEventListener('change', () => {
     delete $('video-edit-mode').dataset.pending;
@@ -2602,24 +2683,31 @@ function setupTaskControls() {
   $('video-edit-strength').addEventListener('input', () => {
     $('video-edit-strength-val').textContent = Number($('video-edit-strength').value || 0.75).toFixed(2);
     saveDraft();
+    renderProfileBar();
   });
   for (const [id, mode] of [['outpaint-mode-ratio', 'ratio'], ['outpaint-mode-margins', 'margins']]) {
     $(id).addEventListener('click', () => {
+      if (mode !== outpaintMode) clearExactSize();
       outpaintMode = mode;
       renderTaskControls();
       saveDraft();
     });
   }
   for (const id of ['outpaint-ratio', 'outpaint-anchor', 'outpaint-top', 'outpaint-bottom', 'outpaint-left', 'outpaint-right']) {
-    $(id).addEventListener('input', () => { renderOutpaintPreview(); renderReadout(); saveDraft(); });
+    $(id).addEventListener('input', () => {
+      if (id !== 'outpaint-anchor') clearExactSize();
+      renderOutpaintPreview(); renderReadout(); saveDraft();
+    });
   }
   for (const btn of document.querySelectorAll('[data-outpaint-preset]')) {
     btn.addEventListener('click', () => {
+      clearExactSize();
       const parts = btn.dataset.outpaintPreset.split(' ');
       ['outpaint-top', 'outpaint-bottom', 'outpaint-left', 'outpaint-right'].forEach((id, i) => {
         $(id).value = parts[i];
       });
       renderOutpaintPreview();
+      renderReadout();
       saveDraft();
     });
   }
@@ -3061,13 +3149,12 @@ async function init() {
   bindEvents();
   try {
     refreshGallery();
-    const [catData, jobsData] = await Promise.all([api('api/catalog'), api('api/jobs')]);
+    const catData = await api('api/catalog');
     state.models = catData.models || [];
     for (const button of document.querySelectorAll('[data-cap-required]')) {
       button.disabled = !modelsForMode(button.dataset.modeRequired).some(m => m.capabilities[button.dataset.capRequired]);
       if (button.disabled) button.title = 'No compatible model available';
     }
-    state.jobs = jobsData.jobs || [];
 
     renderJobs();
     setMode(drafts.last?.mode || 'video', drafts.last?.name);

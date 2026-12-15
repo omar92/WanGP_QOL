@@ -21,7 +21,7 @@ from typing import Any, Callable
 from zipfile import BadZipFile
 
 from shared.api import _declared_choice_values, apply_media_flag_defaults
-from shared.utils.media_settings import has_wangp_settings, read_media_settings
+from shared.utils.media_settings import has_wangp_settings, media_settings_stamp, read_media_settings
 from shared.utils.loras_mutipliers import preparse_loras_multipliers
 from shared.utils.setting_names import split_settings
 
@@ -308,9 +308,11 @@ def _model_max_pixels(model_def: dict[str, Any]) -> int | None:
 def _fit_dimensions_to_budget(w: int, h: int, model_def: dict[str, Any] | None) -> tuple[int, int]:
     md = model_def or {}
     block = max(16, int(md.get("vae_block_size") or 16))
-    budget = _model_max_pixels(md)
-    max_w = int(md.get("max_width") or 0)
-    max_h = int(md.get("max_height") or 0)
+    budget = min(_model_max_pixels(md) or MAX_CUSTOM_RESOLUTION_PIXELS, MAX_CUSTOM_RESOLUTION_PIXELS)
+    max_w = min(int(md.get("max_width") or 8192), 8192)
+    max_h = min(int(md.get("max_height") or 8192), 8192)
+    if block * block > budget or min(max_w, max_h) < block:
+        raise ValueError("Model limits cannot accommodate one VAE block.")
     scale = 1.0
     if budget and w * h > budget:
         scale = min(scale, math.sqrt(budget / max(1, w * h)))
@@ -514,6 +516,7 @@ class StudioService:
         self._cancel_requested: set[str] = set()
         self._previews: dict[str, dict[str, str | None]] = {}
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
+        self._gallery_meta_cache: dict[tuple[Path, tuple], dict[str, Any]] = {}
 
     def _session(self):
         if self._session_override is not None:
@@ -685,6 +688,14 @@ class StudioService:
             if key not in defaults or not supported.get(key, True):
                 continue
             field = dict(spec)
+            if key in ("switch_threshold", "switch_threshold2"):
+                declared = model_def.get(key)
+                if isinstance(declared, dict):
+                    for attr in ("min", "max", "step", "label"):
+                        if declared.get(attr) is not None:
+                            field[attr] = declared[attr]
+                    if declared.get("type") in ("number", "float"):
+                        field["type"] = "number"
             if key == "guidance_phases":
                 field["max"] = phases
             if key == "sample_solver":
@@ -782,6 +793,100 @@ class StudioService:
         return resolved
 
     # Generation & Queue -----------------------------------------------------------------------------------------------------
+    def preview_output(self, payload):
+        model_def = self._session().get_model_def(payload["model_type"])
+        if model_def is None:
+            raise ValueError("Unknown model.")
+        media_type = _classify_media_type(model_def, model_def.get("metadata") or {})
+        return self._resolve_output(payload, model_def, media_type)
+
+    def _guide_size(self, payload, media_type):
+        slot = media_type + "_guide"
+        source = (payload.get("attachments") or {}).get(slot)
+        if not source:
+            raise ValueError(f"Add a source {media_type} to calculate margins.")
+        path = self.resolve_safe_file(source)
+        if _kind_from_suffix(path) != media_type:
+            raise ValueError(f"Wrong file type for {slot}.")
+        if media_type == "image":
+            from PIL import Image
+            try:
+                with Image.open(path) as img:
+                    return img.size[::-1] if img.getexif().get(274) in (5, 6, 7, 8) else img.size
+            except OSError as error:
+                raise ValueError("Cannot read the source image dimensions.") from error
+        import av
+        try:
+            with av.open(str(path), options={"protocol_whitelist": "file"}) as clip:
+                stream = clip.streams.video[0]
+                if stream.width and stream.height:
+                    return stream.width, stream.height
+        except (OSError, ValueError, IndexError):
+            pass
+        raise ValueError("Cannot read the source video dimensions.")
+
+    def _resolve_output(self, payload, model_def, media_type):
+        """Resolve output geometry and timing without materializing masks or submitting jobs."""
+        if media_type not in ("image", "video"):
+            return {}
+        settings = {}
+        tier = str(payload.get("resolution_tier") or "720p")
+        aspect = str(payload.get("aspect") or "16:9")
+        mode = str(payload.get("video_outpaint_mode") or "").strip()
+        ratio = str(payload.get("video_outpaint_ratio") or "").strip()
+        margins = str(payload.get("video_outpaint_margins") or "").strip()
+        if mode or ratio or margins or payload.get("task_name") in ("Outpaint image", "Outpaint a video"):
+            mode = mode or ("margins" if margins and not ratio else "ratio")
+            if mode == "ratio":
+                aspect = ratio = _normalize_outpaint_ratio(ratio)
+                if not ratio:
+                    raise ValueError(f"Choose a target aspect ratio for {media_type} outpainting.")
+                margins = _normalize_outpaint_margins(margins) or "0 0 50 50"
+            elif mode == "margins":
+                ratio = ""
+                margins = _normalize_outpaint_margins(margins)
+                if not margins or margins == "0 0 0 0":
+                    raise ValueError("Set at least one non-zero outpaint margin.")
+            else:
+                raise ValueError(f"Unsupported {media_type} outpainting mode.")
+            settings.update(mode=mode, ratio=ratio, margins=margins)
+
+        if re.fullmatch(r"\d{2,5}x\d{2,5}", tier):
+            width, height = map(int, tier.split("x"))
+            if min(width, height) < 16 or max(width, height) > 8192 or width * height > MAX_CUSTOM_RESOLUTION_PIXELS:
+                raise ValueError("Invalid saved image dimensions.")
+        elif mode == "margins" or (mode == "ratio" and aspect not in ASPECT_RATIOS):
+            if mode == "margins":
+                w, h = self._guide_size(payload, media_type)
+                top, bottom, left, right = map(int, margins.split())
+                w += round(w * left / 100) + round(w * right / 100)
+                h += round(h * top / 100) + round(h * bottom / 100)
+            else:
+                w, h = map(float, aspect.split(":"))
+                if not math.isfinite(w / h) or not 0.001 <= w / h <= 1000:
+                    raise ValueError("Invalid outpaint aspect ratio.")
+            short = TIER_SHORT_SIDE.get(tier, 720)
+            width, height = round(short * w / min(w, h)), round(short * h / min(w, h))
+        else:
+            width, height = map(int, self.resolve_resolution(aspect, tier, model_def).split("x"))
+        w, h = _fit_dimensions_to_budget(width, height, model_def)
+        settings["resolution"] = f"{w}x{h}"
+        if (width, height) != (w, h):
+            settings["adjusted_from"] = f"{width}x{height}"
+        if media_type == "video":
+            duration_s = float(payload.get("duration_s") or 5.0)
+            if not math.isfinite(duration_s) or not 0 < duration_s <= MAX_DURATION_S:
+                raise ValueError(f"Duration must be between 0 and {MAX_DURATION_S:g} seconds.")
+            # Preserve the original integer count until the duration is edited.
+            video_length = payload.get("video_length")
+            if video_length is not None:
+                video_length = int(video_length)
+                if not 1 <= video_length <= MAX_VIDEO_LENGTH:
+                    raise ValueError(f"Video length must be between 1 and {MAX_VIDEO_LENGTH} frames.")
+            settings["video_length"] = video_length or self.resolve_video_length(duration_s, model_def)
+
+        return settings
+
     def _prepare_settings(self, session, payload):
         model_type = str(payload.get("model_type") or "").strip()
         if not model_type:
@@ -809,33 +914,14 @@ class StudioService:
             settings["model_type"] = model_type
 
         prompt = str(payload.get("prompt") or "").strip()
-        if prompt:
-            settings["prompt"] = prompt
-        neg = payload.get("negative_prompt")
-        if caps["negative"] and neg is not None and str(neg).strip():
-            settings["negative_prompt"] = str(neg).strip()
+        settings["prompt"] = prompt
+        if caps["negative"]:
+            settings["negative_prompt"] = str(payload.get("negative_prompt") or "").strip()
 
-        if media_type in ("video", "image"):
-            aspect = str(payload.get("aspect") or "16:9")
-            tier = str(payload.get("resolution_tier") or "720p")
-            settings["resolution"] = self.resolve_resolution(aspect, tier, model_def)
-            if re.fullmatch(r"\d{2,5}x\d{2,5}", tier):
-                width, height = map(int, tier.split("x"))
-                if min(width, height) < 16 or max(width, height) > 8192 or width * height > MAX_CUSTOM_RESOLUTION_PIXELS:
-                    raise ValueError("Invalid saved image dimensions.")
-                settings["resolution"] = tier
-
-        if media_type == "video":
-            duration_s = float(payload.get("duration_s") or 5.0)
-            if not math.isfinite(duration_s) or not 0 < duration_s <= MAX_DURATION_S:
-                raise ValueError(f"Duration must be between 0 and {MAX_DURATION_S:g} seconds.")
-            # Preserve the original integer count until the duration is edited.
-            video_length = payload.get("video_length")
-            if video_length is not None:
-                video_length = int(video_length)
-                if not 1 <= video_length <= MAX_VIDEO_LENGTH:
-                    raise ValueError(f"Video length must be between 1 and {MAX_VIDEO_LENGTH} frames.")
-            settings["video_length"] = video_length or self.resolve_video_length(duration_s, model_def)
+        sizing = self._resolve_output(payload, model_def, media_type)
+        for key in ("resolution", "video_length"):
+            if key in sizing:
+                settings[key] = sizing[key]
 
         advanced = dict(payload.get("advanced_overrides") or {})
         quality = str(payload.get("quality") or "balanced").lower()
@@ -864,17 +950,10 @@ class StudioService:
 
         unsupported_attachments: list[str] = []
         task_name = str(payload.get("task_name") or "").strip()
-        outpaint_mode = str(payload.get("video_outpaint_mode") or "").strip()
-        outpaint_ratio_raw = str(payload.get("video_outpaint_ratio") or "").strip()
-        outpaint_margins_raw = str(payload.get("video_outpaint_margins") or "").strip()
-        outpaint_requested = (
-            task_name in ("Outpaint a video", "Outpaint image")
-            or outpaint_mode in ("ratio", "margins")
-            or bool(outpaint_ratio_raw)
-            or bool(outpaint_margins_raw)
-        )
-        is_image_outpaint = media_type == "image" and outpaint_requested
-        is_video_outpaint = media_type != "image" and (task_name == "Outpaint a video" or outpaint_requested)
+        mode = sizing.get("mode")
+        ratio, margins = sizing.get("ratio"), sizing.get("margins")
+        is_image_outpaint = media_type == "image" and bool(mode)
+        is_video_outpaint = media_type == "video" and bool(mode)
         custom_defaults = defaults.get("custom_settings") if isinstance(defaults.get("custom_settings"), dict) else {}
 
         if attachments.get("image_mask") or task_name == "Inpaint":
@@ -888,19 +967,6 @@ class StudioService:
             if not caps["image_outpaint"] or not attachments.get("image_guide"):
                 raise ValueError("Image outpainting requires a supported model and a source image.")
             src_path = attachment_path("image_guide", attachments["image_guide"])
-            mode = outpaint_mode or ("margins" if outpaint_margins_raw and not outpaint_ratio_raw else "ratio")
-            if mode not in ("ratio", "margins"):
-                raise ValueError("Unsupported image outpainting mode.")
-            if mode == "ratio":
-                ratio = _normalize_outpaint_ratio(outpaint_ratio_raw)
-                if not ratio:
-                    raise ValueError("Choose a target aspect ratio for image outpainting.")
-                margins = _normalize_outpaint_margins(outpaint_margins_raw) if outpaint_margins_raw else "0 0 50 50"
-            else:
-                ratio = ""
-                margins = _normalize_outpaint_margins(outpaint_margins_raw)
-                if not margins or margins == "0 0 0 0":
-                    raise ValueError("Set at least one non-zero outpaint margin.")
             if caps["image_outpaint_native"]:
                 vgo = model_def.get("video_guide_outpainting") or ()
                 settings["image_mode"] = 1 if 1 in vgo else 2
@@ -908,20 +974,14 @@ class StudioService:
                 settings["video_prompt_type"] = _default_image_edit_mode(model_def) or "V"
                 settings["video_guide_outpainting"] = margins
                 settings["video_guide_outpainting_ratio"] = ratio
-                if mode == "ratio" and not re.fullmatch(r"\d{2,5}x\d{2,5}", tier):
-                    res = self.resolve_resolution(ratio, tier, model_def)
-                    rw, rh = map(int, res.split("x"))
-                    fw, fh = _fit_dimensions_to_budget(rw, rh, model_def)
-                    settings["resolution"] = f"{fw}x{fh}"
             else:
-                padded_path, mask_path, padded_res = self._build_padded_outpaint_inputs(
-                    Path(src_path), mode, ratio, margins, model_def=model_def, resolution_tier=tier,
+                padded_path, mask_path = self._build_padded_outpaint_inputs(
+                    Path(src_path), ratio, margins, settings["resolution"],
                 )
                 settings["image_mode"] = 2
                 settings["video_prompt_type"] = model_def.get("inpaint_video_prompt_type", "VAG")
                 settings["image_guide"] = padded_path
                 settings["image_mask"] = mask_path
-                settings["resolution"] = padded_res
         elif attachments.get("image_guide"):
             if media_type != "image":
                 if not caps["inpaint"]:
@@ -948,6 +1008,7 @@ class StudioService:
                 if not 0.05 <= strength <= 1.0:
                     raise ValueError("denoising_strength must be between 0.05 and 1.0.")
                 settings["denoising_strength"] = strength
+                advanced.pop("denoising_strength", None)
         if caps["remake"]:
             if not attachments.get("video_guide") or not attachments.get("image_refs"):
                 raise ValueError("Video remake requires a source video and a painted reference frame.")
@@ -963,22 +1024,8 @@ class StudioService:
             settings["video_prompt_type"] = _default_outpaint_video_prompt_type(model_def)
             if "h3_mask_mode" in custom_defaults:
                 settings.setdefault("custom_settings", {})["h3_mask_mode"] = "grouped_rows"
-            mode = outpaint_mode or ("margins" if outpaint_margins_raw and not outpaint_ratio_raw else "ratio")
-            if mode not in ("ratio", "margins"):
-                raise ValueError("Unsupported video outpainting mode.")
-            if mode == "ratio":
-                ratio = _normalize_outpaint_ratio(outpaint_ratio_raw)
-                if not ratio:
-                    raise ValueError("Choose a target aspect ratio for video outpainting.")
-                margins = _normalize_outpaint_margins(outpaint_margins_raw) if outpaint_margins_raw else "0 0 50 50"
-                settings["video_guide_outpainting_ratio"] = ratio
-                settings["video_guide_outpainting"] = margins
-            else:
-                margins = _normalize_outpaint_margins(outpaint_margins_raw)
-                if not margins or margins == "0 0 0 0":
-                    raise ValueError("Set at least one non-zero outpaint margin.")
-                settings["video_guide_outpainting"] = margins
-                settings["video_guide_outpainting_ratio"] = ""
+            settings["video_guide_outpainting_ratio"] = ratio
+            settings["video_guide_outpainting"] = margins
         elif attachments.get("video_guide"):
             if not caps["video_edit"]:
                 raise ValueError("This model does not support video editing.")
@@ -1000,7 +1047,10 @@ class StudioService:
                 if not 0.05 <= strength <= 1.0:
                     raise ValueError("denoising_strength must be between 0.05 and 1.0.")
                 settings["denoising_strength"] = strength
+                advanced.pop("denoising_strength", None)
         if attachments.get("video_mask"):
+            if not attachments.get("video_guide"):
+                raise ValueError("A video mask requires a source video.")
             if not caps["video_mask"]:
                 unsupported_attachments.append("video_mask")
             else:
@@ -1117,41 +1167,41 @@ class StudioService:
         prompt = str(payload.get("prompt") or "").strip()
         if not prompt:
             raise ValueError("Enter a prompt to enhance.")
-        session = self._session()
-        host = self.plugin or session._ensure_runtime().module
-        if not host.server_config.get("enhancer_enabled"):
-            raise ValueError("Enable Prompt Enhancer in Wan2GP Configuration first.")
-        settings, _, _ = self._prepare_settings(session, payload)
-        model_type = settings["model_type"]
-        model_def = host.get_model_def(model_type)
-        inputs = session.merge_settings_with_defaults(settings)
-        # The manual enhancer expects Gradio gallery pairs and the current form's media.
-        for key in ("image_start", "image_end", "image_refs"):
-            paths = settings.get(key)
-            if isinstance(paths, str):
-                paths = [paths]
-            inputs[key] = [(path, None) for path in paths] if paths else None
-        for key in ("image_guide", "video_source", "video_guide", "audio_guide"):
-            inputs[key] = settings.get(key)
-        if inputs["image_guide"]:
-            inputs["image_guide"] = _load_image(inputs["image_guide"]).convert("RGB")
-        choices, default, _ = host.get_prompt_enhancer_choices(
-            model_def, model_def.get("audio_only", False), inputs["image_mode"],
-            include_disabled=False, video_prompt_type=inputs["video_prompt_type"], inputs=inputs,
-        )
-        modes = [mode for _, mode in choices if mode and "A" not in mode
-                 and any(step.output_field == "prompt" for step in chaining.parse_mode(mode))]
-        if not modes:
-            raise ValueError("This model has no enhancer for the main prompt.")
-        visual = any(inputs[key] for key in ("image_start", "image_end", "image_refs", "image_guide", "video_guide", "video_source"))
-        preferred = [mode for mode in modes if ("I" in mode) == visual] or modes
-        mode = chaining.normalize_choice(inputs.get("prompt_enhancer") or "", preferred, default, require_choice=True)
-        # Share WanGP's GPU coordination while keeping Studio's form isolated.
-        # Deep-copy: nested dicts must not be shared with the live WanGP form.
-        state = dict(copy.deepcopy(session._state), active_form="add", model_type=model_type, all_settings={model_type: inputs})
         if not self._enhance_lock.acquire(blocking=False):
             raise ValueError("Studio is already enhancing a prompt.")
         try:
+            session = self._session()
+            host = self.plugin or session._ensure_runtime().module
+            if not host.server_config.get("enhancer_enabled"):
+                raise ValueError("Enable Prompt Enhancer in Wan2GP Configuration first.")
+            settings, _, _ = self._prepare_settings(session, payload)
+            model_type = settings["model_type"]
+            model_def = host.get_model_def(model_type)
+            inputs = session.merge_settings_with_defaults(settings)
+            # The manual enhancer expects Gradio gallery pairs and the current form's media.
+            for key in ("image_start", "image_end", "image_refs"):
+                paths = settings.get(key)
+                if isinstance(paths, str):
+                    paths = [paths]
+                inputs[key] = [(path, None) for path in paths] if paths else None
+            for key in ("image_guide", "video_source", "video_guide", "audio_guide"):
+                inputs[key] = settings.get(key)
+            if inputs["image_guide"]:
+                inputs["image_guide"] = _load_image(inputs["image_guide"]).convert("RGB")
+            choices, default, _ = host.get_prompt_enhancer_choices(
+                model_def, model_def.get("audio_only", False), inputs["image_mode"],
+                include_disabled=False, video_prompt_type=inputs["video_prompt_type"], inputs=inputs,
+            )
+            modes = [mode for _, mode in choices if mode and "A" not in mode
+                     and any(step.output_field == "prompt" for step in chaining.parse_mode(mode))]
+            if not modes:
+                raise ValueError("This model has no enhancer for the main prompt.")
+            visual = any(inputs[key] for key in ("image_start", "image_end", "image_refs", "image_guide", "video_guide", "video_source"))
+            preferred = [mode for mode in modes if ("I" in mode) == visual] or modes
+            mode = chaining.normalize_choice(inputs.get("prompt_enhancer") or "", preferred, default, require_choice=True)
+            # Share WanGP's GPU coordination while keeping Studio's form isolated.
+            # Deep-copy: nested dicts must not be shared with the live WanGP form.
+            state = dict(copy.deepcopy(session._state), active_form="add", model_type=model_type, all_settings={model_type: inputs})
             result, _, _ = host.enhance_prompt(
                 state, prompt, inputs.get("alt_prompt", ""), mode,
                 inputs["multi_images_gen_type"], inputs["multi_prompts_gen_type"], inputs.get("overrides", ""),
@@ -1242,14 +1292,16 @@ class StudioService:
         def on_progress(update, jid=job_id):
             with self._lock:
                 cur = self._jobs.get(jid)
-                if cur is None or cur["status"] in TERMINAL_JOB_STATES:
+                if cur is None or cur["status"] not in ("queued", "running"):
                     return
-                if cur["status"] != "cancelling":
-                    cur["status"] = "running"
-                cur["phase"] = getattr(update, "phase", None) or "running"
-                cur["status_text"] = getattr(update, "status", None) or cur["phase"]
+                phase = getattr(update, "phase", None) or "running"
+                window = getattr(update, "window_index", None)
+                same_phase = phase == cur.get("phase") and window == cur.get("window_index")
+                cur.update(status="running", phase=phase, window_index=window,
+                           status_text=getattr(update, "status", None) or phase)
                 if getattr(update, "progress", None) is not None:
-                    cur["progress"] = int(update.progress)
+                    floor = cur.get("progress", 0) if same_phase else 0
+                    cur["progress"] = max(floor, min(100, int(update.progress)))
                 snap = copy.deepcopy(cur)
             self.publish({"type": "job", "job": snap})
 
@@ -1278,6 +1330,8 @@ class StudioService:
                 with self._lock:
                     job = self._jobs.get(jid)
                     if not job or job["status"] not in ("queued", "running"):
+                        return
+                    if self._previews.get(jid) == preview:
                         return
                     self._previews[jid] = preview
                 self.publish({"type": "preview", "id": jid, **preview})
@@ -1620,6 +1674,10 @@ class StudioService:
                 except (TypeError, ValueError):
                     pass
             elif task == "Edit a video":
+                # Studio adds A to the selected mode when submitting a mask.
+                modes = {choice["value"] for choice in _video_edit_choices(model_def)}
+                if has_src("video_mask") and flags not in modes and flags.endswith("A"):
+                    flags = flags[:-1]
                 if flags:
                     extra["video_edit_mode"] = flags
                 if saved.get("denoising_strength") is not None:
@@ -1793,7 +1851,7 @@ class StudioService:
 
     def list_gallery(self, limit: int = 60) -> list[dict[str, Any]]:
         out_root = self.outputs_dir()
-        entries: list[tuple[float, Path, str]] = []
+        entries: list[tuple[float, int, int, Path, str]] = []
         for entry in out_root.iterdir():
             if entry.name in EXCLUDED_DIRS or entry.name.startswith("."):
                 continue
@@ -1801,36 +1859,49 @@ class StudioService:
                 kind = _kind_from_suffix(entry)
                 if kind:
                     try:
-                        entries.append((entry.stat().st_mtime, entry, kind))
+                        stat = entry.stat()
+                        entries.append((stat.st_mtime, stat.st_mtime_ns, stat.st_size, entry, kind))
                     except OSError:
                         continue
         entries.sort(key=lambda item: item[0], reverse=True)
         items: list[dict[str, Any]] = []
-        for mtime, path, kind in entries[: max(1, min(int(limit), 200))]:
+        for mtime, mtime_ns, size, path, kind in entries[: max(1, min(int(limit), 200))]:
             rel = path.relative_to(out_root).as_posix()
-            meta: dict[str, Any] = {}
             try:
-                raw = read_media_settings(str(path), kind)
-                if isinstance(raw, dict):
-                    meta = {
-                        k: raw.get(k)
-                        for k in ("prompt", "negative_prompt", "model_type", "resolution", "video_length", "seed", "num_inference_steps", "guidance_scale")
-                        if raw.get(k) is not None
-                    }
-            except Exception:
-                meta = {}
-            try:
-                stat = path.stat()
-            except FileNotFoundError:
+                stamp = media_settings_stamp(path)
+            except OSError:
                 continue
+            if stamp[:2] != (mtime_ns, size):
+                continue
+            cache_key = (path, stamp)
+            with self._lock:
+                cached = self._gallery_meta_cache.get(cache_key)
+            if cached is not None:
+                meta = dict(cached)
+            else:
+                meta = {}
+                try:
+                    raw = read_media_settings(str(path), kind)
+                    if isinstance(raw, dict):
+                        meta = {
+                            k: raw.get(k)
+                            for k in ("prompt", "negative_prompt", "model_type", "resolution", "video_length", "seed", "num_inference_steps", "guidance_scale")
+                            if raw.get(k) is not None
+                        }
+                except Exception:
+                    meta = {}
+                with self._lock:
+                    if len(self._gallery_meta_cache) >= 1000:
+                        self._gallery_meta_cache.pop(next(iter(self._gallery_meta_cache)))
+                    self._gallery_meta_cache[cache_key] = dict(meta)
             items.append(
                 {
                     "id": rel,
                     "name": path.name,
                     "path": rel,
                     "kind": kind,
-                    "size": stat.st_size,
-                    "revision": str(stat.st_mtime_ns),
+                    "size": size,
+                    "revision": str(mtime_ns),
                     "mtime": mtime,
                     "settings": meta,
                 }
@@ -1840,19 +1911,17 @@ class StudioService:
     def _build_padded_outpaint_inputs(
         self,
         source_path: Path,
-        mode: str,
         ratio: str,
         margins: str,
-        model_def: dict[str, Any] | None = None,
-        resolution_tier: str = "720p",
-    ) -> tuple[str, str, str]:
+        resolution: str,
+    ) -> tuple[str, str]:
         from PIL import Image, ImageFilter
         from shared.utils.utils import resolve_outpainting_dims
 
         dims = [int(v) for v in margins.split()] if margins else [0, 0, 50, 50]
         with _load_image(source_path) as src:
             w, h = src.size
-            top_pct, bottom_pct, left_pct, right_pct = resolve_outpainting_dims(h, w, dims, ratio if mode == "ratio" else "")
+            top_pct, bottom_pct, left_pct, right_pct = resolve_outpainting_dims(h, w, dims, ratio)
             top_px = max(0, round(h * top_pct / 100.0))
             bottom_px = max(0, round(h * bottom_pct / 100.0))
             left_px = max(0, round(w * left_pct / 100.0))
@@ -1862,41 +1931,7 @@ class StudioService:
             new_w = max(16, w + left_px + right_px)
             new_h = max(16, h + top_px + bottom_px)
 
-            tier_str = str(resolution_tier or "720p").strip()
-            if mode == "ratio" and ratio in STANDARD_RESOLUTIONS and tier_str in STANDARD_RESOLUTIONS[ratio]:
-                target_w, target_h = map(int, STANDARD_RESOLUTIONS[ratio][tier_str].split("x"))
-            elif re.fullmatch(r"\d{2,5}x\d{2,5}", tier_str):
-                tw, th = map(int, tier_str.split("x"))
-                if mode == "ratio":
-                    target_w, target_h = tw, th
-                else:
-                    short_target = min(tw, th)
-                    if new_w <= new_h:
-                        target_w = short_target
-                        target_h = max(16, round(short_target * (new_h / max(1, new_w))))
-                    else:
-                        target_h = short_target
-                        target_w = max(16, round(short_target * (new_w / max(1, new_h))))
-            elif tier_str in TIER_SHORT_SIDE:
-                short_target = TIER_SHORT_SIDE[tier_str]
-                if mode == "ratio" and ratio in ASPECT_RATIOS:
-                    wr, hr = ASPECT_RATIOS[ratio]
-                    if wr >= hr:
-                        target_h = short_target
-                        target_w = max(16, round(short_target * (wr / hr)))
-                    else:
-                        target_w = short_target
-                        target_h = max(16, round(short_target * (hr / wr)))
-                elif new_w <= new_h:
-                    target_w = short_target
-                    target_h = max(16, round(short_target * (new_h / max(1, new_w))))
-                else:
-                    target_h = short_target
-                    target_w = max(16, round(short_target * (new_w / max(1, new_h))))
-            else:
-                target_w, target_h = new_w, new_h
-
-            out_w, out_h = _fit_dimensions_to_budget(target_w, target_h, model_def)
+            out_w, out_h = map(int, resolution.split("x"))
             uniform_s = min(out_w / max(1, new_w), out_h / max(1, new_h))
             dst_w = max(1, min(out_w, round(w * uniform_s)))
             dst_h = max(1, min(out_h, round(h * uniform_s)))
@@ -1925,7 +1960,7 @@ class StudioService:
             mask_out = self.uploads_dir() / f"{tag}-{stem}-outpaint-mask.png"
             canvas.save(padded_out, format="PNG")
             mask.save(mask_out, format="PNG")
-        return str(padded_out), str(mask_out), f"{out_w}x{out_h}"
+        return str(padded_out), str(mask_out)
 
     def crop_image(self, name: str, revision: str, x: int, y: int, width: int, height: int) -> dict[str, Any]:
         from PIL import Image

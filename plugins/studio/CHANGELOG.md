@@ -4,6 +4,37 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.11.0 (2026-12-15)
+
+**Generation settings, video masks and live queue reliability**
+
+- Added `POST /api/output-size`. The readout and submission now share the same resolution and frame calculation for standard sizes, exact restores, target ratios and custom margins. Native and padded outpainting both apply model limits and block alignment.
+- Preserved fractional H3 thresholds using model metadata. Made the edit slider authoritative for image and video edits, including personal presets and restored settings.
+- Added the **+ Video mask** input for supported tasks, including image and clip uploads, restoration and missing-mask recovery.
+- Fixed MP4 history browsing, comparison, zoom, posterless previews and playback cleanup. Suppressed identical previews, combined pending clips per job and removed the duplicate initial jobs fetch.
+- Show all active jobs. Reconcile snapshots with live events, remove stale jobs after a restart and preserve cancellation text. Progress stays monotonic within each phase and video window.
+- Refresh cached gallery settings when media or JSON sidecars change. Debounce searches, clear deleted attachments and take the enhancer lock before preparing inputs.
+- Expanded backend and API coverage to 35 tests, including threshold precision, strength conflicts, masks, size limits, progress, slow preview clients, metadata changes, deletion rollback, enhancer concurrency and file routes. Added two optional Chrome tests covering presets, masks, sizing, real MP4 playback, queue visibility and reconnects.
+
+---
+
+## v0.10.1 (2026-12-15)
+
+**Empty prompt no longer falls back to model factory/preset defaults**
+
+- **Prompt & negative prompt override** (`plugins/studio/service.py`): `_prepare_settings()` now always sets `settings["prompt"]` (and `settings["negative_prompt"]` when negative prompts are supported) even when empty, so submitting with an empty Studio prompt box overwrites the model's factory demo prompt and any preset prompt instead of silently inheriting them (e.g. when outpainting or animating with no prompt).
+- **Tests**: 34 total (added `test_empty_prompt_clears_factory_and_preset_defaults`).
+
+---
+
+## v0.10.0 (2026-12-15)
+
+**History type icons**
+
+- Each history card now shows a small type icon in the top-right corner of its thumbnail: play triangle for video, picture for image, waveform for audio, cube for 3D, with a tooltip naming the type. The badge is click-through, so card selection and hover-to-play are unaffected.
+
+---
+
 ## v0.9.0 (2026-12-14)
 
 **Live preview for video and everything else**

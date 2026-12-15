@@ -123,6 +123,10 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
         except ValueError as error:
             raise HTTPException(400, str(error)) from None
 
+    @app.post("/api/output-size")
+    async def output_size(request: GenerateRequest):
+        return await submit(service.preview_output, request)
+
     @app.post("/api/generate")
     async def generate(request: GenerateRequest):
         return await submit(service.generate, request)
@@ -220,11 +224,31 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
         await socket.accept()
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue(maxsize=256)
-        unsubscribe = service.subscribe(lambda ev: loop.call_soon_threadsafe(lambda: queue.full() or queue.put_nowait(ev)))
+        # Only one queued preview per job. A slow client needs the newest clip,
+        # while progress, completion and gallery events keep their ordering.
+        previews = {}
+
+        def enqueue(event):
+            if event["type"] == "preview":
+                jid = event["id"]
+                if jid in previews:
+                    previews[jid] = event
+                    return
+                if queue.full():
+                    return
+                previews[jid] = event
+                queue.put_nowait({"type": "preview", "id": jid})
+            elif queue.full():
+                # Reconnect and resync instead of silently losing a terminal event.
+                send_task.cancel()
+            else:
+                queue.put_nowait(event)
 
         async def sender():
             while True:
                 event = await queue.get()
+                if event["type"] == "preview":
+                    event = previews.pop(event["id"])
                 await socket.send_text(json.dumps(event, default=str))
 
         async def receiver():
@@ -233,10 +257,14 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
 
         send_task = asyncio.create_task(sender())
         recv_task = asyncio.create_task(receiver())
+        unsubscribe = service.subscribe(lambda ev: loop.call_soon_threadsafe(enqueue, ev))
         try:
             done, _ = await asyncio.wait([send_task, recv_task], return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
+            if send_task.cancelled():
                 with suppress(WebSocketDisconnect, RuntimeError):
+                    await socket.close(code=1013)
+            for task in done:
+                with suppress(WebSocketDisconnect, RuntimeError, asyncio.CancelledError):
                     task.result()
         finally:
             unsubscribe()
