@@ -309,7 +309,7 @@
           <h3 id="preview-title">Preview</h3>
           <label class="follow"><input type="checkbox" id="follow" checked> Follow generation</label>
           <button type="button" id="star-result" class="small-btn hidden" aria-label="Favorite result" title="Favorite result">☆</button>
-          <a id="download-result" class="small-btn hidden" download>Save</a>
+          <a id="download-result" class="small-btn hidden" download>Download</a>
           <button type="button" class="small-btn" id="focus-stage" title="Focus preview (Space)">Focus</button>
         </div>
         <div class="preview-stage">
@@ -365,6 +365,7 @@
             <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Tools ▾</button>
             <div class="menu-popover hidden" role="menu">
               <button type="button" role="menuitem" data-image-action="variation">Variations</button>
+              <button type="button" role="menuitem" class="remix-btn" title="Copy only prompt and seed without changing your current task">Reuse prompt &amp; seed</button>
               <button type="button" role="menuitem" data-image-action="upscale">Upscale &amp; Post-Process</button>
               <button type="button" role="menuitem" data-image-action="ai-upscale">AI Upscale</button>
               <button type="button" role="menuitem" data-image-action="crop">Crop &amp; Resize</button>
@@ -388,16 +389,26 @@
             <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Tools ▾</button>
             <div class="menu-popover hidden" role="menu">
               <button type="button" role="menuitem" data-video-action="variation">Variations</button>
+              <button type="button" role="menuitem" class="remix-btn" title="Copy only prompt and seed without changing your current task">Reuse prompt &amp; seed</button>
               <button type="button" role="menuitem" data-video-action="upscale">Upscale / Interpolate</button>
             </div>
           </div>
           <button type="button" class="small-btn restore-image hidden" title="Load the prompt, model and settings that made this">Recreate this</button>
-          <button type="button" class="small-btn" id="compare">Compare</button>
+          <div class="action-menu" id="compare-menu">
+            <button type="button" id="compare-menu-trigger" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Compare ▾</button>
+            <div class="menu-popover hidden" role="menu">
+              <button type="button" role="menuitem" id="compare">Compare with another…</button>
+              <button type="button" role="menuitem" class="compare-source-btn" title="Compare with original source">Compare with original</button>
+              <button type="button" role="menuitem" class="show-source-btn" title="Jump to original source">Show source</button>
+            </div>
+          </div>
           <button type="button" class="small-btn" id="inspect" disabled>Full size</button>
           <span class="action-sep" aria-hidden="true"></span>
           <button type="button" class="small-btn delete-image hidden">Delete</button>
         </div>
         <div class="section-head history-head"><h3>History</h3>
+          <span id="gallery-count" class="muted gallery-count" aria-live="polite"></span>
+          <button type="button" id="gallery-select-toggle" class="small-btn" aria-pressed="false" title="Select multiple history items">Select</button>
           <button type="button" id="gallery-layout-toggle" class="small-btn" aria-pressed="false" title="Toggle strip / expanded grid view">Grid</button>
           <button type="button" id="only-stars" class="small-btn" aria-label="Show favorites only" title="Show favorites only" aria-pressed="false">☆</button>
         <label class="search-wrap" aria-label="Search gallery">
@@ -411,10 +422,25 @@
           <option value="3d">3D</option>
         </select>
         </div>
-        <div class="gallery-grid" id="gallery-grid"></div>
-        <div class="empty-state hidden" id="gallery-empty">
-          <h2>No results</h2>
-          <p>Clear the filters or write a prompt and press <strong>Generate</strong> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd>).</p>
+        <div class="gallery-region">
+          <div id="gallery-bulk-bar" class="gallery-bulk-bar hidden" role="toolbar" aria-label="Bulk history actions">
+            <span id="bulk-count">0 selected</span>
+            <button type="button" id="bulk-select-all" class="small-btn">Select all</button>
+            <button type="button" id="bulk-star" class="small-btn">★ Favorite</button>
+            <button type="button" id="bulk-edit-refs" class="small-btn">Edit with refs</button>
+            <button type="button" id="bulk-download" class="small-btn">Download</button>
+            <button type="button" id="bulk-delete" class="small-btn">Delete</button>
+            <button type="button" id="bulk-clear" class="small-btn">Cancel</button>
+          </div>
+          <div class="gallery-grid" id="gallery-grid"></div>
+          <div class="empty-state hidden" id="gallery-empty">
+            <h2>No results</h2>
+            <p>Clear the filters or write a prompt and press <strong>Generate</strong> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd>).</p>
+          </div>
+          <div id="gallery-footer" class="gallery-footer hidden">
+            <span id="gallery-scope-note" class="muted"></span>
+            <button type="button" id="gallery-load-more" class="small-btn">Load more</button>
+          </div>
         </div>
       </main>
 
@@ -557,16 +583,24 @@
   <dialog id="lightbox" class="studio-dialog lightbox-dialog" closedby="any" aria-labelledby="lightbox-title">
     <div class="dialog-head">
       <h1 id="lightbox-title">Media Preview</h1>
-      <button type="button" class="icon-btn" data-close-dialog="lightbox" aria-label="Close preview">Close</button>
+      <div class="lb-head-actions">
+        <button type="button" id="lb-prev-btn" class="small-btn" aria-label="Previous item" title="Previous (←)">‹</button>
+        <button type="button" id="lb-next-btn" class="small-btn" aria-label="Next item" title="Next (→)">›</button>
+        <button type="button" id="lb-star-btn" class="small-btn" aria-label="Favorite result" title="Favorite result">☆</button>
+        <button type="button" id="lb-compare-btn" class="small-btn" title="Compare with another item">Compare</button>
+        <button type="button" class="icon-btn" data-close-dialog="lightbox" aria-label="Close preview">Close</button>
+      </div>
     </div>
     <div class="lightbox-body">
       <div class="lightbox-media" id="lightbox-media"></div>
       <div class="lightbox-meta">
         <div id="lightbox-details" class="lightbox-details"></div>
         <div class="lightbox-actions">
-          <button type="button" id="lb-remix-btn" class="primary-btn">Reuse prompt and seed</button>
+          <button type="button" id="lb-remix-btn" class="primary-btn" title="Copy only prompt and seed without changing task/attachments">Reuse prompt and seed</button>
           <button type="button" id="lb-copy-prompt-btn" class="small-btn">Copy prompt</button>
           <button type="button" class="small-btn restore-image" title="Load the prompt, model and settings that made this">Recreate this</button>
+          <button type="button" class="small-btn compare-source-btn" title="Compare with original source">Compare with original</button>
+          <button type="button" class="small-btn show-source-btn" title="Open original source">Show source</button>
           <button type="button" class="small-btn delete-image">Delete</button>
           <button type="button" id="lb-animate-btn" class="small-btn image-only hidden">Animate</button>
           <div class="action-menu image-only hidden" id="lb-image-edit-menu">
@@ -764,6 +798,8 @@
       <p class="muted"><strong>Tips:</strong> Drop or paste images/videos anywhere to auto-switch tasks, drag History cards directly onto attachment slots, and double-click panel divider grips to reset widths.</p>
     </div>
   </dialog>
+
+  <div id="card-context-menu" class="menu-popover card-context-menu hidden" role="menu"></div>
 
   <script type="module" src="assets/js/app.js"></script>
 </body>

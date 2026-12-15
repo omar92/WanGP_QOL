@@ -78,6 +78,10 @@ class RestoreTrashRequest(BaseModel):
     trash_id: str = Field(max_length=64)
 
 
+class DeleteBatchRequest(BaseModel):
+    items: list[GalleryImage] = Field(min_length=1, max_length=200)
+
+
 class PostprocessRequest(BaseModel):
     path: str
     revision: str
@@ -191,9 +195,9 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
             raise HTTPException(404, error.args[0]) from None
 
     @app.get("/api/gallery")
-    async def gallery(limit: int = 60):
-        limit = max(1, min(int(limit), 200))
-        return {"items": await run_in_threadpool(service.list_gallery, limit)}
+    async def gallery(limit: int = 60, q: str = "", kind: str = "all"):
+        limit = max(1, min(int(limit), 1000))
+        return await run_in_threadpool(service.list_gallery_page, limit, q, kind)
 
     @app.get("/api/reference-uploads")
     def reference_uploads():
@@ -216,6 +220,17 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
             return service.restore_trash(request.trash_id)
         except FileNotFoundError as error:
             raise HTTPException(404, str(error)) from None
+        except PermissionError as error:
+            raise HTTPException(403, str(error)) from None
+        except (ValueError, OSError) as error:
+            raise HTTPException(400, str(error)) from None
+
+    @app.post("/api/gallery/delete-batch")
+    def delete_gallery_batch(request: DeleteBatchRequest):
+        try:
+            return service.delete_batch([item.model_dump() for item in request.items])
+        except FileNotFoundError:
+            raise HTTPException(404, "One or more selected items are no longer in the gallery.") from None
         except PermissionError as error:
             raise HTTPException(403, str(error)) from None
         except (ValueError, OSError) as error:

@@ -1751,3 +1751,100 @@ class StudioTests(TestCase):
                  patch("plugins.studio.service.threading.Thread"):
                 pp = service.postprocess({"path": "vid_out.mp4", "revision": items[0]["revision"], "process_id": "lanczos"})
             self.assertEqual(pp["jobs"][0]["edit_source"], "vid_out.mp4")
+
+    def test_lineage_gallery_pagination_postprocess_restore_and_batch_trash(self):
+        import os
+
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            client = TestClient(create_app(service))
+            root = Path(directory)
+
+            # Create 3 images so pagination/search and batch delete can be exercised.
+            for idx, name in enumerate(("old_castle.png", "mid_forest.png", "src_cat.png")):
+                p = root / name
+                p.write_bytes(_png_bytes((32, 32)))
+                p.with_suffix(".json").write_text(json.dumps({
+                    "type": "WanGP", "model_type": "example", "prompt": f"prompt {name}", "seed": idx + 1,
+                }), encoding="utf-8")
+                os.utime(p, (1000 + idx * 10, 1000 + idx * 10))
+
+            # Crop sets edit_source + .studio-sources lineage visible in list_gallery_page.
+            src_rev = str((root / "src_cat.png").stat().st_mtime_ns)
+            cropped = service.crop_image("src_cat.png", src_rev, 0, 0, 20, 20)
+            self.assertEqual(cropped["edit_source"], "src_cat.png")
+            self.assertEqual(cropped["lineage"]["source"], "src_cat.png")
+            self.assertEqual(cropped["lineage"]["task"], "Crop & Resize")
+            self.assertTrue(cropped["lineage"]["source_exists"])
+
+            # Pagination + server-side search beyond limit=2 slice.
+            page = client.get("/api/gallery", params={"limit": 2}).json()
+            self.assertEqual(len(page["items"]), 2)
+            self.assertEqual(page["total"], 4)
+            self.assertTrue(page["has_more"])
+            searched = client.get("/api/gallery", params={"limit": 1, "q": "castle"}).json()
+            self.assertEqual([i["name"] for i in searched["items"]], ["old_castle.png"])
+            self.assertEqual(searched["filtered_total"], 1)
+
+            # Native/masked Outpaint image records edit_source for auto-compare.
+            self.session.get_model_def.return_value = {
+                "metadata": {"main_output": ["image"]},
+                "image_outputs": True,
+                "inpaint_support": True,
+                "video_guide_outpainting": [1, 2],
+                "guide_preprocessing": {"selection": ["", "PV", "MV"]},
+            }
+            self.session.get_default_settings.return_value = {"image_mode": 1, "video_guide_outpainting": "#"}
+            with patch("plugins.studio.service.threading.Thread"):
+                outpaint_job = service.generate({
+                    "model_type": "flux2_dev",
+                    "task_name": "Outpaint image",
+                    "video_outpaint_mode": "ratio",
+                    "video_outpaint_ratio": "16:9",
+                    "attachments": {"image_guide": "src_cat.png"},
+                })
+            self.assertEqual(outpaint_job["jobs"][0]["edit_source"], "src_cat.png")
+
+            # list_postprocesses surfaces catalog failures distinctly from empty catalogs.
+            with patch("builtins.__import__", side_effect=RuntimeError("catalog boom")):
+                failed = service.list_postprocesses()
+            self.assertEqual(failed["image"], [])
+            self.assertEqual(failed["video"], [])
+            self.assertIn("catalog boom", failed["error"])
+
+            # Postprocess lineage saves processor/params in .studio-sources & Recreate restores them.
+            pp_out = root / "upscaled.png"
+            pp_out.write_bytes(_png_bytes((64, 64)))
+            service._save_sources(pp_out, {
+                "task": "Post-process",
+                "postprocess": {
+                    "process_id": "lanczos",
+                    "label": "Lanczos",
+                    "kind": "image",
+                    "source": "src_cat.png",
+                    "parameters": {"multiplier": 2},
+                },
+            })
+            restored_pp = service.image_settings(pp_out.name, str(pp_out.stat().st_mtime_ns))
+            self.assertEqual(restored_pp["kind"], "postprocess")
+            self.assertEqual(restored_pp["process_id"], "lanczos")
+            self.assertEqual(restored_pp["parameters"], {"multiplier": 2})
+            self.assertEqual(restored_pp["source"]["path"], "src_cat.png")
+
+            # Batch delete moves all selected files into a single trash folder with one Undo.
+            g_items = {i["name"]: i for i in service.list_gallery(limit=20)}
+            del_res = client.post("/api/gallery/delete-batch", json={
+                "items": [
+                    {"path": "old_castle.png", "revision": g_items["old_castle.png"]["revision"]},
+                    {"path": "mid_forest.png", "revision": g_items["mid_forest.png"]["revision"]},
+                ]
+            })
+            self.assertEqual(del_res.status_code, 200)
+            self.assertEqual(del_res.json()["count"], 2)
+            self.assertFalse((root / "old_castle.png").exists())
+            self.assertFalse((root / "mid_forest.png").exists())
+            undo_res = client.post("/api/gallery/restore-trash", json={"trash_id": del_res.json()["trash_id"]})
+            self.assertEqual(undo_res.status_code, 200)
+            self.assertEqual(undo_res.json()["count"], 2)
+            self.assertTrue((root / "old_castle.png").is_file())
+            self.assertTrue((root / "mid_forest.png").is_file())

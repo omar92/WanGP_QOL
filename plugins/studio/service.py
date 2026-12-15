@@ -1900,7 +1900,7 @@ class StudioService:
             }
             if payload.get("task_name") in EDIT_TASKS:
                 record["edit_source"] = payload["attachments"]["image_refs"][0]
-            elif media_type == "image" and payload.get("task_name") in ("Edit with references", "Image to image", "Inpaint"):
+            elif media_type == "image" and payload.get("task_name") in ("Edit with references", "Image to image", "Inpaint", "Outpaint image"):
                 inputs = payload.get("attachments") or {}
                 record["edit_source"] = inputs.get("image_guide") or (inputs.get("image_refs") or [None])[0]
             elif media_type == "video" and payload.get("task_name") in ("Edit a video", "Outpaint a video", "Remake a video", "Extend a video"):
@@ -2160,6 +2160,43 @@ class StudioService:
             finally:
                 temp.unlink(missing_ok=True)
 
+    def _extract_lineage(self, path: Path, sources: dict | None = None) -> dict[str, Any] | None:
+        if sources is None:
+            sources = self._read_sources(path)
+        if not sources:
+            return None
+        pp = sources.get("postprocess") if isinstance(sources.get("postprocess"), dict) else None
+        if pp:
+            primary_raw = pp.get("source")
+            task = pp.get("label") or pp.get("process_id") or "Post-process"
+        else:
+            task = sources.get("task") or sources.get("edit_task") or ("Outpaint" if sources.get("outpaint") else None)
+            refs = sources.get("image_refs") if isinstance(sources.get("image_refs"), list) else []
+            primary_raw = (
+                sources.get("image_guide")
+                or sources.get("video_guide")
+                or sources.get("video_source")
+                or sources.get("image_start")
+                or (refs[0] if refs else None)
+                or sources.get("image_end")
+                or sources.get("audio_guide")
+            )
+        if not primary_raw and not pp:
+            return None
+        resolved = self._restore_source(path, primary_raw, ("image", "video", "audio", "3d"))
+        resolved_path = None if resolved.get("missing") else resolved.get("path")
+        raw_name = Path(str(primary_raw).replace("\\", "/")).name if isinstance(primary_raw, str) and primary_raw else ""
+        source_name = resolved.get("name") or raw_name
+        return {
+            "source": resolved_path,
+            "source_name": source_name,
+            "source_exists": bool(resolved_path),
+            "source_in_gallery": bool(resolved_path and "/" not in resolved_path),
+            "source_is_upload": bool(resolved_path and resolved_path.startswith("studio_uploads/")),
+            "task": task,
+            "postprocess": pp,
+        }
+
     def reference_uploads(self) -> list[dict]:
         folder = self.uploads_dir()
         stamped = []
@@ -2226,6 +2263,20 @@ class StudioService:
                 return {"path": relative.as_posix(), "name": media.name}
         return {"missing": True, "name": original.name}
 
+    def _collect_trash_files(self, path: Path) -> list[Path]:
+        files = [path]
+        sidecar = path.with_suffix(".json")
+        if sidecar.is_file() and not sidecar.is_symlink():
+            try:
+                if has_wangp_settings(json.loads(sidecar.read_text(encoding="utf-8-sig"))):
+                    files.append(sidecar)
+            except (ValueError, OSError):
+                pass
+        links = self._source_links(path)
+        if links.is_file() and not links.is_symlink():
+            files.append(links)
+        return files
+
     def delete_image(self, name: str, revision: str) -> dict:
         with self._lock:
             path, _ = self._gallery_media(name, revision)
@@ -2234,17 +2285,7 @@ class StudioService:
                 raise PermissionError("Invalid Studio trash location.")
             target = trash / uuid.uuid4().hex
             target.mkdir(parents=True)
-            files = [path]
-            sidecar = path.with_suffix(".json")
-            if sidecar.is_file() and not sidecar.is_symlink():
-                try:
-                    if has_wangp_settings(json.loads(sidecar.read_text(encoding="utf-8-sig"))):
-                        files.append(sidecar)
-                except (ValueError, OSError):
-                    pass
-            links = self._source_links(path)
-            if links.is_file() and not links.is_symlink():
-                files.append(links)
+            files = self._collect_trash_files(path)
             moved = []
             try:
                 for file in files:
@@ -2258,6 +2299,44 @@ class StudioService:
         return {"deleted": name, "trash_id": target.name}
 
     delete_media = delete_image
+
+    def delete_batch(self, items: list[dict[str, str]]) -> dict[str, Any]:
+        if not items or len(items) > 200:
+            raise ValueError("Choose between 1 and 200 gallery items to delete.")
+        seen: set[str] = set()
+        deleted_names: list[str] = []
+        with self._lock:
+            outputs = self.outputs_dir()
+            trash = outputs / ".studio-trash"
+            if trash.resolve().parent != outputs or trash.resolve() != trash:
+                raise PermissionError("Invalid Studio trash location.")
+            files_to_move: list[Path] = []
+            for entry in items:
+                name = str(entry.get("path") or "")
+                revision = str(entry.get("revision") or "")
+                if name in seen:
+                    continue
+                seen.add(name)
+                path, _ = self._gallery_media(name, revision)
+                deleted_names.append(name)
+                files_to_move.extend(self._collect_trash_files(path))
+            target = trash / uuid.uuid4().hex
+            target.mkdir(parents=True)
+            moved: list[Path] = []
+            try:
+                for file in files_to_move:
+                    dest = target / file.name
+                    if dest.exists():
+                        continue
+                    file.rename(dest)
+                    moved.append(file)
+            except OSError:
+                for file in reversed(moved):
+                    (target / file.name).rename(file)
+                raise
+        for name in deleted_names:
+            self.publish({"type": "deleted", "path": name})
+        return {"deleted": deleted_names, "trash_id": target.name, "count": len(deleted_names)}
 
     def restore_trash(self, trash_id: str) -> dict:
         if not re.fullmatch(r"[0-9a-f]{32}", str(trash_id or "")):
@@ -2273,25 +2352,28 @@ class StudioService:
             if folder.resolve().parent != trash:
                 raise PermissionError("Invalid Studio trash location.")
             files = [p for p in folder.iterdir() if p.is_file() and not p.is_symlink()]
-            media = next((p for p in files if _kind_from_suffix(p) in ("image", "video", "audio", "3d")), None)
-            if media is None:
+            media_files = [p for p in files if _kind_from_suffix(p) in ("image", "video", "audio", "3d")]
+            if not media_files:
                 raise FileNotFoundError("Trashed media file is missing.")
-            sidecar_name = media.with_suffix(".json").name
+            sidecar_names = {p.with_suffix(".json").name for p in media_files}
             sources_dir = outputs / ".studio-sources"
+            planned: list[tuple[Path, Path]] = []
+            for file in files:
+                if file.name not in sidecar_names and re.fullmatch(r"[0-9a-f]{64}\.json", file.name):
+                    sources_dir.mkdir(exist_ok=True)
+                    if sources_dir.resolve() != sources_dir:
+                        raise PermissionError("Invalid Studio source folder.")
+                    dest = sources_dir / file.name
+                else:
+                    dest = outputs / file.name
+                if dest.exists():
+                    raise ValueError(f"Cannot restore because {dest.name} already exists.")
+                planned.append((file, dest))
             moved: list[tuple[Path, Path]] = []
             try:
-                for file in files:
-                    if file.name != sidecar_name and re.fullmatch(r"[0-9a-f]{64}\.json", file.name):
-                        sources_dir.mkdir(exist_ok=True)
-                        if sources_dir.resolve() != sources_dir:
-                            raise PermissionError("Invalid Studio source folder.")
-                        dest = sources_dir / file.name
-                    else:
-                        dest = outputs / file.name
-                    if dest.exists():
-                        raise ValueError(f"Cannot restore because {dest.name} already exists.")
-                    file.rename(dest)
-                    moved.append((dest, file))
+                for orig, dest in planned:
+                    orig.rename(dest)
+                    moved.append((dest, orig))
             except (OSError, ValueError):
                 for dest, orig in reversed(moved):
                     dest.rename(orig)
@@ -2300,12 +2382,27 @@ class StudioService:
                 folder.rmdir()
             except OSError:
                 pass
-            restored = media.name
-        self.publish({"type": "gallery", "image": restored})
-        return {"restored": restored}
+            restored_names = sorted(p.name for p in media_files)
+        for name in restored_names:
+            self.publish({"type": "gallery", "image": name})
+        if len(restored_names) == 1:
+            return {"restored": restored_names[0]}
+        return {"restored": restored_names[0], "restored_items": restored_names, "count": len(restored_names)}
 
     def image_settings(self, name: str, revision: str) -> dict:
         path, kind = self._gallery_media(name, revision)
+        sources = self._read_sources(path)
+        pp = sources.get("postprocess") if isinstance(sources.get("postprocess"), dict) else None
+        if pp and pp.get("process_id"):
+            return {
+                "kind": "postprocess",
+                "media_type": pp.get("kind") or kind,
+                "task": "Post-process",
+                "process_id": pp["process_id"],
+                "label": pp.get("label") or pp["process_id"],
+                "parameters": dict(pp.get("parameters") or {}),
+                "source": self._restore_source(path, pp.get("source"), ("image", "video")),
+            }
         raw = read_media_settings(str(path), kind)
         if not has_wangp_settings(raw) or not raw.get("model_type"):
             raise ValueError(f"This {kind} has no saved Wan2GP generation settings.")
@@ -2320,7 +2417,6 @@ class StudioService:
         img_flags = str(saved.get("image_prompt_type") or "")
         audio_flags = str(saved.get("audio_prompt_type") or "")
 
-        sources = self._read_sources(path)
         refs = sources.get("image_refs") or raw.get("image_refs") or []
         if not isinstance(refs, list):
             refs = [refs]
@@ -2566,20 +2662,20 @@ class StudioService:
             return None
         return None
 
-    def list_postprocesses(self) -> dict[str, list[dict[str, Any]]]:
+    def list_postprocesses(self) -> dict[str, Any]:
         try:
             from postprocessing import catalog as pp_catalog
-        except Exception:
-            return {"image": [], "video": []}
-        allowed_types = {pp_catalog.PROCESS_TYPE_SPATIAL_UPSAMPLING, pp_catalog.PROCESS_TYPE_TEMPORAL_UPSAMPLING}
-        result: dict[str, list[dict[str, Any]]] = {}
-        for kind in ("image", "video"):
-            processes = [p for p in pp_catalog.query_processes(kind, enabled_only=True) if p.get("type") in allowed_types]
-            processes = pp_catalog.call_processes(processes)
-            for process in processes:
-                process["download_needed"] = self._download_needed(str(process.get("label") or process.get("id") or ""))
-            result[kind] = processes
-        return result
+            allowed_types = {pp_catalog.PROCESS_TYPE_SPATIAL_UPSAMPLING, pp_catalog.PROCESS_TYPE_TEMPORAL_UPSAMPLING}
+            result: dict[str, Any] = {"image": [], "video": [], "error": None}
+            for kind in ("image", "video"):
+                processes = [p for p in pp_catalog.query_processes(kind, enabled_only=True) if p.get("type") in allowed_types]
+                processes = pp_catalog.call_processes(processes)
+                for process in processes:
+                    process["download_needed"] = self._download_needed(str(process.get("label") or process.get("id") or ""))
+                result[kind] = processes
+            return result
+        except Exception as error:
+            return {"image": [], "video": [], "error": f"Could not load post-processing catalog: {error}"}
 
     def postprocess(self, payload: dict[str, Any]) -> dict[str, Any]:
         from postprocessing import catalog as pp_catalog
@@ -2601,6 +2697,7 @@ class StudioService:
         normalized, err = pp_catalog.normalize_parameters(process, raw_params)
         if err or normalized is None:
             raise ValueError(err or "Invalid post-process parameters.")
+        saved_params = copy.deepcopy(normalized)
         for param in process.get("parameters", ()):
             if param.get("media_type") != "image":
                 continue
@@ -2609,6 +2706,7 @@ class StudioService:
             if not isinstance(refs, list) or (param.get("required", True) and not refs):
                 raise ValueError("Choose the required reference images.")
             paths = []
+            rel_paths = []
             for ref in refs:
                 if not isinstance(ref, str):
                     raise ValueError("Invalid reference image.")
@@ -2616,7 +2714,9 @@ class StudioService:
                 if _kind_from_suffix(source) != "image" or source.parent not in (path.parent, self.uploads_dir()):
                     raise ValueError("Choose an image from the gallery or Studio uploads.")
                 paths.append(str(source))
+                rel_paths.append(source.relative_to(path.parent).as_posix())
             normalized[key] = paths
+            saved_params[key] = rel_paths
         value = pp_catalog.build_process_value(process, normalized)
         if not value:
             raise ValueError(f"Invalid parameters for {process.get('label') or process_id}.")
@@ -2644,6 +2744,16 @@ class StudioService:
             "error": None,
             "created_at": time.time(),
         }
+        pp_sources = {
+            "task": "Post-process",
+            "postprocess": {
+                "process_id": process_id,
+                "label": process.get("label") or process_id,
+                "kind": kind,
+                "source": name,
+                "parameters": saved_params,
+            },
+        }
         with self._lock:
             self._jobs[job_id] = record
             self._prune_jobs_locked()
@@ -2663,42 +2773,51 @@ class StudioService:
         if cancel_now:
             handle.cancel()
         self.publish({"type": "job", "job": copy.deepcopy(record)})
-        threading.Thread(target=self._watch_job, args=(job_id, handle, {}), name=f"StudioPP-{job_id}", daemon=True).start()
+        threading.Thread(target=self._watch_job, args=(job_id, handle, pp_sources), name=f"StudioPP-{job_id}", daemon=True).start()
         return {"jobs": [copy.deepcopy(record)]}
 
-    def list_gallery(self, limit: int = 60) -> list[dict[str, Any]]:
+    def list_gallery_page(self, limit: int = 60, query: str = "", kind: str = "all") -> dict[str, Any]:
         out_root = self.outputs_dir()
         entries: list[tuple[float, int, int, Path, str]] = []
         for entry in out_root.iterdir():
             if entry.name in EXCLUDED_DIRS or entry.name.startswith(".") or re.match(r"studio(?:Tile|Outpaint)_[0-9a-f]{32}", entry.name):
                 continue
             if entry.is_file():
-                kind = _kind_from_suffix(entry)
-                if kind:
+                entry_kind = _kind_from_suffix(entry)
+                if entry_kind:
                     try:
                         stat = entry.stat()
-                        entries.append((stat.st_mtime, stat.st_mtime_ns, stat.st_size, entry, kind))
+                        entries.append((stat.st_mtime, stat.st_mtime_ns, stat.st_size, entry, entry_kind))
                     except OSError:
                         continue
         entries.sort(key=lambda item: item[0], reverse=True)
-        items: list[dict[str, Any]] = []
-        for mtime, mtime_ns, size, path, kind in entries[: max(1, min(int(limit), 200))]:
-            rel = path.relative_to(out_root).as_posix()
+        total = len(entries)
+        needle = str(query or "").strip().lower()
+        kind_filter = str(kind or "all").strip().lower()
+        eff_limit = max(1, min(int(limit), 1000))
+
+        matched: list[tuple[float, int, int, Path, str, dict[str, Any], dict[str, Any]]] = []
+        for mtime, mtime_ns, size, path, entry_kind in entries:
+            if kind_filter != "all" and entry_kind != kind_filter:
+                continue
             try:
                 stamp = media_settings_stamp(path)
+                links = self._source_links(path)
+                links_mtime_ns = links.stat().st_mtime_ns if links.is_file() else 0
             except OSError:
                 continue
             if stamp[:2] != (mtime_ns, size):
                 continue
-            cache_key = (path, stamp)
+            cache_key = (path, stamp, links_mtime_ns)
             with self._lock:
                 cached = self._gallery_meta_cache.get(cache_key)
             if cached is not None:
-                meta = dict(cached)
+                meta = dict(cached.get("meta") or {})
+                cached_sources = dict(cached.get("sources") or {})
             else:
                 meta = {}
                 try:
-                    raw = read_media_settings(str(path), kind)
+                    raw = read_media_settings(str(path), entry_kind)
                     if isinstance(raw, dict):
                         meta = {
                             k: raw.get(k)
@@ -2707,21 +2826,35 @@ class StudioService:
                         }
                 except Exception:
                     meta = {}
-                if kind in ("image", "video", "audio"):
+                if entry_kind in ("image", "video", "audio"):
                     probed = self._probe_media_meta(path)
                     for k in ("dimensions", "duration_s", "fps", "frames"):
                         if k in probed:
                             meta[k] = probed[k]
+                cached_sources = self._read_sources(path) if links_mtime_ns else {}
                 with self._lock:
-                    if len(self._gallery_meta_cache) >= 1000:
+                    if len(self._gallery_meta_cache) >= 2000:
                         self._gallery_meta_cache.pop(next(iter(self._gallery_meta_cache)))
-                    self._gallery_meta_cache[cache_key] = dict(meta)
+                    self._gallery_meta_cache[cache_key] = {"meta": dict(meta), "sources": dict(cached_sources)}
+            if needle:
+                pp_label = (cached_sources.get("postprocess") or {}).get("label") if isinstance(cached_sources.get("postprocess"), dict) else ""
+                task_label = cached_sources.get("task") or cached_sources.get("edit_task") or pp_label or ""
+                hay = f"{path.name} {meta.get('prompt') or ''} {meta.get('model_type') or ''} {task_label}".lower()
+                if needle not in hay:
+                    continue
+            matched.append((mtime, mtime_ns, size, path, entry_kind, meta, cached_sources))
+
+        filtered_total = len(matched)
+        items: list[dict[str, Any]] = []
+        for mtime, mtime_ns, size, path, entry_kind, meta, cached_sources in matched[:eff_limit]:
+            rel = path.relative_to(out_root).as_posix()
+            lineage = self._extract_lineage(path, cached_sources) if cached_sources else None
             items.append(
                 {
                     "id": rel,
                     "name": path.name,
                     "path": rel,
-                    "kind": kind,
+                    "kind": entry_kind,
                     "size": size,
                     "revision": str(mtime_ns),
                     "mtime": mtime,
@@ -2729,10 +2862,20 @@ class StudioService:
                     "duration_s": meta.pop("duration_s", None),
                     "fps": meta.pop("fps", None),
                     "frames": meta.pop("frames", None),
+                    "lineage": lineage,
                     "settings": meta,
                 }
             )
-        return items
+        return {
+            "items": items,
+            "total": total,
+            "filtered_total": filtered_total,
+            "has_more": len(items) < filtered_total,
+            "limit": eff_limit,
+        }
+
+    def list_gallery(self, limit: int = 60) -> list[dict[str, Any]]:
+        return self.list_gallery_page(limit=limit)["items"]
 
     def _build_padded_outpaint_inputs(
         self,
@@ -2786,6 +2929,7 @@ class StudioService:
                 cropped = cropped.resize((ow, oh), Image.Resampling.LANCZOS)
             out = self.outputs_dir() / f"{path.stem[:90]}-crop-{uuid.uuid4().hex[:8]}.png"
             cropped.save(out, format="PNG")
+        self._save_sources(out, {"task": "Crop & Resize", "image_guide": name})
         stat = out.stat()
         rel = out.relative_to(self.outputs_dir()).as_posix()
         self.publish({"type": "gallery", "image": out.name})
@@ -2798,6 +2942,8 @@ class StudioService:
             "revision": str(stat.st_mtime_ns),
             "mtime": stat.st_mtime,
             "dimensions": f"{cropped.width}x{cropped.height}",
+            "edit_source": name,
+            "lineage": self._extract_lineage(out),
             "settings": {},
         }
 

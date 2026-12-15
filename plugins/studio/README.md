@@ -47,7 +47,7 @@ Studio is organized as a focused 3-column workspace (with collapsible sidebars a
   - Interactive image **zoom / pan**, `100%` / `Fit`, **Focus mode** (`Space` / `Esc`), and **Full size** lightbox (`Enter`).
   - **Compare** mode (persistent floating Compare banner, side-by-side or draggable wipe **Slider**, and quick exit).
   - Clean unified action bars under Preview & inside Lightbox (`Extend`/`Animate`, `Edit ▾`, `Tools ▾`, `Recreate this`, `Compare`, `Full size`, `Delete`).
-  - Filterable **History** strip or expandable **Grid** view (`Grid` / `Strip` toggle, `☆` Favorites only, search by prompt/model/filename, filter by media type), with card type icons and hover quick-actions (`☆/★` favorite, `⇔` compare).
+  - Filterable **History** strip or expandable **Grid** view (`Grid` / `Strip` toggle, **Select** multi-select mode, `☆` Favorites only, server-backed search by prompt/model/filename/task across the full gallery, filter by media type, `Showing N of M` count, and **Load more** pagination), with card type icons, hover quick-actions (`☆/★` favorite, `⇔` compare, `⋮` actions menu), and right-click / long-press context menus.
 - **Right — Inspector** (collapsed by default on first visit; state persisted in `localStorage`):
   - **Settings** tab: Active preset summary, **Creative LoRAs** (with per-LoRA strength sliders), and **Model settings** (core settings upfront + collapsible **Advanced settings** section that auto-expands when modified, with per-model overrides memory).
   - **Queue** shows every active job and up to eight recent finished jobs with elapsed time. Choose **View result →** on a completed job to open its output in the preview; failed jobs surface one-click recovery actions (`Switch to 720p`, `Enable tiled upscale`, or `Retry`). Cancel remains available until cancellation starts. Progress can reset when the generation phase or video window changes. Reconnecting refreshes the job list and keeps updates received during the refresh.
@@ -186,26 +186,30 @@ Play supported audio and speech results in the preview. Studio provides a downlo
 
 Quick workflows are grouped under consistent action bars in both the main Preview Stage and the Lightbox:
 
-- **For Videos** — `[ Extend ]  [ Edit ▾ ]  [ Tools ▾ ]`:
+- **For Videos** — `[ Extend ]  [ Edit ▾ ]  [ Tools ▾ ]  [ Recreate this ]  [ Compare ▾ ]  [ Full size ]  |  [ Delete ]`:
   - **Extend**: Sends video straight to `Extend a video`.
   - **Edit ▾**: *Edit / Restyle video*, *Outpaint canvas*, *Remake a video*, *Grab current frame → Animate* (extracts the exact frame at the player's current timestamp as `Start Frame`), *Grab current frame → AI Edit*, *Use last frame → Animate* (decodes the true terminal frame via FFmpeg).
-  - **Tools ▾**: *Variations* (restores settings with `-1` seed), *Upscale / Interpolate* (grouped upscaler cards with output-quality stars, speed tags, best-for guidance, and Installed/Download-needed badges).
-- **For Images** — `[ Animate ]  [ Edit ▾ ]  [ Tools ▾ ]`:
+  - **Tools ▾**: *Variations* (restores settings with `-1` seed), *Reuse prompt & seed* (copies only prompt and seed without changing task/attachments), *Upscale / Interpolate* (grouped upscaler cards with output-quality stars, speed tags, best-for guidance, and Installed/Download-needed badges).
+- **For Images** — `[ AI Edit ]  [ Animate ]  [ Edit ▾ ]  [ Tools ▾ ]  [ Recreate this ]  [ Compare ▾ ]  [ Full size ]  |  [ Delete ]`:
   - **Animate**: Sends image straight to `Video → Animate an image`.
   - **Edit ▾**: *AI Edit*, *Character Swap · Viggle*, *Quick Edit · Viggle Turbo*, *Style Transfer*, *Layer Decomposition*, *Remove Background*, *Edit with references*, *Inpaint (paint mask)*, *Outpaint canvas*, *Image to image / Control*, *Use as end frame*, *Reference to video*, *Turn into 3D*.
-  - **Tools ▾**: *Variations* (restores settings with `-1` seed), *Upscale & Post-Process*, *AI Upscale* (opens the dedicated image generation task using the displayed picture), *Crop & Resize* (interactive cropper with `Free`, `16:9`, `9:16`, `1:1`, `4:3`, `4:5`, `3:2`, `2.39:1` aspect locks, **Save copy**, **Crop & AI Edit**, and **Crop & Animate**). Set the output width or height to resize with Lanczos, turn off **Keep ratio** to stretch, or **Reset** to start over. Each action saves a separate PNG.
-  - **Upscale & Post-Process** supports search and **Installed only**. Image multipliers default to 2× when available and no native default is specified. The displayed dimensions are estimates. **Download & run** indicates missing checkpoints. Availability is best effort and depends on the native catalog. The lightbox reports actual dimensions and unavailable restore or variation actions are disabled for images without model metadata. Follow generation compares completed image edits and processor results to their source.
-### Reuse and recovery
+  - **Tools ▾**: *Variations* (restores settings with `-1` seed), *Reuse prompt & seed*, *Upscale & Post-Process*, *AI Upscale* (opens the dedicated image generation task using the displayed picture), *Crop & Resize* (interactive cropper with `Free`, `16:9`, `9:16`, `1:1`, `4:3`, `4:5`, `3:2`, `2.39:1` aspect locks, **Save copy**, **Crop & AI Edit**, and **Crop & Animate**). Set the output width or height to resize with Lanczos, turn off **Keep ratio** to stretch, or **Reset** to start over. Each action saves a separate PNG.
+  - **Compare ▾**: *Compare with another…*, *Compare with original*, *Show source*.
+  - **Upscale & Post-Process** supports search, **Installed only**, remembers your last-used processor and parameters per media kind, and reports catalog load failures separately from empty processor lists. Image multipliers default to 2× when available and no native default is specified. The displayed dimensions are estimates. **Download & run** indicates missing checkpoints. **Recreate this** on a postprocessed output reopens the dialog with the recorded processor and parameters. Follow generation compares completed image/video edits, outpaints (native, masked, and editor), crops, extends, and processor results against their source.
+### Reuse, lineage and recovery
 
 | Action | What it does |
 |---|---|
-| **Save** or **Download** | Downloads the selected file from the preview or lightbox. Keep the original output and its metadata if you want to recreate it later. |
-| **Reuse prompt and seed** | Loads saved prompt text, negative prompt and seed from the lightbox. Studio tries to select the saved model if compatible. |
-| **Recreate this** | Restores the task and available model settings, prompts, seed, resolution, LoRAs, exact video frame count, edit or outpaint settings, and linked inputs. Review the composer before generating. |
-| **Variations** | Reopens image settings with a random seed. |
-| **Remember references** | Saves replacement reference links for a restored result after you fill missing slots. |
-| **Compare** | Select a first result, click **Compare**, then pick another History item. Two images support **Slider** and **Side by side** with shared zoom and pan; two videos support **Slider** and **Side by side** with live synced play/pause, timeline scrubbing, drift correction, playback speed, and a shared transport bar. Completed edits, outpaints, extends, and upscales auto-compare when following generation. Use **Exit** to return. |
-| **Delete** | Immediately moves the selected output and associated JSON and Studio source links to `.studio-trash` in the output folder, with a one-click **Undo** toast. |
+| **Download** | Downloads the selected file from the preview, lightbox, or card context menu (with unified naming everywhere). Keep the original output and its metadata if you want to recreate it later. |
+| **Reuse prompt and seed** | Available in preview (`Tools ▾ → Reuse prompt & seed`) and lightbox (`Reuse prompt and seed`): loads saved prompt text, negative prompt and seed without changing your current task or attachments (unlike **Recreate this** or **Variations**). |
+| **Recreate this** | Restores the full task, model settings, prompts, seed, resolution, LoRAs, exact video frame count, edit/outpaint settings, and linked inputs — or reopens **Upscale & Post-Process** with the saved processor and parameters for postprocessed results. |
+| **Variations** | Reopens model settings with a random seed (`-1`). |
+| **Compare with original** | Inside **Compare ▾** in Preview, in Lightbox, and in the card context menu; disabled when no `.studio-sources` link exists or the original file is missing; opens Slider / Side-by-side comparison directly against the recorded source. |
+| **Show source** | Inside **Compare ▾** in Preview, in Lightbox, and in the card context menu; selects the recorded parent item in History/Lightbox, previews uploaded source files in a modal, or explains clearly when the source file was deleted or unlinked. |
+| **Compare** | Open **Compare ▾ → Compare with another…**, then pick another History item (or click **Compare** in Lightbox / `⇔` on a card). Two images support **Slider** and **Side by side** with shared zoom and pan; two videos support **Slider** and **Side by side** with live synced play/pause, timeline scrubbing, drift correction, playback speed, and a shared transport bar. Completed edits, outpaints, crops, extends, and upscales auto-compare when following generation. Use **Exit** to return. |
+| **Delete** / **Bulk Delete** | Immediately moves one or multiple selected outputs and associated JSON and Studio source links into `.studio-trash` in the output folder, with a single one-click **Undo** toast restoring everything deleted together. |
+
+In the Lightbox, use **‹** / **›** (or `←` / `→` keys), **☆/★**, **Compare**, and **Download** from the unified header/action bars; Lightbox details display **Task**, **Source**, **Model**, **Dimensions**, **Duration**, **FPS**, **Frames**, **File size**, **Date**, **Seed**, and **Prompt** directly from the cached gallery payload. In **History**, click **Select** (or `Shift`/`Ctrl`-click cards) to **Favorite**, pass multiple images to **Edit with refs**, **Download**, or batch **Delete** with one Undo.
 
 Studio reads WanGP metadata embedded in the media or stored in a matching JSON sidecar. Local `.studio-sources` links connect results to original inputs. Moving just the output to another installation can break those links. Crops, uploads and older composites may have no generation settings. You can still send a picture to **AI Edit**.
 
@@ -299,11 +303,12 @@ For **AI Upscale**, send `task_name="AI Upscale"`, `model_type`, `attachments.im
 | `POST /api/generate` | Validates inputs and queues generation batch jobs; a partial batch returns the queued jobs plus `partial`/`error` instead of failing the whole request |
 | `POST /api/enhance` | Runs Wan2GP's native prompt enhancer on the current prompt and attachments |
 | `GET /api/jobs` / `POST /api/jobs/{job_id}/cancel` | Lists active/recent jobs or cancels a running job |
-| `GET /api/gallery` / `GET /api/reference-uploads` | Lists outputs with cached image/video/audio metadata (`dimensions`, `duration_s`, `fps`, `frames`) or uploaded reference images |
+| `GET /api/gallery` / `GET /api/reference-uploads` | Lists outputs (`limit`, `q`, `kind`) with cached image/video/audio metadata (`dimensions`, `duration_s`, `fps`, `frames`), `.studio-sources` `lineage`, `total`, `filtered_total`, `has_more`, or uploaded reference images |
 | `GET /api/media-meta` | Safely probes and returns cached `dimensions`, `duration_s`, `fps`, and `frames` for an output or upload path |
-| `POST /api/gallery/crop` | Crops an image in `outputs/` and saves a new PNG. Optional `output_width` and `output_height` resize after cropping (100 MP maximum). Specify one to preserve aspect ratio |
-| `POST /api/gallery/{action}` | `settings` (restore), `delete` (trash, returning `trash_id`), `link` (relink refs), `last-frame`, `frame` (timestamped frame extraction) |
-| `POST /api/gallery/restore-trash` | Restores a deleted media item and its `.json` / `.studio-sources` sidecars from `outputs/.studio-trash/<trash_id>` |
+| `POST /api/gallery/crop` | Crops an image in `outputs/` and saves a new PNG with a `.studio-sources` link and `edit_source`. Optional `output_width` and `output_height` resize after cropping (100 MP maximum). Specify one to preserve aspect ratio |
+| `POST /api/gallery/{action}` | `settings` (restore, including postprocess lineage), `delete` (trash, returning `trash_id`), `link` (relink refs), `last-frame`, `frame` (timestamped frame extraction) |
+| `POST /api/gallery/delete-batch` | Moves multiple selected outputs and sidecars into a single `.studio-trash/<trash_id>` folder for atomic one-click Undo |
+| `POST /api/gallery/restore-trash` | Restores one or more deleted media items and their `.json` / `.studio-sources` sidecars from `outputs/.studio-trash/<trash_id>` |
 | `GET /api/postprocess/catalog` / `POST /api/postprocess` | Lists processors and submits a selected process with its parameters and any supported reference images |
 | `GET /api/file` | Serves media from the output folder. Use `download=true` to save the file |
 | `WS /api/events` | Streams real-time `job`, `preview`, `gallery`, and `deleted` events |

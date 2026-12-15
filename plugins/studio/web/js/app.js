@@ -2,6 +2,7 @@ const STORAGE_OVERRIDES = 'studio.overridesByModel.v1';
 const STORAGE_MODELS = 'studio.lastModelByMode.v1';
 const STORAGE_THEME = 'studio.theme.v1';
 const STORAGE_PROMPT_HISTORY = 'studio.promptHistory.v1';
+const STORAGE_POSTPROCESS_LAST = 'studio.postprocess.last.v1';
 
 const STANDARD_RES = {
   '16:9': { '480p': '832x480', '720p': '1280x720', '1080p': '1920x1088' },
@@ -55,6 +56,13 @@ const state = {
   overridesByModel: loadJson(STORAGE_OVERRIDES, {}),
   jobs: [],
   gallery: [],
+  galleryLimit: 60,
+  galleryTotal: 0,
+  galleryFilteredTotal: 0,
+  galleryHasMore: false,
+  selectMode: false,
+  selectedPaths: new Set(),
+  lastSelectedId: null,
   lightboxItem: null,
   pendingAttachSlot: 'image_start',
 };
@@ -1231,7 +1239,7 @@ function renderLivePreview() {
   });
   if (kind !== 'video') closeActionMenus();
   document.querySelectorAll('.image-actions .restore-image, .image-actions .delete-image').forEach(button => {
-    button.classList.toggle('hidden', !kind);
+    button.classList.toggle('hidden', !!job || !previewItem);
   });
   for (const id of ['star-result', 'download-result']) $(id).classList.toggle('hidden', !!job || !previewItem);
   if (previewItem) {
@@ -1240,7 +1248,7 @@ function renderLivePreview() {
     $('star-result').textContent = starred.has(previewItem.path) ? '★' : '☆';
   }
   $('preview-title').textContent = job ? `${job.phase === 'tiles' ? job.status_text : 'Generating'} · ${job.progress}%` : 'Preview';
-  $('inspect').disabled = $('compare').disabled = !!job || !previewItem;
+  $('inspect').disabled = $('compare').disabled = $('compare-menu-trigger').disabled = !!job || !previewItem;
   updateView();
   if (!showVideo && liveVideo.hasAttribute('src')) {
     liveVideo.pause();
@@ -1272,8 +1280,9 @@ function preview(item) {
   panel.classList.remove('wiping');
   fitView();
   renderLivePreview();
-  $('compare').disabled = isLivePreviewVisible() || (!compareItem && !item);
-  $('compare').textContent = compareItem ? 'Exit comparison' : 'Compare';
+  $('compare').disabled = $('compare-menu-trigger').disabled = isLivePreviewVisible() || (!compareItem && !item);
+  $('compare').textContent = compareItem ? 'Exit comparison' : 'Compare with another…';
+  $('compare-menu-trigger').classList.toggle('active', Boolean(compareItem));
   if (!item) {
     panel.textContent = state.gallery.length ? 'No matching media' : 'Your preview will appear here';
     return;
@@ -1322,23 +1331,292 @@ const KIND_ICONS = {
 };
 const KIND_LABELS = { video: 'Video', image: 'Image', audio: 'Audio', '3d': '3D' };
 
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KB', 'MB', 'GB'];
+  let val = bytes / 1024;
+  let u = 0;
+  while (val >= 1024 && u < units.length - 1) {
+    val /= 1024;
+    u++;
+  }
+  return `${val >= 10 ? Math.round(val) : val.toFixed(1)} ${units[u]}`;
+}
+
+function formatDateTime(mtime) {
+  if (!Number.isFinite(mtime) || mtime <= 0) return '';
+  try {
+    return new Date(mtime * 1000).toLocaleString();
+  } catch {
+    return '';
+  }
+}
+
+async function reusePromptAndSeed(item) {
+  const s = item?.settings;
+  if (!s?.prompt && s?.seed == null) return toast('No saved prompt or seed.');
+  const found = state.models.find(m => m.model_type === s.model_type);
+  if (found && found.media_type !== state.mode) await setMode(found.media_type);
+  if (found && modelCompatibility(found).compatible) await selectModel(found.model_type);
+  $('prompt-input').value = s.prompt || '';
+  $('neg-prompt-input').value = s.negative_prompt || '';
+  $('neg-prompt-input').classList.toggle('hidden', !s.negative_prompt);
+  $('seed-input').value = String(s.seed ?? -1);
+  saveDraft();
+  if ($('lightbox').open) $('lightbox').close();
+  renderActiveModelBar();
+  toast('Loaded prompt and seed.');
+}
+
+function compareWithOriginal(item) {
+  const lin = item?.lineage;
+  if (!lin?.source) return toast('No source link recorded for this item.');
+  if (!lin.source_exists) return toast(`Original source “${lin.source_name || 'file'}” has been deleted or moved.`, 'error');
+  if (!['image', 'video'].includes(item.kind)) return toast('Comparison is only supported for image and video results.');
+  if ($('lightbox').open) $('lightbox').close();
+  const srcMatch = state.gallery.find(g => g.path === lin.source);
+  compareItem = srcMatch || {
+    kind: /\.(mp4|webm|mov|mkv|avi|gif)$/i.test(lin.source) ? 'video' : 'image',
+    name: lin.source_name || 'Original',
+    path: lin.source,
+  };
+  browse(item);
+  $('preview').classList.add('wiping');
+  $('divider').value = '50';
+  updateView();
+}
+
+async function showSource(item) {
+  const lin = item?.lineage;
+  if (!lin || (!lin.source && !lin.source_name)) return toast('No source link recorded for this item.');
+  if (!lin.source_exists || !lin.source) {
+    return toast(`Original source “${lin.source_name || 'file'}” has been deleted or moved.`, 'error');
+  }
+  if (lin.source_is_upload) {
+    toast(`Source “${lin.source_name}” is an uploaded attachment (not in History).`);
+    const body = $('ref-view-body');
+    const url = `api/file?path=${encodeURIComponent(lin.source)}`;
+    const isVid = /\.(mp4|webm|mov|mkv|avi|gif)$/i.test(lin.source);
+    const el = document.createElement(isVid ? 'video' : 'img');
+    el.src = url;
+    if (isVid) el.controls = true;
+    el.alt = lin.source_name || 'Source';
+    $('ref-view-title').textContent = `Source · ${lin.source_name || lin.source}`;
+    body.replaceChildren(el);
+    $('ref-view').showModal();
+    return;
+  }
+  let found = state.gallery.find(g => g.path === lin.source);
+  if (!found && state.galleryHasMore) {
+    state.galleryLimit = Math.min(1000, Math.max(state.galleryLimit + 120, 200));
+    await refreshGallery();
+    found = state.gallery.find(g => g.path === lin.source);
+  }
+  if (!found) {
+    return toast(`Original source “${lin.source_name || lin.source}” is not in the loaded gallery filters.`, 'error');
+  }
+  if ($('lightbox').open) {
+    browse(found);
+    openLightbox(found);
+  } else {
+    browse(found);
+  }
+}
+
+async function sendMultipleImagesToRefs(items) {
+  const images = (items || []).filter(i => i?.kind === 'image');
+  if (!images.length) return toast('Select at least one image first.', 'error');
+  setFocus(false);
+  showComposer(true);
+  await setMode('image', 'Edit with references');
+  resetComposerForSource('Edit with references', 'image_refs', images[0].path, true);
+  state.attachments.image_refs = images.map(i => ({ path: i.path, name: i.name }));
+  renderTaskControls();
+  inputsChanged();
+  toast(`Attached ${images.length} image${images.length > 1 ? 's' : ''} as references.`);
+}
+
+function selectedGalleryItems() {
+  return state.gallery.filter(item => state.selectedPaths.has(item.path));
+}
+
+function updateBulkBar() {
+  const bar = $('gallery-bulk-bar');
+  const stage = $('stage');
+  const toggle = $('gallery-select-toggle');
+  const items = selectedGalleryItems();
+  const count = items.length;
+  stage.classList.toggle('select-mode', state.selectMode);
+  toggle.setAttribute('aria-pressed', String(state.selectMode));
+  toggle.textContent = state.selectMode ? 'Done' : 'Select';
+  bar.classList.toggle('hidden', !state.selectMode);
+  if (!state.selectMode) return;
+  $('bulk-count').textContent = `${count} selected`;
+  const hasImages = items.some(i => i.kind === 'image');
+  $('bulk-star').disabled = !count;
+  $('bulk-download').disabled = !count;
+  $('bulk-delete').disabled = !count;
+  $('bulk-edit-refs').disabled = !hasImages || !modelsForMode('image').some(m => m.capabilities.ref_images);
+}
+
+function toggleCardSelection(item, { range = false } = {}) {
+  if (!item) return;
+  if (range && state.lastSelectedId) {
+    const a = visibleItems.findIndex(i => i.id === state.lastSelectedId);
+    const b = visibleItems.findIndex(i => i.id === item.id);
+    if (a >= 0 && b >= 0) {
+      const [lo, hi] = a <= b ? [a, b] : [b, a];
+      for (let i = lo; i <= hi; i++) state.selectedPaths.add(visibleItems[i].path);
+    } else if (!state.selectedPaths.delete(item.path)) {
+      state.selectedPaths.add(item.path);
+    }
+  } else if (!state.selectedPaths.delete(item.path)) {
+    state.selectedPaths.add(item.path);
+  }
+  state.lastSelectedId = item.id;
+  updateBulkBar();
+  renderGallery();
+}
+
+function closeCardContextMenu() {
+  const menu = $('card-context-menu');
+  if (!menu) return;
+  menu.classList.add('hidden');
+  menu.replaceChildren();
+}
+
+function openCardContextMenu(item, x, y) {
+  if (!item) return;
+  closeActionMenus();
+  closeCardContextMenu();
+  const menu = $('card-context-menu');
+  const canRestore = Boolean(item.settings?.model_type || item.lineage?.postprocess);
+  const canRemix = Boolean(item.settings?.prompt || item.settings?.seed != null);
+  const canCompareSrc = Boolean(item.lineage?.source && item.lineage?.source_exists && ['image', 'video'].includes(item.kind));
+  const hasSource = Boolean(item.lineage?.source || item.lineage?.source_name);
+  const rows = [
+    { label: 'Full size', fn: () => { browse(item); openLightbox(item); } },
+    { label: starred.has(item.path) ? '★ Remove favorite' : '☆ Favorite', fn: () => {
+      if (!starred.delete(item.path)) starred.add(item.path);
+      saveJson('studio.starred', [...starred]);
+      if (previewItem?.path === item.path) $('star-result').textContent = starred.has(item.path) ? '★' : '☆';
+      renderGallery();
+    }},
+    { label: compareItem?.path === item.path ? 'Exit comparison' : 'Compare', fn: () => {
+      if (compareItem?.path === item.path) { compareItem = null; preview(previewItem || item); }
+      else if (!previewItem || previewItem.path === item.path) { compareItem = item; preview(item); }
+      else { compareItem = item; preview(previewItem); }
+    }},
+    { sep: true },
+  ];
+  if (item.kind === 'image') {
+    const canAiEdit = modelsForMode('image').some(m => m.capabilities.ai_edit);
+    const canAnimate = modelsForMode('video').some(m => m.capabilities.start_frame);
+    const canRefs = modelsForMode('image').some(m => m.capabilities.ref_images);
+    const canInpaint = modelsForMode('image').some(m => m.capabilities.inpaint);
+    const canOutpaint = modelsForMode('image').some(m => m.capabilities.image_outpaint);
+    rows.push(
+      { label: 'AI Edit', disabled: !canAiEdit, fn: () => openEditor(item, 'AI Edit') },
+      { label: 'Animate', disabled: !canAnimate, fn: () => sendImageToTask(item, 'video', 'Animate an image', 'image_start') },
+      { label: 'Edit with references', disabled: !canRefs, fn: () => sendImageToTask(item, 'image', 'Edit with references', 'image_refs') },
+      { label: 'Inpaint', disabled: !canInpaint, fn: () => sendImageToTask(item, 'image', 'Inpaint', 'image_guide', true) },
+      { label: 'Outpaint canvas', disabled: !canOutpaint, fn: () => sendImageToTask(item, 'image', 'Outpaint image', 'image_guide') },
+      { label: 'Upscale & Post-Process', fn: () => openUpscaleDialog(item) },
+      { label: 'Crop & Resize', fn: () => openCropDialog(item) },
+    );
+  } else if (item.kind === 'video') {
+    rows.push(
+      { label: 'Extend', disabled: !modelsForMode('video').some(m => m.capabilities.source_video), fn: () => sendVideoToTask(item, 'Extend a video', 'video_source') },
+      { label: 'Edit / Restyle video', disabled: !modelsForMode('video').some(m => m.capabilities.video_edit), fn: () => sendVideoToTask(item, 'Edit a video', 'video_guide') },
+      { label: 'Outpaint canvas', disabled: !modelsForMode('video').some(m => m.capabilities.video_outpaint), fn: () => sendVideoToTask(item, 'Outpaint a video', 'video_guide') },
+      { label: 'Use last frame → Animate', disabled: !modelsForMode('video').some(m => m.capabilities.start_frame), fn: () => useLastFrame(item) },
+      { label: 'Upscale / Interpolate', fn: () => openUpscaleDialog(item) },
+    );
+  }
+  rows.push(
+    { sep: true },
+    { label: 'Recreate this', disabled: !canRestore, fn: () => imageAction(null, false, item) },
+    { label: 'Variations', disabled: !item.settings?.model_type, fn: () => imageAction(null, true, item) },
+    { label: 'Reuse prompt and seed', disabled: !canRemix, fn: () => reusePromptAndSeed(item) },
+    { label: 'Compare with original', disabled: !canCompareSrc, fn: () => compareWithOriginal(item) },
+    { label: 'Show source', disabled: !hasSource, fn: () => showSource(item) },
+    { sep: true },
+    { label: 'Download', fn: () => {
+      const a = document.createElement('a');
+      a.href = `api/file?path=${encodeURIComponent(item.path)}&download=1`;
+      a.download = item.name;
+      a.click();
+    }},
+    { label: 'Delete', fn: () => imageAction(null, false, item, true) },
+  );
+  for (const row of rows) {
+    if (row.sep) {
+      const hr = document.createElement('div');
+      hr.className = 'menu-sep';
+      hr.setAttribute('role', 'separator');
+      menu.appendChild(hr);
+      continue;
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('role', 'menuitem');
+    btn.textContent = row.label;
+    btn.disabled = Boolean(row.disabled);
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      closeCardContextMenu();
+      row.fn();
+    });
+    menu.appendChild(btn);
+  }
+  menu.style.left = '0px';
+  menu.style.top = '0px';
+  menu.classList.remove('hidden');
+  const rect = menu.getBoundingClientRect();
+  const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+  const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+}
+
 function renderGallery() {
   const grid = $('gallery-grid');
+  const onlyStars = $('only-stars').getAttribute('aria-pressed') === 'true';
   const query = $('gallery-search').value.trim().toLowerCase();
   const kindFilter = $('gallery-filter').value;
   const items = state.gallery.filter((item) => {
-    if ($('only-stars').getAttribute('aria-pressed') === 'true' && !starred.has(item.path)) return false;
+    if (onlyStars && !starred.has(item.path)) return false;
     if (kindFilter !== 'all' && item.kind !== kindFilter) return false;
     if (!query) return true;
-    const hay = `${item.name} ${item.settings?.prompt || ''} ${item.settings?.model_type || ''}`.toLowerCase();
+    const linTask = item.lineage?.task || '';
+    const hay = `${item.name} ${item.settings?.prompt || ''} ${item.settings?.model_type || ''} ${linTask}`.toLowerCase();
     return hay.includes(query);
   });
   $('gallery-empty').classList.toggle('hidden', items.length > 0);
+  const total = state.galleryTotal || state.gallery.length;
+  const loaded = state.gallery.length;
+  const filteredTotal = state.galleryFilteredTotal || loaded;
+  $('gallery-count').textContent = total
+    ? (onlyStars
+      ? `${items.length} ★ in ${loaded} of ${total}`
+      : (query || kindFilter !== 'all')
+        ? `${filteredTotal} match${filteredTotal === 1 ? '' : 'es'} (${loaded}/${filteredTotal})`
+        : (loaded < total ? `Showing ${loaded} of ${total}` : `${total} item${total === 1 ? '' : 's'}`))
+    : '';
+  const showFooter = state.galleryHasMore || (onlyStars && loaded < total);
+  $('gallery-footer').classList.toggle('hidden', !showFooter);
+  if (showFooter) {
+    $('gallery-load-more').classList.toggle('hidden', !state.galleryHasMore);
+    $('gallery-scope-note').textContent = onlyStars && loaded < total
+      ? `Favorites filtered within loaded ${loaded} of ${total} items — click Load more to include older items.`
+      : `Showing ${loaded} of ${filteredTotal} items`;
+  }
   grid.innerHTML = '';
 
   for (const item of items) {
     const card = document.createElement('article');
-    card.className = 'media-card';
+    card.className = 'media-card' + (state.selectedPaths.has(item.path) ? ' bulk-selected' : '');
     card.dataset.id = item.id;
     card.tabIndex = 0;
     if (item.kind === 'image' || item.kind === 'video') {
@@ -1348,6 +1626,18 @@ function renderGallery() {
     const url = `api/file?path=${encodeURIComponent(item.path)}`;
     const thumb = document.createElement('div');
     thumb.className = 'media-thumb';
+    if (state.selectMode) {
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.className = 'card-select-check';
+      check.checked = state.selectedPaths.has(item.path);
+      check.setAttribute('aria-label', `Select ${item.name}`);
+      check.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleCardSelection(item, { range: e.shiftKey });
+      });
+      thumb.appendChild(check);
+    }
     if (item.kind === 'video') {
       const video = document.createElement('video');
       video.src = url;
@@ -1413,7 +1703,18 @@ function renderGallery() {
         preview(previewItem);
       }
     });
-    cardActions.append(starBtn, cmpBtn);
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'card-quick-btn card-menu-btn';
+    moreBtn.title = 'More actions';
+    moreBtn.setAttribute('aria-label', `Actions for ${item.name}`);
+    moreBtn.textContent = '⋮';
+    moreBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const r = moreBtn.getBoundingClientRect();
+      openCardContextMenu(item, r.left, r.bottom + 4);
+    });
+    cardActions.append(starBtn, cmpBtn, moreBtn);
     thumb.appendChild(cardActions);
     const metaParts = [];
     if (item.kind === 'video' || item.kind === 'audio') {
@@ -1437,7 +1738,12 @@ function renderGallery() {
       <span class="badge">${escapeHtml(item.settings?.model_type || item.kind)}</span>
     `;
     card.append(thumb, foot);
-    card.addEventListener('click', () => {
+    card.addEventListener('click', (e) => {
+      if (state.selectMode || e.shiftKey || e.ctrlKey || e.metaKey) {
+        if (!state.selectMode) state.selectMode = true;
+        toggleCardSelection(item, { range: e.shiftKey });
+        return;
+      }
       if ($('stage').classList.contains('gallery-expanded')) {
         setGalleryExpanded(false);
         browse(item);
@@ -1446,6 +1752,19 @@ function renderGallery() {
       if (previewItem === item && !isLivePreviewVisible()) openLightbox(item);
       else browse(item);
     });
+    card.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openCardContextMenu(item, e.clientX, e.clientY);
+    });
+    let pressTimer = null;
+    card.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'touch') return;
+      pressTimer = setTimeout(() => openCardContextMenu(item, e.clientX, e.clientY), 480);
+    });
+    const cancelPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
+    card.addEventListener('pointerup', cancelPress);
+    card.addEventListener('pointercancel', cancelPress);
     card.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
@@ -1455,6 +1774,7 @@ function renderGallery() {
     grid.appendChild(card);
   }
   visibleItems = items;
+  updateBulkBar();
   const selected = items.find(item => item.path === previewItem?.path);
   if (selected && selected.revision === previewItem.revision &&
       $('preview').childElementCount === (compareItem && compareItem.path !== selected.path ? 2 : 1)) {
@@ -1464,19 +1784,59 @@ function renderGallery() {
 }
 
 function updateImageActions(container, item) {
-  const missing = !item.settings?.model_type;
-  for (const button of container.querySelectorAll('.restore-image,[data-image-action="variation"],[data-video-action="variation"]')) {
-    button.disabled = missing;
-    button.title = missing ? 'No generation settings in this media. Use Edit instead.' :
-      button.classList.contains('restore-image') ? 'Load model, prompt and settings' : 'Reuse settings with a random seed';
+  const canRestore = Boolean(item.settings?.model_type || item.lineage?.postprocess);
+  const missingModel = !item.settings?.model_type;
+  for (const button of container.querySelectorAll('.restore-image')) {
+    button.disabled = !canRestore;
+    button.title = canRestore
+      ? (item.lineage?.postprocess ? 'Reopen Upscale & Post-Process with the same processor and settings' : 'Load the full model, prompt, task and settings that made this')
+      : 'No generation or post-process settings in this media. Use Edit instead.';
+  }
+  for (const button of container.querySelectorAll('[data-image-action="variation"],[data-video-action="variation"]')) {
+    button.disabled = missingModel;
+    button.title = missingModel ? 'No generation settings in this media. Use Edit instead.' : 'Reuse model and settings with a random seed';
+  }
+  const canRemix = Boolean(item.settings?.prompt || item.settings?.seed != null);
+  for (const button of container.querySelectorAll('.remix-btn,#lb-remix-btn')) {
+    button.disabled = !canRemix;
+    button.title = canRemix ? 'Copy only prompt and seed without changing your current task' : 'No saved prompt or seed in this media.';
+  }
+  const lin = item.lineage;
+  const canCmpSrc = Boolean(lin?.source && lin?.source_exists && ['image', 'video'].includes(item.kind));
+  for (const button of container.querySelectorAll('.compare-source-btn')) {
+    button.disabled = !canCmpSrc;
+    button.title = !lin?.source && !lin?.source_name
+      ? 'No original source recorded for this item'
+      : !lin?.source_exists
+        ? `Original source “${lin.source_name || 'file'}” has been deleted`
+        : !['image', 'video'].includes(item.kind)
+          ? 'Comparison is only available for image and video results'
+          : `Compare with ${lin.source_name || 'original'}`;
+  }
+  const hasSrc = Boolean(lin?.source || lin?.source_name);
+  for (const button of container.querySelectorAll('.show-source-btn')) {
+    button.disabled = !hasSrc;
+    button.title = !hasSrc
+      ? 'No original source recorded for this item'
+      : !lin?.source_exists
+        ? `Original source “${lin.source_name || 'file'}” is missing or deleted`
+        : lin?.source_is_upload
+          ? `Preview uploaded source (${lin.source_name})`
+          : `Open source (${lin.source_name || lin.source})`;
   }
 }
 
 function openLightbox(item) {
   updateImageActions($('lightbox'), item);
-  $('lb-remix-btn').disabled = !item.settings?.prompt && item.settings?.seed == null;
   $('lb-copy-prompt-btn').disabled = !item.settings?.prompt;
   state.lightboxItem = item;
+  const idx = visibleItems.findIndex(i => i.path === item.path);
+  $('lb-prev-btn').disabled = idx <= 0;
+  $('lb-next-btn').disabled = idx < 0 || idx >= visibleItems.length - 1;
+  const isStarred = starred.has(item.path);
+  $('lb-star-btn').textContent = isStarred ? '★' : '☆';
+  $('lb-star-btn').classList.toggle('is-starred', isStarred);
+  $('lb-compare-btn').textContent = compareItem?.path === item.path ? 'Exit compare' : 'Compare';
   const url = `api/file?path=${encodeURIComponent(item.path)}`;
   $('lightbox-title').textContent = item.name;
   const media = $('lightbox-media');
@@ -1503,13 +1863,23 @@ function openLightbox(item) {
   }
 
   const s = item.settings || {};
+  const lin = item.lineage;
   const frames = item.frames ?? s.video_length;
+  const dateStr = formatDateTime(item.mtime);
+  const sizeStr = formatBytes(item.size);
+  const srcLabel = lin?.source_name
+    ? `${lin.source_name}${lin.source_exists ? (lin.source_is_upload ? ' (upload)' : '') : ' (deleted)'}`
+    : '';
   $('lightbox-details').innerHTML = `
-    <div><strong>Model:</strong> ${escapeHtml(s.model_type || 'Unknown')}</div>
-    ${(item.dimensions || s.resolution) ? `<div><strong>Resolution:</strong> ${escapeHtml(item.dimensions || s.resolution)}</div>` : ''}
+    ${lin?.task ? `<div><strong>Task:</strong> ${escapeHtml(lin.task)}</div>` : ''}
+    ${srcLabel ? `<div><strong>Source:</strong> ${escapeHtml(srcLabel)}</div>` : ''}
+    <div><strong>Model:</strong> ${escapeHtml(s.model_type || lin?.postprocess?.label || 'Unknown')}</div>
+    ${(item.dimensions || s.resolution) ? `<div><strong>Dimensions:</strong> ${escapeHtml(item.dimensions || s.resolution)}</div>` : ''}
     ${item.duration_s != null ? `<div><strong>Duration:</strong> ${escapeHtml(`${Number(item.duration_s).toFixed(2)}s`)}</div>` : ''}
     ${item.fps != null ? `<div><strong>FPS:</strong> ${escapeHtml(String(item.fps))}</div>` : ''}
     ${frames != null ? `<div><strong>Frames:</strong> ${escapeHtml(String(frames))}</div>` : ''}
+    ${sizeStr ? `<div><strong>File size:</strong> ${escapeHtml(sizeStr)}</div>` : ''}
+    ${dateStr ? `<div><strong>Date:</strong> ${escapeHtml(dateStr)}</div>` : ''}
     ${s.seed != null ? `<div><strong>Seed:</strong> ${escapeHtml(String(s.seed))}</div>` : ''}
     ${s.prompt ? `<div><strong>Prompt:</strong><p class="muted">${escapeHtml(s.prompt)}</p></div>` : ''}
   `;
@@ -1889,8 +2259,19 @@ function upsertJob(job) {
 
 async function refreshGallery(outputName) {
   try {
-    const data = await api('api/gallery');
+    const query = $('gallery-search')?.value.trim() || '';
+    const kind = $('gallery-filter')?.value || 'all';
+    const data = await api(
+      `api/gallery?limit=${state.galleryLimit}&q=${encodeURIComponent(query)}&kind=${encodeURIComponent(kind)}`,
+    );
     state.gallery = data.items || [];
+    state.galleryTotal = data.total ?? state.gallery.length;
+    state.galleryFilteredTotal = data.filtered_total ?? state.gallery.length;
+    state.galleryHasMore = Boolean(data.has_more);
+    const livePaths = new Set(state.gallery.map(i => i.path));
+    for (const p of [...state.selectedPaths]) {
+      if (!livePaths.has(p)) state.selectedPaths.delete(p);
+    }
     for (const item of state.gallery) seedMediaMeta(item);
     renderGallery();
     const output = state.gallery.find(item => item.name === outputName);
@@ -2122,12 +2503,12 @@ async function restoreSettings(saved, item) {
   toast(notices.join(' · '));
 }
 
-async function imageAction(button, isVariation = false) {
-  const item = button.closest('#lightbox') ? state.lightboxItem : previewItem;
+async function imageAction(button, isVariation = false, explicitItem = null, forceDelete = false) {
+  const item = explicitItem || (button?.closest('#lightbox') ? state.lightboxItem : previewItem);
   if (!item) return;
-  const deleting = button.classList.contains('delete-image');
+  const deleting = forceDelete || Boolean(button?.classList.contains('delete-image'));
   if (!item.revision) return toast('Restart Wan2GP to load the new Studio gallery actions.', 'error');
-  button.disabled = true;
+  if (button) button.disabled = true;
   try {
     const data = await api('api/gallery/' + (deleting ? 'delete' : 'settings'), {
       method: 'POST',
@@ -2156,8 +2537,25 @@ async function imageAction(button, isVariation = false) {
         },
       }] : [];
       toast('Moved “' + item.name + '” to trash.', 'info', undoActions);
+    } else if (data.kind === 'postprocess' && !isVariation) {
+      if ($('lightbox').open) $('lightbox').close();
+      const srcPath = data.source && !data.source.missing ? data.source.path : null;
+      const srcItem = srcPath ? state.gallery.find(g => g.path === srcPath) : null;
+      const target = srcItem || (srcPath
+        ? { path: srcPath, name: data.source.name || srcPath, kind: data.media_type || item.kind, revision: item.revision }
+        : item);
+      if (!srcItem && srcPath) {
+        await openUpscaleDialog(item, { processId: data.process_id, parameters: data.parameters });
+        toast(`Reopened ${data.label || data.process_id} (source “${data.source.name}” not in History).`);
+      } else if (data.source?.missing) {
+        await openUpscaleDialog(item, { processId: data.process_id, parameters: data.parameters });
+        toast(`Original source “${data.source.name || 'file'}” is missing; preselected ${data.label || data.process_id} on current item.`);
+      } else {
+        await openUpscaleDialog(target, { processId: data.process_id, parameters: data.parameters });
+        toast(`Preselected ${data.label || data.process_id} on source “${target.name}”.`);
+      }
     } else {
-      if (isVariation || button.id === 'variation') Object.assign(data, {seed:-1, variation:true});
+      if (isVariation || button?.id === 'variation') Object.assign(data, {seed:-1, variation:true});
       setFocus(false);
       showComposer(true);
       await restoreSettings(data, item);
@@ -2166,7 +2564,7 @@ async function imageAction(button, isVariation = false) {
   } catch (error) {
     toast(error.message, 'error');
   } finally {
-    button.disabled = false;
+    if (button) button.disabled = false;
   }
 }
 
@@ -2186,9 +2584,28 @@ function bindEvents() {
   document.querySelectorAll('.restore-image, .delete-image').forEach(button => {
     button.onclick = () => imageAction(button);
   });
+  document.querySelectorAll('.remix-btn').forEach(button => {
+    button.onclick = () => {
+      closeActionMenus();
+      reusePromptAndSeed(button.closest('#lightbox') ? state.lightboxItem : previewItem);
+    };
+  });
+  document.querySelectorAll('.compare-source-btn').forEach(button => {
+    button.onclick = () => {
+      closeActionMenus();
+      compareWithOriginal(button.closest('#lightbox') ? state.lightboxItem : previewItem);
+    };
+  });
+  document.querySelectorAll('.show-source-btn').forEach(button => {
+    button.onclick = () => {
+      closeActionMenus();
+      showSource(button.closest('#lightbox') ? state.lightboxItem : previewItem);
+    };
+  });
   $('inspect').onclick = () => openLightbox(previewItem);
   $('edit-again').onclick = () => openEditor(previewItem, 'AI Edit');
   $('compare').onclick = () => {
+    closeActionMenus();
     compareItem = compareItem ? null : previewItem;
     if (compareItem) toast('Choose a second result below.');
     preview(previewItem);
@@ -2244,8 +2661,8 @@ function bindEvents() {
     renderReadout();
   });
   $('ref-view').addEventListener('close', () => $('ref-view-body').replaceChildren());
-  $('gallery-search').addEventListener('input', debounce(renderGallery));
-  $('gallery-filter').addEventListener('change', renderGallery);
+  $('gallery-search').addEventListener('input', debounce(() => refreshGallery(), 180));
+  $('gallery-filter').addEventListener('change', () => refreshGallery());
   $('neg-toggle-btn').addEventListener('click', () => $('neg-prompt-input').classList.toggle('hidden'));
   $('enhance-btn').onclick = enhancePrompt;
   $('undo-enhance').onclick = () => {
@@ -2445,20 +2862,41 @@ function bindEvents() {
   $('shortcuts-btn').addEventListener('click', () => $('shortcuts-dialog').showModal());
   renderPromptHistory();
   // Lightbox actions
-  $('lb-remix-btn').addEventListener('click', async () => {
-    const s = state.lightboxItem?.settings;
-    if (!s?.prompt && s?.seed == null) return toast('No saved prompt or seed.');
-    const found = state.models.find(m => m.model_type === s.model_type);
-    if (found && found.media_type !== state.mode) await setMode(found.media_type);
-    if (found && modelCompatibility(found).compatible) await selectModel(found.model_type);
-    $('prompt-input').value = s.prompt || '';
-    $('neg-prompt-input').value = s.negative_prompt || '';
-    $('neg-prompt-input').classList.toggle('hidden', !s.negative_prompt);
-    $('seed-input').value = String(s.seed ?? -1);
-    saveDraft();
+  $('lb-remix-btn').addEventListener('click', () => reusePromptAndSeed(state.lightboxItem));
+  $('lb-prev-btn').addEventListener('click', () => {
+    const idx = visibleItems.findIndex(i => i.path === state.lightboxItem?.path);
+    if (idx > 0) {
+      const target = visibleItems[idx - 1];
+      browse(target);
+      openLightbox(target);
+    }
+  });
+  $('lb-next-btn').addEventListener('click', () => {
+    const idx = visibleItems.findIndex(i => i.path === state.lightboxItem?.path);
+    if (idx >= 0 && idx < visibleItems.length - 1) {
+      const target = visibleItems[idx + 1];
+      browse(target);
+      openLightbox(target);
+    }
+  });
+  $('lb-star-btn').addEventListener('click', () => {
+    const item = state.lightboxItem;
+    if (!item) return;
+    if (!starred.delete(item.path)) starred.add(item.path);
+    saveJson('studio.starred', [...starred]);
+    const isStarred = starred.has(item.path);
+    $('lb-star-btn').textContent = isStarred ? '★' : '☆';
+    $('lb-star-btn').classList.toggle('is-starred', isStarred);
+    if (previewItem?.path === item.path) $('star-result').textContent = isStarred ? '★' : '☆';
+    renderGallery();
+  });
+  $('lb-compare-btn').addEventListener('click', () => {
+    const item = state.lightboxItem;
+    if (!item) return;
     $('lightbox').close();
-    renderActiveModelBar();
-    toast('Loaded prompt and seed.');
+    compareItem = compareItem?.path === item.path ? null : item;
+    if (compareItem) toast('Choose a second result in History.');
+    preview(item);
   });
 }
 
@@ -2789,6 +3227,90 @@ function setupLibrary() {
   $('gallery-layout-toggle').onclick = () => setGalleryExpanded(!$('stage').classList.contains('gallery-expanded'));
   $('compare-mode-btn').onclick = () => $('wipe').click();
   $('compare-exit-btn').onclick = () => { compareItem = null; preview(previewItem); };
+  $('gallery-load-more').onclick = () => {
+    state.galleryLimit = Math.min(1000, state.galleryLimit + 60);
+    refreshGallery();
+  };
+  $('gallery-select-toggle').onclick = () => {
+    state.selectMode = !state.selectMode;
+    if (!state.selectMode) {
+      state.selectedPaths.clear();
+      state.lastSelectedId = null;
+    }
+    renderGallery();
+  };
+  $('bulk-select-all').onclick = () => {
+    for (const item of visibleItems) state.selectedPaths.add(item.path);
+    renderGallery();
+  };
+  $('bulk-clear').onclick = () => {
+    state.selectMode = false;
+    state.selectedPaths.clear();
+    state.lastSelectedId = null;
+    renderGallery();
+  };
+  $('bulk-star').onclick = () => {
+    const items = selectedGalleryItems();
+    if (!items.length) return;
+    const allStarred = items.every(i => starred.has(i.path));
+    for (const item of items) {
+      if (allStarred) starred.delete(item.path);
+      else starred.add(item.path);
+    }
+    saveJson('studio.starred', [...starred]);
+    if (previewItem) $('star-result').textContent = starred.has(previewItem.path) ? '★' : '☆';
+    renderGallery();
+  };
+  $('bulk-edit-refs').onclick = () => sendMultipleImagesToRefs(selectedGalleryItems());
+  $('bulk-download').onclick = () => {
+    const items = selectedGalleryItems();
+    if (!items.length) return;
+    for (const item of items) {
+      const a = document.createElement('a');
+      a.href = `api/file?path=${encodeURIComponent(item.path)}&download=1`;
+      a.download = item.name;
+      a.click();
+    }
+    toast(`Downloading ${items.length} file${items.length > 1 ? 's' : ''}…`);
+  };
+  $('bulk-delete').onclick = async () => {
+    const items = selectedGalleryItems().filter(i => i.revision);
+    if (!items.length) return;
+    try {
+      const res = await api('api/gallery/delete-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: items.map(i => ({ path: i.path, revision: i.revision })) }),
+      });
+      state.selectedPaths.clear();
+      state.selectMode = false;
+      state.lastSelectedId = null;
+      for (const name of res.deleted || []) removeGalleryImage(name);
+      await refreshGallery();
+      const undoActions = res.trash_id ? [{
+        label: 'Undo',
+        onClick: async () => {
+          try {
+            const restored = await api('api/gallery/restore-trash', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ trash_id: res.trash_id }),
+            });
+            await refreshGallery(restored.restored);
+            toast(`Restored ${restored.count || 1} item${(restored.count || 1) > 1 ? 's' : ''}.`);
+          } catch (err) {
+            toast(err.message, 'error');
+          }
+        },
+      }] : [];
+      toast(`Moved ${res.count || items.length} items to trash.`, 'info', undoActions);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#card-context-menu, .card-menu-btn')) closeCardContextMenu();
+  });
   $('star-result').onclick = () => {
     if (!previewItem) return;
     if (!starred.delete(previewItem.path)) starred.add(previewItem.path);
@@ -2909,6 +3431,20 @@ function setupWorkspace() {
     updateView();
   };
   document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') closeCardContextMenu();
+    if ($('lightbox').open && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.target.closest('input,textarea,select,video,audio,[contenteditable]')) return;
+      if (['ArrowLeft', 'ArrowRight'].includes(e.key)) {
+        e.preventDefault();
+        const idx = visibleItems.findIndex(i => i.path === state.lightboxItem?.path);
+        const next = visibleItems[idx + (e.key === 'ArrowLeft' ? -1 : 1)];
+        if (next) {
+          browse(next);
+          openLightbox(next);
+        }
+      }
+      return;
+    }
     if (document.querySelector('dialog[open]') || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === 'Escape') setFocus(false);
     if (e.target.closest('input,textarea,select,video,audio,[contenteditable]')) return;
@@ -4821,6 +5357,15 @@ function setupCropDialog() {
         await sendImageToTask(cropped, 'video', 'Animate an image', 'image_start');
         toast('Cropped image set as Start Frame.');
       } else {
+        if ($('follow').checked) {
+          const orig = state.gallery.find(i => i.path === item.path) || item;
+          const outItem = state.gallery.find(i => i.path === cropped.path) || cropped;
+          compareItem = orig;
+          browseOutput(outItem);
+          $('preview').classList.add('wiping');
+          $('divider').value = '50';
+          updateView();
+        }
         toast('Saved cropped image.');
       }
     } catch (err) {
@@ -4940,20 +5485,20 @@ function upscalerGuide(proc) {
   if (/refiner/i.test(proc.category || label)) return { group: 'face', rank: 9, tags: 'refine', best: '' };
   return { group: 'other', rank: 9, tags: '', best: '' };
 }
-function renderUpscaleOptions(list) {
+function renderUpscaleOptions(list, preferredProcessId = null, presetParams = null) {
   const select = $('upscale-process');
   const cards = $('upscale-cards');
   select.replaceChildren(...list.map(proc => new Option(proc.label || proc.id, proc.id)));
   cards.replaceChildren();
   const byGroup = new Map(UPSCALER_GROUPS.map(([key]) => [key, []]));
   for (const proc of list) byGroup.get(upscalerGuide(proc).group).push(proc);
-  const choose = (proc, card) => {
+  const choose = (proc, card, paramsOverride = null) => {
     select.value = proc.id;
     for (const el of cards.querySelectorAll('.upscale-card')) {
       el.classList.toggle('selected', el === card);
       el.setAttribute('aria-selected', String(el === card));
     }
-    renderUpscaleParams(list);
+    renderUpscaleParams(list, paramsOverride);
   };
   for (const [key, title] of UPSCALER_GROUPS) {
     const items = byGroup.get(key).sort((a, b) =>
@@ -4970,6 +5515,7 @@ function renderUpscaleOptions(list) {
       const card = document.createElement('button');
       card.type = 'button';
       card.className = 'upscale-card';
+      card.dataset.processId = proc.id;
       card.setAttribute('role', 'option');
       card.setAttribute('aria-selected', 'false');
       const qualityWords = {5:'Best output quality',4:'High output quality',3:'Good output quality',2:'Basic output quality',1:'No detail recovery'};
@@ -4987,30 +5533,36 @@ function renderUpscaleOptions(list) {
         '<span class="upscale-card-top"><span class="upscale-name">' + escapeHtml(proc.label || proc.id) + '</span>' + best + download + '</span>' +
         '<span class="upscale-card-meta">' + stars + tags + '</span>' +
         (guide.best ? '<span class="upscale-best-for">' + escapeHtml(guide.best) + '</span>' : '');
-      card.onclick = () => choose(proc, card);
+      card.onclick = () => choose(proc, card, proc.id === preferredProcessId ? presetParams : null);
       cards.appendChild(card);
     }
   }
+  const preferredCard = preferredProcessId
+    ? [...cards.querySelectorAll('.upscale-card')].find(el => el.dataset.processId === preferredProcessId)
+    : null;
   const installed = upscaleTarget?.kind === 'image' && cards.querySelector('.upscale-installed')?.closest('.upscale-card');
-  (installed || cards.querySelector('.upscale-card'))?.click();
+  (preferredCard || installed || cards.querySelector('.upscale-card'))?.click();
   cards.scrollTop = 0;
 }
 let upscaleTarget = null;
 let postprocessCatalog = null;
 
-async function openUpscaleDialog(item) {
+async function openUpscaleDialog(item, preset = null) {
   if (!item || !['image', 'video'].includes(item.kind)) return;
   upscaleTarget = item;
   try {
     const catalog = await api('api/postprocess/catalog', {cache:'no-store'});
     if (upscaleTarget !== item) return;
+    if (catalog.error) return toast(catalog.error, 'error');
     postprocessCatalog = catalog;
     const list = postprocessCatalog[item.kind] || [];
     if (!list.length) return toast(`No enabled upscalers found for ${item.kind}.`, 'error');
+    const remembered = !preset ? (loadJson(STORAGE_POSTPROCESS_LAST, {})[item.kind] || null) : null;
+    const activePreset = preset || remembered;
     $('processor-search').value = '';
     $('processor-installed').checked = false;
     $('upscale-target-name').textContent = [item.dimensions, item.name].filter(Boolean).join(' · ');
-    renderUpscaleOptions(list);
+    renderUpscaleOptions(list, activePreset?.processId || activePreset?.process_id || null, activePreset?.parameters || null);
     filterProcessors();
     $('upscale-dialog').showModal();
   } catch (err) {
@@ -5018,7 +5570,7 @@ async function openUpscaleDialog(item) {
   }
 }
 
-function renderUpscaleParams(list) {
+function renderUpscaleParams(list, presetParams = null) {
   const proc = list.find(p => p.id === $('upscale-process').value) || list[0];
   const guide = proc ? upscalerGuide(proc) : null;
   const qualityLine = guide?.quality
@@ -5030,6 +5582,7 @@ function renderUpscaleParams(list) {
   box.innerHTML = '';
   for (const param of proc?.parameters || []) {
     if (param.media_type && param.media_type !== 'image') continue;
+    const presetVal = presetParams && Object.hasOwn(presetParams, param.name) ? presetParams[param.name] : undefined;
     const wrap = document.createElement('label');
     wrap.className = 'field-stack';
     const title = document.createElement('span');
@@ -5046,24 +5599,27 @@ function renderUpscaleParams(list) {
     } else if (Array.isArray(param.enum) && param.enum.length) {
       input = document.createElement('select');
       for (const val of param.enum) input.add(new Option(String(val), String(val)));
-      if (param.default != null) input.value = String(param.default);
+      if (presetVal != null) input.value = String(presetVal);
+      else if (param.default != null) input.value = String(param.default);
     } else if (param.type === 'boolean') {
       input = document.createElement('input');
       input.type = 'checkbox';
-      input.checked = Boolean(param.default);
+      input.checked = presetVal != null ? Boolean(presetVal) : Boolean(param.default);
     } else if (param.type === 'number' || param.type === 'integer') {
       input = document.createElement('input');
       input.type = 'number';
       if (param.minimum != null) input.min = String(param.minimum);
       if (param.maximum != null) input.max = String(param.maximum);
       input.step = param.type === 'integer' ? '1' : 'any';
-      if (param.default != null) input.value = String(param.default);
+      if (presetVal != null) input.value = String(presetVal);
+      else if (param.default != null) input.value = String(param.default);
     } else {
       input = document.createElement('input');
       input.type = 'text';
-      if (param.default != null) input.value = String(param.default);
+      if (presetVal != null) input.value = String(presetVal);
+      else if (param.default != null) input.value = String(param.default);
     }
-    if (param.name === 'multiplier' && upscaleTarget?.kind === 'image' && param.default == null && param.enum?.includes(2))
+    if (param.name === 'multiplier' && presetVal == null && upscaleTarget?.kind === 'image' && param.default == null && param.enum?.includes(2))
       input.value = '2';
     if (param.description) input.title = param.description;
     if (param.required !== false && input.type !== 'checkbox') input.required = true;
@@ -5157,6 +5713,9 @@ function setupUpscaleDialog() {
           parameters: params,
         }),
       });
+      const last = loadJson(STORAGE_POSTPROCESS_LAST, {});
+      last[target.kind] = { processId, parameters: params };
+      saveJson(STORAGE_POSTPROCESS_LAST, last);
       for (const job of res.jobs || []) upsertJob(job);
       $('upscale-dialog').close();
       if ($('lightbox').open) $('lightbox').close();

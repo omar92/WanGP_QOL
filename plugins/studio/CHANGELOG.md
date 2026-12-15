@@ -4,6 +4,18 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.32.0 (2026-12-15)
+
+**Batch B — Lineage & History**
+
+- **Lineage & source navigation**: `list_gallery` / `list_gallery_page` cache and expose `.studio-sources` lineage (`source`, `source_name`, `source_exists`, `source_is_upload`, `task`, `postprocess`). Grouped **Compare with another…**, **Compare with original**, and **Show source** under a single tidy **Compare ▾** menu in Preview (plus matching buttons in Lightbox and card context menu), disabled with explanatory tooltips when unlinked; deleted sources warn clearly; upload sources open in Preview.
+- **Auto-compare & crop lineage**: Native/masked `Outpaint image` now sets `edit_source`, and `Crop & Resize` (`crop_image`) records `.studio-sources` lineage, returns `edit_source`, and auto-compares saved crops against the original when following generation.
+- **Postprocess lineage, memory & catalog error surfacing**: `postprocess()` records `process_id`, `label`, `source`, and normalized `parameters` in `.studio-sources`; **Recreate this** on a postprocessed result reopens **Upscale & Post-Process** preselected with that processor and parameters; last-used processor and parameters are remembered per media kind in `localStorage`; `list_postprocesses()` returns an explicit `error` field when catalog loading fails instead of silently returning empty lists.
+- **Honest History pagination & server search**: Added `total`, `filtered_total`, `has_more`, server-side `q`/`kind` search, `#gallery-count`, **Load more** (`limit` up to `1000`), and honest scope notices when Favorites (`☆`) filters only the loaded subset.
+- **Card context menu & multi-select**: History cards add a `⋮` menu button, right-click menu, and touch long-press menu reusing capability-gated Edit / Tools / Lineage / Recreate / Reuse prompt / Download / Delete actions. Added **Select** mode with Shift-click range selection and bulk **Select all**, **Favorite**, **Edit with refs**, **Download**, and single-**Undo** atomic **Delete** (`POST /api/gallery/delete-batch` + multi-item `restore_trash`).
+- **Unified Preview & Lightbox + Tidy Action Bar**: Unified **Download** naming, placed **Reuse prompt & seed** inside Preview `Tools ▾`, added **Prev** (`‹`) / **Next** (`›`) / `ArrowLeft` / `ArrowRight` navigation, **Favorite** (`☆`/`★`), and **Compare** in Lightbox, enriched Lightbox details with cached Task, Source, File size, and Date, and added preview action-bar hygiene rules to `AGENTS.md`.
+- Added backend and Playwright UI regression tests in `tests/test_studio.py` and `tests/test_studio_ui.py`.
+
 ## v0.31.0 (2026-12-15)
 
 **Batch A — Video parity**

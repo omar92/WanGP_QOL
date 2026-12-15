@@ -265,6 +265,7 @@ class StudioBrowserTests(TestCase):
         page.locator("#live-mini").click()
         page.keyboard.press("ArrowLeft")
         self.assertFalse(page.locator("#follow").is_checked())
+        page.locator("#compare-menu-trigger").click()
         page.locator("#compare").click()
         page.locator(".media-card").nth(1).click()
         self.assertEqual(page.locator("#preview img").count(), 2)
@@ -382,6 +383,7 @@ class StudioBrowserTests(TestCase):
         # Synced video compare reuses #compare-banner, pairs 2 video frames, and drives shared controls.
         page.locator(".media-card", has_text="first.png").click()
         page.locator(".media-card", has_text="clip_b.mp4").click()
+        page.locator("#compare-menu-trigger").click()
         page.locator("#compare").click()
         page.locator(".media-card", has_text="clip_a.mp4").click()
         page.wait_for_function("document.querySelectorAll('#preview .image-frame > video').length === 2")
@@ -455,4 +457,123 @@ class StudioBrowserTests(TestCase):
         page.locator("#image-edit-menu .menu-trigger").click()
         self.assertEqual(page.locator('#image-edit-menu [data-image-action="end-frame"]').count(), 1)
         self.assertEqual(page.locator('#image-edit-menu [data-image-action="ref-video"]').count(), 1)
+        self.assertFalse(self.errors)
+
+    def test_lineage_history_multiselect_context_menu_and_lightbox_unification(self):
+        import json
+        page = self.page
+        root = Path(self.service.outputs_dir())
+
+        # Crop currently selected image -> creates .studio-sources lineage & auto-compares when Following.
+        orig_name = page.evaluate("document.querySelector('.media-card.selected .media-title')?.textContent.trim()")
+        self.assertIn(orig_name, ("first.png", "second.png"))
+        page.locator("#image-tools-menu .menu-trigger").click()
+        page.locator('#image-tools-menu [data-image-action="crop"]').click()
+        page.wait_for_function("$('crop-dialog').open")
+        page.locator("#crop-save-btn").click()
+        page.wait_for_function("!$('crop-dialog').open && $('preview').classList.contains('wiping')")
+        self.assertEqual(page.locator("#download-result").inner_text().strip(), "Download")
+        # Preview action bar stays tidy (at most 8 visible top-level controls), with Compare/Lineage grouped under Compare ▾.
+        visible_controls = page.evaluate("""() => {
+          return Array.from(document.querySelectorAll('.image-actions > button:not(.hidden), .image-actions > .action-menu:not(.hidden)')).length;
+        }""")
+        self.assertLessEqual(visible_controls, 8)
+        page.locator("#compare-menu-trigger").click()
+        self.assertFalse(page.locator(".image-actions .compare-source-btn").is_disabled())
+        self.assertFalse(page.locator(".image-actions .show-source-btn").is_disabled())
+
+        # Show source selects the original image, where lineage controls are honestly disabled with explanation.
+        page.locator(".image-actions .show-source-btn").click()
+        page.wait_for_function(f"document.querySelector('.media-card.selected')?.textContent.includes('{orig_name}')")
+        page.locator("#compare-menu-trigger").click()
+        self.assertTrue(page.locator(".image-actions .compare-source-btn").is_disabled())
+        self.assertIn("No original source", page.locator(".image-actions .compare-source-btn").get_attribute("title"))
+        page.locator("#image-tools-menu .menu-trigger").click()
+        self.assertFalse(page.locator("#image-tools-menu .remix-btn").is_hidden())
+
+        # Card context menu (right-click & ⋮) opens unclipped inside viewport with full height.
+        cropped_card = page.locator(".media-card", has_text="-crop-")
+        cropped_card.click(button="right")
+        menu_box = page.locator("#card-context-menu").bounding_box()
+        self.assertIsNotNone(menu_box)
+        self.assertGreaterEqual(menu_box["height"], 120)
+        self.assertGreaterEqual(menu_box["width"], 150)
+        self.assertLessEqual(menu_box["y"] + menu_box["height"], 950)
+        page.locator("#card-context-menu button", has_text="Compare with original").click()
+        page.wait_for_function("$('preview').classList.contains('wiping')")
+        page.locator("#compare-exit-btn").click()
+
+        # Lightbox unification: Prev/Next, Favorite, Compare, and richer details from cached payload.
+        page.locator(".media-card", has_text="-crop-").press("Enter")
+        page.wait_for_function("$('lightbox').open")
+        details = page.locator("#lightbox-details").inner_text()
+        self.assertIn("Crop & Resize", details)
+        self.assertIn(orig_name, details)
+        self.assertIn("File size:", details)
+        self.assertIn("Date:", details)
+        page.locator("#lb-star-btn").click()
+        self.assertEqual(page.locator("#lb-star-btn").inner_text().strip(), "★")
+        page.locator("#lb-next-btn").click()
+        page.wait_for_function("!$('lightbox-title').textContent.includes('-crop-')")
+        page.keyboard.press("ArrowLeft")
+        page.wait_for_function("$('lightbox-title').textContent.includes('-crop-')")
+        page.locator('#lightbox [data-close-dialog="lightbox"]').click()
+
+        # Postprocess lineage Recreate this reopens Upscale dialog preselected, and catalog errors toast clearly.
+        cropped_name = page.evaluate("state.gallery.find(i => i.name.includes('-crop-')).name")
+        self.service._save_sources(root / cropped_name, {
+            "task": "Post-process",
+            "postprocess": {
+                "process_id": "lanczos_demo",
+                "label": "Lanczos Demo",
+                "kind": "image",
+                "source": orig_name,
+                "parameters": {"multiplier": 4},
+            },
+        })
+        page.route("**/api/postprocess/catalog", lambda r: r.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps({
+                "image": [{
+                    "id": "lanczos_demo",
+                    "label": "Lanczos Demo",
+                    "type": "spatial_upsampling",
+                    "download_needed": False,
+                    "parameters": [{"name": "multiplier", "type": "integer", "enum": [2, 4], "default": 2}],
+                }],
+                "video": [],
+                "error": None,
+            }),
+        ))
+        page.reload()
+        page.wait_for_function("document.querySelectorAll('.media-card').length === 3")
+        if not page.evaluate("document.querySelector('.media-card.selected')?.textContent.includes('-crop-')"):
+            page.locator(".media-card", has_text="-crop-").click()
+        page.locator(".image-actions .restore-image").click()
+        page.wait_for_function("$('upscale-dialog').open")
+        self.assertEqual(page.locator("#upscale-process").input_value(), "lanczos_demo")
+        self.assertEqual(page.locator('#upscale-params [data-param-name="multiplier"]').input_value(), "4")
+        page.locator('#upscale-dialog .icon-btn[data-close-dialog="upscale-dialog"]').click()
+
+        # History pagination (Load more) + honest counts + multi-select Edit with refs + single-Undo bulk Delete.
+        sample_png = (root / "first.png").read_bytes()
+        for idx in range(62):
+            (root / f"bulk_{idx:03d}.png").write_bytes(sample_png)
+        page.reload()
+        page.wait_for_function("$('gallery-count').textContent.includes('Showing 60 of 65')")
+        self.assertFalse(page.locator("#gallery-load-more").is_hidden())
+        page.locator("#gallery-load-more").click()
+        page.wait_for_function("document.querySelectorAll('.media-card').length === 65")
+
+        page.locator("#gallery-select-toggle").click()
+        page.locator(".media-card").nth(0).click()
+        page.locator(".media-card").nth(1).click()
+        page.wait_for_function("$('bulk-count').textContent.includes('2 selected')")
+        page.locator("#bulk-edit-refs").click()
+        page.wait_for_function("$('task').value === 'Edit with references' && state.attachments.image_refs.length === 2")
+        page.locator("#bulk-delete").click()
+        page.wait_for_function("document.querySelectorAll('.media-card').length === 63")
+        page.locator("#toast-stack button", has_text="Undo").click()
+        page.wait_for_function("document.querySelectorAll('.media-card').length === 65")
         self.assertFalse(self.errors)
