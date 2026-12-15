@@ -4,6 +4,14 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.14.1 (2026-12-15)
+
+**Outpaint framing preview tells the truth**
+
+- The framing diagram labels the source Image or Video correctly, and the inner box uses the source file's real aspect ratio (read from the attached image/video) in both Custom margins and Target aspect modes.
+
+---
+
 ## v0.14.0 (2026-12-15)
 
 **Publish blockers + CSRF + first-run (review batch 1)**

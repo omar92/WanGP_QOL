@@ -50,7 +50,6 @@ const state = {
   gallery: [],
   lightboxItem: null,
   pendingAttachSlot: 'image_start',
-  schemaError: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -359,24 +358,12 @@ function renderActiveModelBar() {
   const lost = missingMask || state.attachments.image_refs.some(item => item.missing);
   renderProfileBar();
   const issue = state.loadingProfiles ? 'Reading presets…' : currentSchema() ? profileFailure(activeProfile()) || (missingLora(activeProfile()) ? 'Remove or replace missing LoRAs in Settings.' : '') : '';
-  const schemaErr = state.schemaError && state.schemaError.model === state.activeModel ? state.schemaError.message : '';
   const needsPrompt = task && !task[1].length && !$('prompt-input').value.trim() && !patch.prompts.prompt?.trim();
-  const message = issue || schemaErr || (missingMask ? 'Missing video mask · Replace or remove it.' : lost ? 'Missing reference · Select a replacement or remove the missing slot.' :
+  const message = issue || (missingMask ? 'Missing video mask · Replace or remove it.' : lost ? 'Missing reference · Select a replacement or remove the missing slot.' :
     !m ? 'No matching model' : conflict || (missing.length
     ? 'Add ' + missing.map(row => row[2].toLowerCase()).join(' and ')
     : needsPrompt ? 'Write a prompt first' : ''));
-  const attention = $('attention');
-  if (!uploading && schemaErr && !issue) {
-    attention.textContent = '';
-    const span = document.createElement('span');
-    span.textContent = 'Could not load model settings: ' + schemaErr + ' ';
-    const retry = document.createElement('button');
-    retry.type = 'button'; retry.className = 'small-btn'; retry.textContent = 'Retry';
-    retry.onclick = () => loadSchema(state.activeModel);
-    attention.append(span, retry);
-  } else {
-    attention.textContent = uploading ? 'Uploading…' : message;
-  }
+  $('attention').textContent = uploading ? 'Uploading…' : message;
   $('enhance-btn').disabled = enhancing || uploading > 0 || !!issue || lost || !state.schemas.has(state.activeModel);
   $('generate-btn').disabled = Boolean(enhancing || submitting || uploading || message || !state.schemas.has(state.activeModel));
   $('model-picker-btn').title = m?.description || 'Choose a model';
@@ -436,6 +423,7 @@ function renderReadout() {
 
 function renderAttachmentChips() {
   const container = $('attachment-chips');
+  if (task?.[0] === 'Outpaint a video' || task?.[0] === 'Outpaint image') renderOutpaintPreview();
   container.innerHTML = '';
   const model = getActiveModelRecord();
   const caps = model?.capabilities || {};
@@ -806,7 +794,7 @@ function renderModelPickerList() {
     list.textContent = !anyForMode
       ? 'No ' + state.mode + ' models in your WanGP install yet. Add one from WanGP model download / finetune settings, then reopen Studio.'
       : !anyInstalled
-        ? 'No installed ' + state.mode + ' model yet — uncheck "Installed" to see downloadable models. Pick one and Studio will warn you before downloading.'
+        ? 'No installed ' + state.mode + ' model yet — models here need a download first. Pick one and Studio will warn you before downloading.'
         : 'No matching models. Try clearing a filter.';
   }
 }
@@ -2575,7 +2563,6 @@ async function importPersonal(file) {
 async function loadSchema(model, refresh = false) {
   const request = ++schemaRequest;
   state.loadingProfiles = true;
-  state.schemaError = null;
   renderActiveModelBar();
   $('profile-refresh').disabled = $('apply-profile').disabled = true;
   try {
@@ -2599,7 +2586,14 @@ async function loadSchema(model, refresh = false) {
     if (request !== schemaRequest) return;
     if (refresh) alert('Could not refresh presets. ' + error.message);
     else {
-      state.schemaError = { model, message: error.message };
+      const attention = $('attention');
+      attention.textContent = '';
+      const span = document.createElement('span');
+      span.textContent = 'Could not load model settings: ' + error.message + ' ';
+      const retry = document.createElement('button');
+      retry.type = 'button'; retry.className = 'small-btn'; retry.textContent = 'Retry';
+      retry.onclick = () => loadSchema(model);
+      attention.append(span, retry);
       toast(error.message, 'error');
     }
   } finally {
@@ -2919,38 +2913,71 @@ function renderTaskControls() {
   renderReadout();
 }
 
+const outpaintSourceAspects = new Map();
+function outpaintSourceAspect() {
+  const slot = task?.[0] === 'Outpaint image' ? 'image_guide' : 'video_guide';
+  const path = state.attachments[slot]?.path;
+  if (path && outpaintSourceAspects.has(path)) return outpaintSourceAspects.get(path);
+  if (path) {
+    outpaintSourceAspects.set(path, null);
+    const done = (w, h) => {
+      if (w > 0 && h > 0) { outpaintSourceAspects.set(path, w / h); renderOutpaintPreview(); }
+    };
+    const url = 'api/file?path=' + encodeURIComponent(path);
+    if (slot === 'image_guide') {
+      const img = new Image();
+      img.onload = () => done(img.naturalWidth, img.naturalHeight);
+      img.src = url;
+    } else {
+      const video = document.createElement('video');
+      video.preload = 'metadata';
+      video.onloadedmetadata = () => done(video.videoWidth, video.videoHeight);
+      video.src = url;
+    }
+  }
+  const [aw, ah] = ($('aspect-select').value || '16:9').split(':').map(Number);
+  return aw > 0 && ah > 0 ? aw / ah : 16 / 9;
+}
+
 function renderOutpaintPreview() {
   const canvas = $('outpaint-preview');
   const inner = $('outpaint-preview-inner');
-  let top = 0, bottom = 0, left = 0, right = 0, outerW = 160, outerH = 90;
+  inner.textContent = task?.[0] === 'Outpaint image' ? 'Image' : 'Video';
+  const src = outpaintSourceAspect(); // source width/height
+  const fit = (outerW, outerH) => {
+    const scale = Math.min(82 / outerW, 72 / outerH);
+    canvas.style.width = Math.max(18, Math.round(outerW * scale)) + 'px';
+    canvas.style.height = Math.max(18, Math.round(outerH * scale)) + 'px';
+  };
   if (outpaintMode === 'margins') {
-    top = Math.max(0, parseInt($('outpaint-top').value || '0', 10) || 0);
-    bottom = Math.max(0, parseInt($('outpaint-bottom').value || '0', 10) || 0);
-    left = Math.max(0, parseInt($('outpaint-left').value || '0', 10) || 0);
-    right = Math.max(0, parseInt($('outpaint-right').value || '0', 10) || 0);
-    outerW = 100 + left + right;
-    outerH = 100 + top + bottom;
-    const scale = Math.min(82 / Math.max(1, outerW), 72 / Math.max(1, outerH));
-    canvas.style.width = Math.round(outerW * scale) + 'px';
-    canvas.style.height = Math.round(outerH * scale) + 'px';
-    inner.style.left = (100 * left / outerW).toFixed(1) + '%';
-    inner.style.top = (100 * top / outerH).toFixed(1) + '%';
-    inner.style.width = (100 * 100 / outerW).toFixed(1) + '%';
-    inner.style.height = (100 * 100 / outerH).toFixed(1) + '%';
+    const top = Math.max(0, parseInt($('outpaint-top').value || '0', 10) || 0);
+    const bottom = Math.max(0, parseInt($('outpaint-bottom').value || '0', 10) || 0);
+    const left = Math.max(0, parseInt($('outpaint-left').value || '0', 10) || 0);
+    const right = Math.max(0, parseInt($('outpaint-right').value || '0', 10) || 0);
+    // Margins are % of the source dimensions; inner box keeps the source aspect.
+    const outerW = src * (1 + (left + right) / 100);
+    const outerH = 1 + (top + bottom) / 100;
+    fit(outerW, outerH);
+    inner.style.left = (100 * src * left / 100 / outerW).toFixed(1) + '%';
+    inner.style.top = (100 * top / 100 / outerH).toFixed(1) + '%';
+    inner.style.width = (100 * src / outerW).toFixed(1) + '%';
+    inner.style.height = (100 / outerH).toFixed(1) + '%';
     return;
   }
   const [rw, rh] = ($('outpaint-ratio').value || '16:9').split(':').map(Number);
   const ratio = (rw > 0 && rh > 0) ? rw / rh : 16 / 9;
-  const scale = Math.min(82 / ratio, 72);
-  canvas.style.width = Math.round(ratio * scale) + 'px';
-  canvas.style.height = Math.round(scale) + 'px';
+  fit(ratio, 1);
+  // Source fitted inside the target canvas, preserving its real aspect.
+  const innerW = Math.min(src, ratio);
+  const innerH = innerW / src;
   const anchor = $('outpaint-anchor').value;
-  inner.style.width = '54%';
-  inner.style.height = '54%';
-  inner.style.left = anchor === '0 0 0 100' ? '4%' : anchor === '0 0 100 0' ? '42%' : '23%';
-  inner.style.top = anchor === '0 100 0 0' ? '4%' : anchor === '100 0 0 0' ? '42%' : '23%';
+  const x = anchor === '0 0 0 100' ? 0 : anchor === '0 0 100 0' ? ratio - innerW : (ratio - innerW) / 2;
+  const y = anchor === '0 100 0 0' ? 0 : anchor === '100 0 0 0' ? 1 - innerH : (1 - innerH) / 2;
+  inner.style.left = (100 * x / ratio).toFixed(1) + '%';
+  inner.style.top = (100 * y).toFixed(1) + '%';
+  inner.style.width = (100 * innerW / ratio).toFixed(1) + '%';
+  inner.style.height = (100 * innerH).toFixed(1) + '%';
 }
-
 function clearExactSize() {
   const size = $('res-tier-select');
   if (size.selectedOptions[0]?.hasAttribute('data-exact')) size.value = '720p';
