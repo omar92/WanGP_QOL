@@ -31,6 +31,7 @@
         </button>
         <button type="button" id="inspector-toggle" class="icon-btn" aria-expanded="true" title="Toggle Inspector">Settings <span id="inspector-badge" class="nav-badge hidden"></span></button>
         <button type="button" id="theme-toggle" class="icon-btn" title="Toggle light/dark theme">Theme</button>
+        <button type="button" id="shortcuts-btn" class="icon-btn" title="Keyboard shortcuts and tips" aria-label="Keyboard shortcuts and tips">?</button>
       </div>
     </header>
 
@@ -90,7 +91,10 @@
           <button type="button" id="neg-toggle-btn" class="small-btn" title="Toggle negative prompt">Negative prompt</button>
           <button type="button" id="enhance-btn" class="small-btn" disabled>✦ Enhance prompt</button>
           <button type="button" id="undo-enhance" class="small-btn hidden">Undo</button>
-
+          <div class="action-menu" id="prompt-history-menu">
+            <button type="button" id="prompt-history-btn" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu" title="Recent prompts">History ▾</button>
+            <div class="menu-popover prompt-history-popover hidden" id="prompt-history-list" role="menu"></div>
+          </div>
         </div>
       </div>
 
@@ -539,6 +543,7 @@
         <div id="lightbox-details" class="lightbox-details"></div>
         <div class="lightbox-actions">
           <button type="button" id="lb-remix-btn" class="primary-btn">Reuse prompt and seed</button>
+          <button type="button" id="lb-copy-prompt-btn" class="small-btn">Copy prompt</button>
           <button type="button" class="small-btn restore-image" title="Load the prompt, model and settings that made this">Recreate this</button>
           <button type="button" class="small-btn delete-image">Delete</button>
           <button type="button" id="lb-animate-btn" class="small-btn image-only hidden">Animate</button>
@@ -711,6 +716,24 @@
         <button type="submit" id="studio-dialog-ok" class="primary-btn">Continue</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="shortcuts-dialog" class="studio-dialog studio-modal-sm" closedby="any" aria-labelledby="shortcuts-title">
+    <div class="dialog-head">
+      <h1 id="shortcuts-title">Shortcuts &amp; Tips</h1>
+      <button type="button" class="icon-btn" data-close-dialog="shortcuts-dialog" aria-label="Close shortcuts">Close</button>
+    </div>
+    <div class="studio-dialog-body shortcuts-body">
+      <dl class="shortcuts-list">
+        <dt><kbd>Ctrl</kbd>+<kbd>Enter</kbd></dt><dd>Generate from the composer</dd>
+        <dt><kbd>Space</kbd></dt><dd>Toggle Focus preview</dd>
+        <dt><kbd>←</kbd> / <kbd>→</kbd></dt><dd>Browse previous or next History item</dd>
+        <dt><kbd>Enter</kbd></dt><dd>Open Full size lightbox on a History card</dd>
+        <dt><kbd>Esc</kbd></dt><dd>Exit Focus mode or close open menus</dd>
+        <dt><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Y</kbd></dt><dd>Undo / Redo inside Mask Painter</dd>
+      </dl>
+      <p class="muted"><strong>Tips:</strong> Drop or paste images/videos anywhere to auto-switch tasks, drag History cards directly onto attachment slots, and double-click panel divider grips to reset widths.</p>
+    </div>
   </dialog>
 
   <script type="module" src="assets/js/app.js"></script>

@@ -4,7 +4,14 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
-## v0.29.0 (2026-12-15)
+## v0.30.0 (2026-12-15)
+
+- Added **Prompt History** (`History ▾` in the composer storing the last 20 submitted prompts in `localStorage`) and a **Copy prompt** button in the Lightbox.
+- Added a **?** **Shortcuts & Tips** modal dialog in the top bar (also opened with `?`).
+- Surfaced a top **Recommended for this task** group (top 3 compatible installed picks) in the Model Picker.
+- Added one-click error recovery actions on failed Queue job cards (`Switch to 720p`, `Enable tiled upscale`, and `Retry`).
+
+## v0.29.0 (2026-12-15) · `4049164`
 
 - Grouped secondary Tier 3 model parameters under a collapsible **Advanced settings** section in the Inspector (automatically expanding when any advanced setting has an active override).
 - Added a live override and LoRA count badge on the top-bar **Settings** button.

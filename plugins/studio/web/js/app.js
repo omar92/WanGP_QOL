@@ -1,6 +1,7 @@
 const STORAGE_OVERRIDES = 'studio.overridesByModel.v1';
 const STORAGE_MODELS = 'studio.lastModelByMode.v1';
 const STORAGE_THEME = 'studio.theme.v1';
+const STORAGE_PROMPT_HISTORY = 'studio.promptHistory.v1';
 
 const STANDARD_RES = {
   '16:9': { '480p': '832x480', '720p': '1280x720', '1080p': '1920x1088' },
@@ -947,8 +948,23 @@ function renderModelPickerList() {
       return String(a.model.name).localeCompare(String(b.model.name));
     });
 
+  const useRecommended = !query && !showIncompat && !$('favorites').checked
+    && !editKind() && !isUpscale() && task[0] !== 'Outpaint image';
+  const recItems = useRecommended
+    ? items
+      .filter(i => i.compatible && i.available)
+      .sort((a, b) => {
+        const score = (i) => 4 * isFastModel(i.model) + 2 * favorites.has(i.model.model_type)
+          + (i.model.model_type === state.lastModelByMode[task[0]] ? 3 : 0);
+        return score(b) - score(a);
+      })
+      .slice(0, 3)
+    : [];
+  const recSet = new Set(recItems.map(i => i.model.model_type));
+
   const groupMap = new Map();
   for (const item of items) {
+    if (recSet.has(item.model.model_type)) continue;
     const family = editKind() ? editorGroup(item.model, item.compatible) : isUpscale() ? upscaleGroup(item.model, item.compatible)
       : task[0] === 'Outpaint image' ? outpaintMethod(item.model.capabilities)
       : item.model.family_label || item.model.family || 'Other';
@@ -972,6 +988,16 @@ function renderModelPickerList() {
     if (a.hasFavorite !== b.hasFavorite) return a.hasFavorite ? -1 : 1;
     return a.family.localeCompare(b.family);
   });
+  if (recItems.length) {
+    groups.unshift({
+      family: 'Recommended for this task',
+      items: recItems,
+      installedCount: recItems.length,
+      hasActive: recItems.some(i => i.model.model_type === state.activeModel),
+      hasFavorite: recItems.some(i => favorites.has(i.model.model_type)),
+      isRecommended: true,
+    });
+  }
 
   $('model-picker-subtitle').textContent =
     isUpscale() ? `${items.length} models · ${items.filter(i => i.available).length} installed · grouped by editing method` :
@@ -1347,6 +1373,7 @@ function updateImageActions(container, item) {
 function openLightbox(item) {
   updateImageActions($('lightbox'), item);
   $('lb-remix-btn').disabled = !item.settings?.prompt && item.settings?.seed == null;
+  $('lb-copy-prompt-btn').disabled = !item.settings?.prompt;
   state.lightboxItem = item;
   const url = `api/file?path=${encodeURIComponent(item.path)}`;
   $('lightbox-title').textContent = item.name;
@@ -1473,6 +1500,48 @@ function renderJobs() {
         api(`api/jobs/${job.id}/cancel`, { method: 'POST' }).catch((err) => toast(err.message, 'error'));
       });
       card.appendChild(cancelBtn);
+    } else if (job.status === 'error') {
+      const errText = `${job.error || ''} ${job.status_text || ''}`.toLowerCase();
+      const row = document.createElement('div');
+      row.className = 'job-actions';
+      if (/(out of memory|oom|cuda|vram|allocation|memory|too large|exceeds)/.test(errText)) {
+        if (isUpscale() && !$('upscale-tiled').checked) {
+          const tileBtn = document.createElement('button');
+          tileBtn.type = 'button';
+          tileBtn.className = 'small-btn';
+          tileBtn.textContent = 'Enable tiled upscale';
+          tileBtn.addEventListener('click', () => {
+            $('upscale-tiled').checked = true;
+            renderUpscaleControls();
+            saveDraft();
+            renderReadout();
+            toast('Enabled tiled upscale.');
+          });
+          row.appendChild(tileBtn);
+        } else if ($('res-tier-select').value === '1080p') {
+          const downBtn = document.createElement('button');
+          downBtn.type = 'button';
+          downBtn.className = 'small-btn';
+          downBtn.textContent = 'Switch to 720p';
+          downBtn.addEventListener('click', () => {
+            $('res-tier-select').value = '720p';
+            clearExactSize();
+            saveDraft();
+            renderReadout();
+            toast('Switched size to 720p.');
+          });
+          row.appendChild(downBtn);
+        }
+      }
+      if (!$('generate-btn').disabled && !submitting) {
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'small-btn';
+        retryBtn.textContent = 'Retry';
+        retryBtn.addEventListener('click', () => submitGeneration());
+        row.appendChild(retryBtn);
+      }
+      if (row.children.length) card.appendChild(row);
     }
     list.appendChild(card);
   }
@@ -1620,6 +1689,46 @@ async function enhancePrompt() {
   }
 }
 
+let promptHistory = loadJson(STORAGE_PROMPT_HISTORY, []);
+
+function renderPromptHistory() {
+  const menu = $('prompt-history-list');
+  if (!menu) return;
+  menu.replaceChildren();
+  if (!promptHistory.length) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.style.padding = '6px 10px';
+    empty.textContent = 'No recent prompts yet.';
+    menu.appendChild(empty);
+    return;
+  }
+  for (const text of promptHistory) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('role', 'menuitem');
+    btn.title = text;
+    btn.textContent = text;
+    btn.addEventListener('click', () => {
+      $('prompt-input').value = text;
+      delete $('prompt-input').dataset.built;
+      saveDraft();
+      renderActiveModelBar();
+      closeActionMenus();
+      $('prompt-input').focus();
+    });
+    menu.appendChild(btn);
+  }
+}
+
+function recordPromptHistory(text) {
+  const clean = String(text || '').trim();
+  if (!clean) return;
+  promptHistory = [clean, ...promptHistory.filter(p => p !== clean)].slice(0, 20);
+  saveJson(STORAGE_PROMPT_HISTORY, promptHistory);
+  renderPromptHistory();
+}
+
 async function submitGeneration() {
   if (!state.activeModel) {
     toast('Select a model first.', 'error');
@@ -1633,6 +1742,7 @@ async function submitGeneration() {
   btn.disabled = true;
   try {
     const payload = generationPayload();
+    const userPrompt = $('prompt-input').value;
     for (const key of Object.values(promptKeys)) {
       if (key === 'negative_prompt' && $('neg-prompt-input').disabled) continue;
       payload[key] = [...new Set([payload[key],patch.prompts[key]].map(s=>s?.trim()).filter(Boolean))].join(' ');
@@ -1642,6 +1752,7 @@ async function submitGeneration() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
+    recordPromptHistory(userPrompt);
     for (const job of res.jobs || []) {
       upsertJob(job);
     }
@@ -2199,6 +2310,18 @@ function bindEvents() {
     receiveMedia(file);
   });
 
+  $('lb-copy-prompt-btn').addEventListener('click', async () => {
+    const text = state.lightboxItem?.settings?.prompt;
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('Prompt copied to clipboard.');
+    } catch {
+      toast('Clipboard unavailable.', 'error');
+    }
+  });
+  $('shortcuts-btn').addEventListener('click', () => $('shortcuts-dialog').showModal());
+  renderPromptHistory();
   // Lightbox actions
   $('lb-remix-btn').addEventListener('click', async () => {
     const s = state.lightboxItem?.settings;
@@ -2438,6 +2561,11 @@ function setupWorkspace() {
     if (document.querySelector('dialog[open]') || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === 'Escape') setFocus(false);
     if (e.target.closest('input,textarea,select,video,audio,[contenteditable]')) return;
+    if (e.key === '?') {
+      e.preventDefault();
+      $('shortcuts-dialog').showModal();
+      return;
+    }
     if (e.key === ' ' && !e.target.closest('button,.media-card')) {
       e.preventDefault();
       $('focus-stage').click();
