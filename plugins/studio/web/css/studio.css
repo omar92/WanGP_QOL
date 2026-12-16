@@ -2216,3 +2216,9 @@ kbd {
 
 .job-dismiss { margin-left: auto; background: none; border: none; color: inherit; opacity: .55; cursor: pointer; font-size: 15px; line-height: 1; padding: 2px 4px; }
 .job-dismiss:hover { opacity: 1; }
+
+.ref-thumbs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.ref-thumbs figure { margin: 0; text-align: center; }
+.ref-thumbs img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; display: block; }
+.ref-thumbs figcaption { font-size: 11px; opacity: .7; margin-top: 2px; max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ref-missing span { width: 72px; height: 72px; display: flex; align-items: center; justify-content: center; border: 1px dashed currentColor; border-radius: 6px; opacity: .55; font-size: 11px; }

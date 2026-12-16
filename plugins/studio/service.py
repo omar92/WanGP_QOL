@@ -2326,7 +2326,16 @@ class StudioService:
         resolved_path = None if resolved.get("missing") else resolved.get("path")
         raw_name = Path(str(primary_raw).replace("\\", "/")).name if isinstance(primary_raw, str) and primary_raw else ""
         source_name = resolved.get("name") or raw_name
+        references = []
+        for raw in (sources.get("image_refs") if isinstance(sources.get("image_refs"), list) else []):
+            ref = self._restore_source(path, raw, ("image", "video"))
+            references.append({
+                "path": None if ref.get("missing") else ref.get("path"),
+                "name": ref.get("name") or (Path(str(raw).replace("\\", "/")).name if isinstance(raw, str) else ""),
+                "exists": not ref.get("missing"),
+            })
         return {
+            "references": references,
             "trim_offset": (sources.get("crop_video") or {}).get("start", 0),
             "source": resolved_path,
             "source_name": source_name,

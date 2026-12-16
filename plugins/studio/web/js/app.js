@@ -2913,7 +2913,14 @@ function openLightbox(item) {
     ${sizeStr ? `<div><strong>File size:</strong> ${escapeHtml(sizeStr)}</div>` : ''}
     ${dateStr ? `<div><strong>Date:</strong> ${escapeHtml(dateStr)}</div>` : ''}
     ${s.seed != null ? `<div><strong>Seed:</strong> ${escapeHtml(String(s.seed))}</div>` : ''}
+    ${loraSummary(s) ? `<div><strong>LoRAs:</strong> ${escapeHtml(loraSummary(s))}</div>` : ''}
     ${s.prompt ? `<div><strong>Prompt:</strong><p class="muted">${escapeHtml(s.prompt)}</p></div>` : ''}
+    ${s.negative_prompt ? `<div><strong>Negative prompt:</strong><p class="muted">${escapeHtml(s.negative_prompt)}</p></div>` : ''}
+    ${s.num_inference_steps != null ? `<div><strong>Steps:</strong> ${escapeHtml(String(s.num_inference_steps))}</div>` : ''}
+    ${s.guidance_scale != null ? `<div><strong>Guidance (CFG):</strong> ${escapeHtml(String(s.guidance_scale))}</div>` : ''}
+    ${lin?.references?.length ? `<div><strong>References:</strong><div class="ref-thumbs">${lin.references.map((ref, i) => ref.exists && ref.path
+      ? `<figure><img src="api/file?path=${encodeURIComponent(ref.path)}" alt="@Image${i + 1}" title="@Image${i + 1} - ${escapeHtml(ref.name)}"><figcaption>@Image${i + 1}</figcaption></figure>`
+      : `<figure class="ref-missing"><span>Missing</span><figcaption>@Image${i + 1} ${escapeHtml(ref.name)}</figcaption></figure>`).join('')}</div></div>` : ''}
   `;
   const isImage = item.kind === 'image';
   const isVideo = item.kind === 'video';
@@ -2927,6 +2934,16 @@ function openLightbox(item) {
   closeActionMenus();
   $('lb-download-link').href = `${url}&download=1`;
   $('lightbox').showModal();
+}
+
+function loraSummary(s) {
+  const files = Array.isArray(s.activated_loras) ? s.activated_loras : [];
+  if (!files.length) return '';
+  const weights = String(s.loras_multipliers || '').split(/[\s,;]+/).filter(Boolean);
+  return files.map((file, i) => {
+    const name = String(file).split(/[\\/]/).pop().replace(/\.(safetensors|pt|bin)$/i, '');
+    return weights[i] != null ? `${name} (${weights[i]})` : name;
+  }).join(', ');
 }
 
 function formatElapsed(createdAt, finishedAt) {

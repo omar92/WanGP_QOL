@@ -4,6 +4,10 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.43.2 (2026-12-16)
+
+- Full size details now show the LoRAs used with weights, negative prompt, steps and guidance, plus reference thumbnails labelled @ImageN (missing references shown as missing, not broken). Requested by Omar during the phase 3 review.
+
 ## v0.43.1 (2026-12-16)
 
 - Finished and failed queue cards now have a dismiss button, so individual cards can be cleared without using Clear finished. Requested by Omar during the phase 2 review.
