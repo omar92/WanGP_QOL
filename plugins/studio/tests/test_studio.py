@@ -1738,6 +1738,32 @@ class StudioTests(TestCase):
             self.assertEqual(locked["video_length"], 49)
             self.assertEqual(locked["video_length_locked"], 49)
 
+    def test_verified_video_copy_and_details(self):
+        from threading import Event
+        from plugins.studio.video import render_copy, supports_encoder
+        with TemporaryDirectory() as folder:
+            service = StudioService(session_override=self.session, outputs_dir_override=folder)
+            ffmpeg = service._ffmpeg_bin()
+            self.assertTrue(supports_encoder(ffmpeg, "libx264"))
+            self.assertFalse(supports_encoder(ffmpeg, "studio_invalid"))
+            clip = Path(folder) / "sample.mp4"
+            args = ["-f", "lavfi", "-i", "color=size=128x96:rate=24000/1001",
+                    "-f", "lavfi", "-i", "sine=frequency=440", "-t", "0.5", "-c:v", "libx264", "-c:a", "aac"]
+            stop = Event()
+            result = render_copy(ffmpeg, args, clip, stop, expected_size=(128, 96), audio_tracks=1)
+            client = TestClient(create_app(service))
+            params = {"path": clip.name, "revision": result["revision"]}
+            response = client.get("/api/video/details", params=params)
+            self.assertEqual(response.json()["video"]["avg_frame_rate"], "24000/1001")
+            self.assertEqual(response.json()["audio"][0]["codec_name"], "aac")
+            self.assertEqual(client.get("/api/video/details", params=dict(params, revision="old")).status_code, 400)
+            with self.assertRaises(ValueError):
+                render_copy(ffmpeg, args, Path(folder) / "wrong.mp4", stop, expected_size=(1, 1))
+            stop.set()
+            with self.assertRaises(InterruptedError):
+                render_copy(ffmpeg, args, Path(folder) / "cancel.mp4", stop)
+            self.assertEqual(list(Path(folder).iterdir()), [clip])
+
     def test_video_gallery_metadata_media_meta_and_edit_source(self):
         from shared.tinyvae.media import encode_video
 

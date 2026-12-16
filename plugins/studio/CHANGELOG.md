@@ -4,6 +4,11 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.37.0 (2026-12-16)
+
+- Added on-demand video and audio stream inspection, conversion warnings, versioned source links and off-page video processor source recovery.
+- Added cancellable local render helpers, real encoder checks and atomic publication. Tested fractional frame rates, audio, stale revisions, invalid sizes, cancellation and the Full size details control.
+
 ## v0.36.0 (2026-12-16)
 
 - Added page-local recovery for failed and cancelled generation jobs, one-item retry, seed and task details, queue error notices and Clear finished. Memory recovery actions now target the submitted draft.

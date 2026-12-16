@@ -249,6 +249,10 @@ Open **Generation preset** to inspect a preset before applying it. Use **Refresh
 
 ---
 
+### Video details
+
+In Full size, expand **Video and audio streams** for display size, exact average frame rate, color information and audio tracks. Studio uses ffprobe on demand and caches results by file revision. Warnings flag odd dimensions, HDR and multiple audio tracks. Basic preview information remains available without ffprobe.
+
 ## Shortcuts
 
 | Key or gesture | Action |
@@ -286,6 +290,7 @@ Open **Generation preset** to inspect a preset before applying it. Use **Refresh
 | [`api.py`](api.py) | FastAPI routes, Pydantic request schemas, WebSocket `/api/events` |
 | [`outpaint.py`](outpaint.py) | Canvas placement, experimental reference jobs, preview and final image blending |
 | [`upscale.py`](upscale.py) | Cancellable native tile jobs, overlap planning, blending and temporary file cleanup |
+| [`video.py`](video.py) | Stream inspection, encoder checks and verified temporary renders |
 | [`service.py`](service.py) | Catalog/capability discovery, settings resolution, mask/outpaint/crop/frame helpers, generation queue, trash/restore |
 | [`web/index.html`](web/index.html) | Workspace shell, composer panels, preview/lightbox bars, Crop & Mask Painter & Upscale/Preset dialogs |
 | [`web/js/app.js`](web/js/app.js) | Client state, draft persistence, task compatibility, live framing previews, cropper, mask painter |
@@ -319,6 +324,7 @@ For **AI Upscale**, send `task_name="AI Upscale"`, `model_type`, `attachments.im
 | `POST /api/enhance` | Runs Wan2GP's native prompt enhancer on the current prompt and attachments |
 | `GET /api/jobs` / `POST /api/jobs/{job_id}/cancel` | Lists active/recent jobs or cancels a running job |
 | `GET /api/gallery` / `GET /api/reference-uploads` | Lists outputs (`limit`, `q`, `kind`) with cached image/video/audio metadata (`dimensions`, `duration_s`, `fps`, `frames`), `.studio-sources` `lineage`, `total`, `filtered_total`, `has_more`, or uploaded reference images |
+| `GET /api/video/details` | Inspect a gallery video by path and revision using ffprobe |
 | `GET /api/media-meta` | Safely probes and returns cached `dimensions`, `duration_s`, `fps`, and `frames` for an output or upload path |
 | `POST /api/gallery/crop` | Crops an image in `outputs/` and saves a new PNG with a `.studio-sources` link and `edit_source`. Optional `output_width` and `output_height` resize after cropping (100 MP maximum). Specify one to preserve aspect ratio |
 | `POST /api/gallery/{action}` | `settings` (restore, including postprocess lineage), `delete` (trash, returning `trash_id`), `link` (relink refs), `last-frame`, `frame` (timestamped frame extraction) |

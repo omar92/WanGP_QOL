@@ -2889,6 +2889,7 @@ function openLightbox(item) {
   `;
   const isImage = item.kind === 'image';
   const isVideo = item.kind === 'video';
+  if (isVideo) addStreamDetails(item);
   document.querySelectorAll('#lightbox .video-only').forEach(button => {
     button.classList.toggle('hidden', !isVideo);
   });
@@ -3711,7 +3712,7 @@ async function imageAction(button, isVariation = false, explicitItem = null, for
     } else if (data.kind === 'postprocess' && !isVariation) {
       if ($('lightbox').open) $('lightbox').close();
       const srcPath = data.source && !data.source.missing ? data.source.path : null;
-      const srcItem = srcPath ? state.gallery.find(g => g.path === srcPath) : null;
+      const srcItem = srcPath ? state.gallery.find(g => g.path === srcPath) || (data.source.revision ? data.source : null) : null;
       const target = srcItem || (srcPath
         ? { path: srcPath, name: data.source.name || srcPath, kind: data.media_type || item.kind, revision: item.revision }
         : item);
@@ -6772,6 +6773,34 @@ let upscaleTarget = null;
 let processorList = [];
 let processorKey = 'image';
 let processorRequest = 0;
+
+function addStreamDetails(item) {
+  const box = document.createElement('details');
+  const title = document.createElement('summary');
+  title.textContent = 'Video and audio streams';
+  box.append(title);
+  $('lightbox-details').append(box);
+  box.ontoggle = async () => {
+    if (!box.open || box.children.length > 1) return;
+    const body = document.createElement('div');
+    box.append(body);
+    body.textContent = 'Reading streams…';
+    try {
+      const data = await api('api/video/details?' + new URLSearchParams({path:item.path, revision:item.revision}));
+      const v = data.video;
+      const lines = [data.display_size.join(' × ') + ' display', v.avg_frame_rate && v.avg_frame_rate !== '0/0' && v.avg_frame_rate + ' fps average',
+        data.rotation && data.rotation + '° rotation', [v.pix_fmt, v.color_primaries, v.color_transfer].filter(Boolean).join(' '),
+        ...data.audio.map((a,i) => [`Track ${i+1}`, a.codec_name, a.channels && a.channels + ' ch',
+          a.sample_rate && a.sample_rate + ' Hz', a.start_time && 'starts at ' + a.start_time + ' s'].filter(Boolean).join(' · ')),
+        ...data.warnings];
+      body.replaceChildren(...lines.filter(Boolean).map(text => {
+        const row = document.createElement('div');
+        row.textContent = text;
+        return row;
+      }));
+    } catch (err) { body.textContent = err.message; }
+  };
+}
 
 function videoSummary(item) {
   if (item?.kind !== 'video') return '';

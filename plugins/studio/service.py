@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 from zipfile import BadZipFile
 
+from .video import inspect_video
 from .outpaint import EditorOutpaintJob, placement
 from .upscale import TileJob, positions
 from shared.api import _declared_choice_values, apply_media_flag_defaults
@@ -1064,6 +1065,12 @@ class StudioService:
                 self._media_meta_cache.pop(next(iter(self._media_meta_cache)))
             self._media_meta_cache[cache_key] = dict(meta)
         return meta
+
+    def video_details(self, name: str, revision: str) -> dict:
+        path, _ = self._gallery_media(name, revision, ("video",))
+        details = inspect_video(path, revision, path.stat().st_size)
+        self._gallery_media(name, revision, ("video",))
+        return details
 
     def media_meta(self, raw_path: str) -> dict[str, Any]:
         path = self.resolve_safe_file(raw_path)
@@ -2247,7 +2254,7 @@ class StudioService:
             links.parent.mkdir(exist_ok=True)
             temp = links.with_suffix(f".{uuid.uuid4().hex}.tmp")
             try:
-                temp.write_text(json.dumps(sources), encoding="utf-8")
+                temp.write_text(json.dumps({"source_version": 1, **sources}), encoding="utf-8")
                 temp.replace(links)
             finally:
                 temp.unlink(missing_ok=True)
@@ -2486,6 +2493,12 @@ class StudioService:
         sources = self._read_sources(path)
         pp = sources.get("postprocess") if isinstance(sources.get("postprocess"), dict) else None
         if pp and pp.get("process_id"):
+            source = self._restore_source(path, pp.get("source"), ("image", "video"))
+            if kind == "video" and source.get("path") == source.get("name") and source.get("path"):
+                original = self.resolve_safe_file(source["path"])
+                stat = original.stat()
+                source.update(kind="video", revision=str(stat.st_mtime_ns), size=stat.st_size,
+                              **self.media_meta(source["path"]))
             return {
                 "kind": "postprocess",
                 "media_type": pp.get("kind") or kind,
@@ -2493,7 +2506,7 @@ class StudioService:
                 "process_id": pp["process_id"],
                 "label": pp.get("label") or pp["process_id"],
                 "parameters": dict(pp.get("parameters") or {}),
-                "source": self._restore_source(path, pp.get("source"), ("image", "video")),
+                "source": source,
             }
         raw = read_media_settings(str(path), kind)
         if not has_wangp_settings(raw) or not raw.get("model_type"):

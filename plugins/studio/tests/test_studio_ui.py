@@ -490,6 +490,10 @@ class StudioBrowserTests(TestCase):
         # Stale attachment must be cleared when sending a video to a task, and framing/duration match source.
         page.evaluate("state.attachments.image_start = {name:'first.png', path:'first.png'}")
         page.locator(".media-card", has_text="clip_a.mp4").press("Enter")
+        with page.expect_response("**/api/video/details?*") as details:
+            page.locator("#lightbox-details summary").click()
+        self.assertEqual(details.value.json()["display_size"], [96, 64])
+        page.locator("#lightbox-details", has_text="96 × 64 display").wait_for()
         page.locator("#lb-video-edit-menu .menu-trigger").click()
         page.locator('#lb-video-edit-menu [data-video-action="edit"]').click()
         page.wait_for_function("!$('lightbox').open && $('task').value === 'Edit a video' && !!state.attachments.video_guide?.path")

@@ -286,6 +286,17 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
             raise HTTPException(404, str(error)) from None
         return FileResponse(file, filename=file.name if download else None, headers={"Cache-Control": "no-cache"})
 
+    @app.get("/api/video/details")
+    def video_details(path: str, revision: str):
+        try:
+            return service.video_details(path, revision)
+        except PermissionError as error:
+            raise HTTPException(403, str(error)) from None
+        except FileNotFoundError:
+            raise HTTPException(404, "Video no longer available.") from None
+        except (OSError, ValueError) as error:
+            raise HTTPException(400, str(error)) from None
+
     @app.get("/api/media-meta")
     async def media_meta(path: str):
         try:
