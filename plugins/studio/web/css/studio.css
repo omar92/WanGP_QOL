@@ -1621,6 +1621,9 @@ dialog.crop-dialog { width: min(880px, 95vw); }
   text-overflow: ellipsis;
 }
 
+.settings-filter { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:10px 0; font-size:12px; }
+.settings-filter input[type=search] { flex:1 1 150px; min-width:0; padding:8px; }
+.job-context { overflow-wrap:anywhere; font-size:12px; margin:5px 0; }
 .job-actions {
   display: flex;
   flex-wrap: wrap;

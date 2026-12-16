@@ -4,6 +4,12 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.36.0 (2026-12-16)
+
+- Added page-local recovery for failed and cancelled generation jobs, one-item retry, seed and task details, queue error notices and Clear finished. Memory recovery actions now target the submitted draft.
+- Added model setting search and override filtering, consistent availability badges, incompatible choice gating and model switch notices.
+- Added batch seed assertions and a browser regression for filters, retry after composer changes, draft recovery and clearing finished entries.
+
 ## v0.35.1 (2026-12-16)
 
 - Fixed Studio startup when a saved prompt contains image references. Prompt History now waits for task selection so the model picker, media History and other controls can load.

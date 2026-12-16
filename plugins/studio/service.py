@@ -1965,6 +1965,8 @@ class StudioService:
                 "model_name": model_def.get("name") or model_type,
                 "media_type": media_type,
                 "prompt": prompt[:160],
+                "seed": item_settings["seed"],
+                "task_name": payload.get("task_name") or media_type,
                 "status": "queued",
                 "phase": "queued",
                 "status_text": "Queued",

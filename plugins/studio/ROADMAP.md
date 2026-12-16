@@ -35,7 +35,7 @@ Update the relevant row when work starts, pauses or finishes. Use **Planned**, *
 | Phase | User outcome | Status | Version | Verification or remaining work |
 |---|---|---|---|---|
 | 1 | [Separate video enhancements](#phase-1) | In review | 0.35.0 | [VT-1 checks](CHANGELOG.md#v0350-2026-12-16) · Verify a real GPU result |
-| 2 | [Recover work and understand settings](#phase-2) | Planned | - | - |
+| 2 | [Recover work and understand settings](#phase-2) | In review | 0.36.0 | [Recovery and filters](CHANGELOG.md#v0360-2026-12-16) · Recovery lasts for the open page |
 | 3 | [Reliable video details and saving](#phase-3) | Planned | - | - |
 | 4 | [Find and reuse the right frame](#phase-4) | Planned | - | - |
 | 5 | [Crop, resize and trim together](#phase-5) | Planned | - | - |

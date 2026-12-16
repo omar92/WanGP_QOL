@@ -254,6 +254,39 @@ class StudioBrowserTests(TestCase):
         self.assertEqual(page.locator("#preset-prompts textarea").input_value(), "golden light")
         self.assertFalse(self.errors)
 
+    def test_queue_recovery_and_setting_filters(self):
+        page = self.page
+        self.service._watch_job = Mock()
+        page.click("#inspector-toggle")
+        page.fill("#settings-search", "switch_threshold")
+        page.check("#settings-modified")
+        self.assertIn("No matching", page.inner_text("#settings-matches"))
+        page.uncheck("#settings-modified")
+        page.fill("#t3-switch_threshold", "0.8")
+        page.locator("#t3-switch_threshold").press("Tab")
+        page.check("#settings-modified")
+        self.assertTrue(page.is_visible("#t3-switch_threshold"))
+        page.fill("#prompt-input", "Original shot")
+        page.fill("#seed-input", "314")
+        original, _ = self.submit_image()
+        job = next(iter(self.service._jobs.values()))
+        job.update(status="error", error="Test failure")
+        self.service.publish({"type":"job", "job":job})
+        page.fill("#prompt-input", "Different draft")
+        page.click("#queue-pill")
+        with page.expect_response("**/api/generate") as retry:
+            page.get_by_role("button", name="Retry", exact=True).click()
+        self.assertEqual(retry.value.request.post_data_json, original)
+        self.assertEqual(self.session.submit_task.call_args.args[0]["seed"], 314)
+        self.assertEqual(page.input_value("#prompt-input"), "Different draft")
+        page.get_by_role("button", name="Edit settings", exact=True).click()
+        page.wait_for_function("$('prompt-input').value === 'Original shot'")
+        page.click("#queue-pill")
+        page.click("#clear-finished")
+        self.assertEqual(page.locator(".job-card").count(), 1)
+        self.assertEqual(page.locator(".media-card").count(), 2)
+        self.assertFalse(self.errors)
+
     def test_video_history_queue_and_reconnect(self):
         page = self.page
         for i in range(12):

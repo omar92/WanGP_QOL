@@ -754,6 +754,13 @@ function isModelAvailable(model) {
   return model?.availability?.status === 'available';
 }
 
+function availabilityLabel(model) {
+  const status = model?.availability?.status;
+  if (status === 'available') return 'Installed';
+  if (status === 'partial') return 'Partially installed';
+  return !status || status === 'unknown' ? 'Unknown' : 'Download needed';
+}
+
 function isFastModel(model) {
   return Boolean(
     (model?.accelerated && model.accelerated !== 'none')
@@ -963,6 +970,11 @@ function setMode(mode, name, restoredDraft) {
   renderTaskControls();
   saveDraft();
   const nextModel = restoredDraft?.restored.model || pickDefaultModel();
+  const prior = getActiveModelRecord();
+  if (!restoredDraft && prior?.media_type === mode && nextModel && prior.model_type !== nextModel) {
+    const why = modelCompatibility(prior).missing.join(', ') || 'Preferred model for this task';
+    toast(`Switched to ${state.models.find(m => m.model_type === nextModel)?.name || nextModel} · ${why}`);
+  }
   return selectModel(nextModel, { save: !!restoredDraft });
 }
 
@@ -999,7 +1011,7 @@ function renderActiveModelBar() {
   $('generate-btn').disabled = Boolean(composePrompt().errors.length || enhancing || submitting || uploading || message || (isUpscale() && !upscaleReady) || !state.schemas.has(state.activeModel));
   $('model-picker-btn').title = m?.description || 'Choose a model';
   $('active-model-name').textContent = m?.name || 'Choose model';
-  $('active-model-meta').textContent = m ? (isModelAvailable(m) ? 'Installed' : m.availability?.status === 'partial' ? 'Partial download' : 'Download needed') : '';
+  $('active-model-meta').textContent = m ? availabilityLabel(m) : '';
 }
 
 let previewTimer, previewRequest = 0;
@@ -1768,6 +1780,27 @@ function renderAttachmentChips() {
   if (typeof updateMentionBadgesAndHighlight === 'function') updateMentionBadgesAndHighlight();
 }
 
+function filterSettings() {
+  const query = $('settings-search').value.trim().toLowerCase();
+  const changed = $('settings-modified').checked;
+  const box = $('tier3-fields');
+  let count = 0;
+  for (const field of box.querySelectorAll('.tier3-field')) {
+    const show = (!changed || field.classList.contains('modified')) && field.dataset.search.includes(query);
+    field.classList.toggle('hidden', !show);
+    if (show) count++;
+  }
+  const details = box.querySelector('details');
+  if (details) {
+    const matches = details.querySelectorAll('.tier3-field:not(.hidden)').length;
+    details.classList.toggle('hidden', !matches);
+    if (query || changed) details.open = true;
+    details.querySelector('summary').textContent = `Advanced settings (${matches})`;
+  }
+  $('settings-matches').textContent = query || changed ? (count ? count + ' found' : 'No matching settings') : '';
+}
+$('settings-search').oninput = $('settings-modified').onchange = filterSettings;
+
 function renderInspectorModel(schema) {
   $('tier3-model-label').textContent = schema.name || schema.model_type;
 
@@ -1816,6 +1849,7 @@ function renderInspectorModel(schema) {
     const base = Object.hasOwn(profile.values,field.key) ? profile.values[field.key] : field.default;
     const val = hasOverride ? overrides[field.key] : base;
     const wrap = document.createElement('div');
+    wrap.dataset.search = [field.key, field.label, field.description].join(' ').toLowerCase();
     wrap.className = `tier3-field ${hasOverride ? 'modified' : ''}`;
     const head = document.createElement('div');
     head.className = 'tier3-head';
@@ -1887,6 +1921,7 @@ function renderInspectorModel(schema) {
       else delete state.overridesByModel[tuningKey()];
       saveJson(STORAGE_OVERRIDES, state.overridesByModel);
       updateModifiedBadge(schema.model_type);
+      filterSettings();
       renderActiveModelBar();
     });
     wrap.appendChild(input);
@@ -1911,6 +1946,7 @@ function renderInspectorModel(schema) {
     container.appendChild(details);
   }
   updateModifiedBadge(schema.model_type);
+  filterSettings();
 }
 
 function updateSettingsNavBadge() {
@@ -2080,8 +2116,6 @@ function renderModelPickerList() {
       const caps = model.capabilities || {};
       const badges = [];
       if (!editKind() && !isUpscale() && state.mode === 'image') {
-        if (available) badges.push('<span class="badge ok">Installed</span>');
-        if (model.availability?.status === 'partial') badges.push('<span class="badge warn">Partially installed</span>');
         const limits = model.upscale_limits;
         if (limits) badges.push('<span class="badge">' + (limits.pixels / 1e6).toFixed(2) + (limits.fallback ? ' MP default' : ' MP recommended') + '</span>');
         if (task[0] === 'Outpaint image' && compatible)
@@ -2090,8 +2124,6 @@ function renderModelPickerList() {
       }
       if (editKind()) {
         card.disabled = !compatible;
-        if (available) badges.push('<span class="badge ok">Installed</span>');
-        if (model.availability?.status === 'partial') badges.push('<span class="badge warn">Partially installed</span>');
         if (compatible) {
           badges.push('<span class="badge">' + model.editor.limit + ' images max</span>');
           badges.push('<span class="badge">' + (model.upscale_limits.pixels / 1e6).toFixed(2) + ' MP</span>');
@@ -2099,7 +2131,6 @@ function renderModelPickerList() {
       }
       if (isUpscale()) {
         card.disabled = !compatible;
-        if (available) badges.push('<span class="badge ok">Installed</span>');
         if (compatible) {
           const limits = model.upscale_limits || {pixels:model.max_pixels, width:model.max_width, height:model.max_height};
           const budget = [
@@ -2132,7 +2163,8 @@ function renderModelPickerList() {
       if (caps.video_outpaint || caps.image_outpaint) badges.push('<span class="badge">Outpaint</span>');
       if (caps.loras) badges.push('<span class="badge">LoRA</span>');
       if (model.accelerated && model.accelerated !== 'none') badges.push('<span class="badge ok">Fast</span>');
-      if (!available && !(state.mode === 'image' && !isUpscale() && model.availability?.status === 'partial')) badges.push('<span class="badge warn">Download needed</span>');
+      card.disabled = !compatible;
+      badges.unshift(`<span class="badge ${available ? 'ok' : 'warn'}">${availabilityLabel(model)}</span>`);
       if (!compatible) badges.push(`<span class="badge warn">${escapeHtml(missing.join(', '))}</span>`);
       card.innerHTML = `
         <div class="media-title">${escapeHtml(model.name || model.model_type)}</div>
@@ -2890,6 +2922,75 @@ async function openJobResult(job) {
 }
 
 // Jobs / Queue rendering
+// Recovery is scoped to this page. Never substitute another task's current draft.
+const recovery = new Map();
+const clearedJobs = new Set();
+
+async function queueRequest(snapshot) {
+  const result = await api('api/generate', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(snapshot.payload),
+  });
+  for (const [index, job] of (result.jobs || []).entries()) {
+    const seed = job.seed ?? (snapshot.payload.seed >= 0 ? snapshot.payload.seed + index : -1);
+    recovery.set(job.id, {...snapshot, payload:{...snapshot.payload, seed, batch_size:1}});
+    upsertJob(job);
+  }
+  renderJobs();
+  if (result.error) toast(result.error, 'error');
+  else toast(`Queued ${result.jobs?.length || 1} job(s).`);
+}
+
+async function recoverGeneration(id, retry, adjustment) {
+  const saved = recovery.get(id);
+  if (!saved || submitting) return;
+  const {payload, mode, draft, preset, tuning, overrides} = saved;
+  submitting = true;
+  try {
+    if (retry) {
+      const paths = Object.values(payload.attachments).flat().filter(Boolean);
+      await Promise.all(paths.map(path => api('api/media-meta?path=' + encodeURIComponent(path))));
+      await queueRequest(saved);
+      return;
+    }
+    const restored = structuredClone(draft);
+    restored.values['seed-input'] = String(payload.seed);
+    restored.values['batch-select'] = '1';
+    if (adjustment === '720p') {
+      restored.values['res-tier-select'] = '720p';
+      if (restored.restored) delete restored.restored.resolution;
+    }
+    if (adjustment === 'tile') restored.upscale['upscale-tiled'] = true;
+    restored.restored = {...restored.restored, model:payload.model_type};
+    await setMode(mode, payload.task_name, restored);
+    if (state.activeModel !== payload.model_type || task[0] !== payload.task_name)
+      throw Error('The original task or model is unavailable.');
+    state.presetId = preset;
+    patch = structuredClone(tuning);
+    state.loras = structuredClone(payload.loras);
+    state.overridesByModel[tuningKey()] = structuredClone(overrides);
+    saveJson(STORAGE_OVERRIDES, state.overridesByModel);
+    saveTuning();
+    renderInspectorModel(currentSchema());
+    inputsChanged();
+    showComposer(true);
+    showPanel('settings');
+    toast('Job settings restored. Review inputs before generating.');
+  } catch (err) {
+    toast(err.message, 'error');
+  } finally {
+    submitting = false;
+    renderActiveModelBar();
+  }
+}
+
+$('clear-finished').onclick = () => {
+  for (const job of state.jobs.filter(j => !isActiveJob(j))) {
+    clearedJobs.add(job.id);
+    recovery.delete(job.id);
+  }
+  renderJobs();
+};
+
 function renderJobs() {
   renderLivePreview();
   const active = state.jobs.filter(isActiveJob);
@@ -2904,11 +3005,15 @@ function renderJobs() {
 
   const list = $('job-list');
   list.innerHTML = '';
-  if (!state.jobs.length) {
+  const finished = state.jobs.filter(j => !isActiveJob(j) && !clearedJobs.has(j.id));
+  $('clear-finished').disabled = !finished.length;
+  if (!active.length && !finished.length) {
     list.innerHTML = '<div class="muted">No jobs submitted yet.</div>';
     return;
   }
-  const recent = state.jobs.filter(j => !isActiveJob(j)).slice(0, 8);
+  const recent = finished.slice(0, 8);
+  const retained = new Set([...active, ...recent].map(job => job.id));
+  for (const id of recovery.keys()) if (!retained.has(id)) recovery.delete(id);
   for (const job of [...active, ...recent]) {
     const card = document.createElement('div');
     card.className = 'job-card';
@@ -2920,7 +3025,8 @@ function renderJobs() {
         <strong class="media-title">${escapeHtml(job.model_name || job.model_type)}</strong>
         <span class="badge ${job.status === 'error' ? 'warn' : job.status === 'done' ? 'ok' : ''}">${escapeHtml(job.status)}</span>
       </div>
-      <div class="muted">${escapeHtml(job.status_text || job.phase || '')}</div>
+      <div class="job-context">${escapeHtml([job.task_name, job.seed >= 0 ? 'Seed ' + job.seed : '', job.prompt?.slice(0,100)].filter(Boolean).join(' · '))}</div>
+      <div class="muted">${escapeHtml(job.error || job.status_text || job.phase || '')}</div>
       ${(elapsed || canOpen) ? `<div class="job-meta"><span>${escapeHtml(elapsed)}</span>${canOpen ? '<span class="job-open">View result →</span>' : ''}</div>` : ''}
       ${isActive ? `<div class="progress-bar"><div class="progress-fill" style="width:${Number(job.progress || 0)}%"></div></div>` : ''}
     `;
@@ -2948,48 +3054,26 @@ function renderJobs() {
         api(`api/jobs/${job.id}/cancel`, { method: 'POST' }).catch((err) => toast(err.message, 'error'));
       });
       card.appendChild(cancelBtn);
-    } else if (job.status === 'error') {
-      const errText = `${job.error || ''} ${job.status_text || ''}`.toLowerCase();
+    } else if (['error','cancelled'].includes(job.status) && recovery.has(job.id)) {
       const row = document.createElement('div');
       row.className = 'job-actions';
-      if (/(out of memory|oom|cuda|vram|allocation|memory|too large|exceeds)/.test(errText)) {
-        if (isUpscale() && !$('upscale-tiled').checked) {
-          const tileBtn = document.createElement('button');
-          tileBtn.type = 'button';
-          tileBtn.className = 'small-btn';
-          tileBtn.textContent = 'Enable tiled upscale';
-          tileBtn.addEventListener('click', () => {
-            $('upscale-tiled').checked = true;
-            renderUpscaleControls();
-            saveDraft();
-            renderReadout();
-            toast('Enabled tiled upscale.');
-          });
-          row.appendChild(tileBtn);
-        } else if ($('res-tier-select').value === '1080p') {
-          const downBtn = document.createElement('button');
-          downBtn.type = 'button';
-          downBtn.className = 'small-btn';
-          downBtn.textContent = 'Switch to 720p';
-          downBtn.addEventListener('click', () => {
-            $('res-tier-select').value = '720p';
-            clearExactSize();
-            saveDraft();
-            renderReadout();
-            toast('Switched size to 720p.');
-          });
-          row.appendChild(downBtn);
-        }
+      const actions = [['Edit settings', false], ['Retry', true]];
+      const saved = recovery.get(job.id);
+      if (/out of memory|oom|cuda|vram|allocation|memory|too large|exceeds/i.test(job.error || job.status_text)) {
+        if (saved.draft.upscale && !saved.draft.upscale['upscale-tiled'])
+          actions.push(['Enable tiled upscale', false, 'tile']);
+        else if (saved.draft.values['res-tier-select'] === '1080p')
+          actions.push(['Switch to 720p', false, '720p']);
       }
-      if (!$('generate-btn').disabled && !submitting) {
-        const retryBtn = document.createElement('button');
-        retryBtn.type = 'button';
-        retryBtn.className = 'small-btn';
-        retryBtn.textContent = 'Retry';
-        retryBtn.addEventListener('click', () => submitGeneration());
-        row.appendChild(retryBtn);
+      for (const [label, retry, adjustment] of actions) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'small-btn';
+        button.textContent = label;
+        button.onclick = () => recoverGeneration(job.id, retry, adjustment);
+        row.appendChild(button);
       }
-      if (row.children.length) card.appendChild(row);
+      card.appendChild(row);
     }
     list.appendChild(card);
   }
@@ -3315,17 +3399,10 @@ async function submitGeneration() {
     if (composePrompt().errors.length) return toast('Repair broken mentions before generating.', 'error');
     if (!$('neg-prompt-input').disabled)
       payload.negative_prompt = [...new Set([payload.negative_prompt, patch.prompts.negative_prompt].map(s=>s?.trim()).filter(Boolean))].join(' ');
-    const res = await api('api/generate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
+    saveDraft();
+    await queueRequest(structuredClone({payload, mode:state.mode, draft:drafts[task[0]],
+      preset:state.presetId, tuning:patch, overrides:state.overridesByModel[tuningKey()] || {}}));
     recordPromptHistory(historyEntry);
-    for (const job of res.jobs || []) {
-      upsertJob(job);
-    }
-    if (res.error) toast(res.error, 'error');
-    else toast(`Queued ${res.jobs?.length || 1} job(s).`);
   } catch (err) {
     toast(err.message, 'error');
   } finally {
@@ -3340,6 +3417,9 @@ function upsertJob(job) {
   if (idx >= 0 && (job.status === 'queued' ||
       (state.jobs[idx].status === 'cancelling' && job.status === 'running'))) return;
   if (idx >= 0 && ['running', 'cancelling'].includes(job.status)) job.preview = state.jobs[idx].preview;
+  if (job.status === 'error') toast(job.error || 'Generation failed', 'error', [
+    {label:'View queue', onClick:() => showPanel('queue')},
+  ]);
   if (!isActiveJob(job)) job.finished_at ??= Date.now() / 1000;
   if (job.status === 'done' && ['image', 'video'].includes(job.media_type) && $('follow').checked) compareItem = null;
   if (idx >= 0) state.jobs[idx] = job;
@@ -5919,7 +5999,7 @@ function renderEditor() {
   }[kind];
   $('prompt-input').placeholder = swap ? 'Describe who to replace or build the prompt above…' :
     kind === 'layers' ? 'Optional layer instructions…' : kind === 'matting' ? 'Fixed background removal prompt' : 'What should change?';
-  const availability = isModelAvailable(model) ? 'Installed' : model?.availability?.status === 'partial' ? 'Partially installed · files needed' : 'Download needed';
+  const availability = availabilityLabel(model);
   $('editor-model').textContent = !editor?.route ? 'Choose an editor' :
     [availability, swap ? '6 steps · CFG 1 · Viggle Turbo' : editor.route.includes('V') ? 'Control image' : 'Original aspect',
       verifiedRefLimit(model) ? `${refs.length}/${verifiedRefLimit(model)} images` : `${refs.length} images`,

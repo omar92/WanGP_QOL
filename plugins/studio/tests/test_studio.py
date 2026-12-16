@@ -49,6 +49,7 @@ class StudioTests(TestCase):
             "model_type": "example", "seed": 42, "batch_size": 2, "preset_id": "example",
             "image_controls": {"repeat_generation": 4, "batch_size": 4},
         })
+        self.assertEqual([j["seed"] for j in result["jobs"]], [42, 43])
         calls = self.session.submit_task.call_args_list
         self.assertEqual([(c.args[0]["seed"], c.args[0]["batch_size"], c.args[0]["repeat_generation"])
                           for c in calls], [(42, 1, 1), (43, 1, 1)])

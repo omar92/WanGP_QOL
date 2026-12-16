@@ -465,6 +465,7 @@
         <section class="inspector-section" id="queue-section">
           <div class="section-head">
             <h3>Queue</h3>
+            <button type="button" class="small-btn" id="clear-finished" disabled>Clear finished</button>
             <span class="muted" id="queue-summary">Idle</span>
           </div>
           <div class="job-list" id="job-list"></div>
@@ -501,6 +502,11 @@
             </div>
           </div>
           <p class="helper-note">Changes here are remembered per model when you switch models.</p>
+          <div class="settings-filter">
+            <input id="settings-search" type="search" placeholder="Search model settings" aria-label="Search model settings">
+            <label><input type="checkbox" id="settings-modified"> Modified only</label>
+            <small id="settings-matches" role="status" class="muted"></small>
+          </div>
           <div id="tier3-fields" class="tier3-fields"></div>
         </section>
       </aside>
