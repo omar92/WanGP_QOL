@@ -47,7 +47,7 @@ Studio is organized as a focused 3-column workspace (with collapsible sidebars a
   - Live preview during generation for every media type WanGP provides frames for — image, video (frame strip or looping TinyVAE MP4 clip), and SVG post-processor previews (`Follow generation` toggle + clickable mini preview if browsing history while generating).
   - Interactive image **zoom / pan**, `100%` / `Fit`, **Focus mode** (`Space` / `Esc`), and **Full size** lightbox (`Enter`).
   - **Compare** mode (persistent floating Compare banner, side-by-side or draggable wipe **Slider**, and quick exit).
-  - Clean unified action bars under Preview & inside Lightbox (`Extend`/`Animate`, `Edit ▾`, `Tools ▾`, `Load settings`, `Compare`, `Full size`, `Delete`).
+  - Clean unified action bars under Preview & inside Lightbox (`Extend`/`Animate`, `Edit`, `Enhance`, `Load settings`, `More`, `Details`, `Delete`).
   - Filterable **History** strip or expandable **Grid** view (`Grid` / `Strip` toggle, **Select** multi-select mode, `☆` Favorites only, server-backed search by prompt/model/filename/task across the full gallery, filter by media type, `Showing N of M` count, and **Load more** pagination), with card type icons, hover quick-actions (`☆/★` favorite, `⇔` compare, `⋮` actions menu), and right-click / long-press context menus.
 - **Right — Inspector** (collapsed by default on first visit; state persisted in `localStorage`):
   - **Settings** tab: Active preset summary, **Creative LoRAs** (with per-LoRA strength sliders), and **Model settings** (core settings upfront + collapsible **Advanced settings** section that auto-expands when modified, with per-model overrides memory).
