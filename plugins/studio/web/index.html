@@ -409,6 +409,7 @@
               <button type="button" role="menuitem" class="remix-btn" title="Copy only prompt and seed without changing your current task">Reuse prompt &amp; seed</button>
               <button type="button" role="menuitem" data-video-action="upscale">Upscale resolution</button>
               <button type="button" role="menuitem" data-video-action="interpolate">Interpolate frames</button>
+              <button type="button" role="menuitem" data-video-action="export">Export copy…</button>
             </div>
           </div>
           <button type="button" class="small-btn restore-image hidden" title="Load the prompt, model and settings that made this">Recreate this</button>
@@ -680,6 +681,7 @@
               <button type="button" role="menuitem" data-video-action="variation">Variations</button>
               <button type="button" role="menuitem" data-video-action="upscale">Upscale resolution</button>
               <button type="button" role="menuitem" data-video-action="interpolate">Interpolate frames</button>
+              <button type="button" role="menuitem" data-video-action="export">Export copy…</button>
             </div>
           </div>
           <a id="lb-download-link" class="small-btn" download>Download</a>
@@ -765,6 +767,20 @@
   </dialog>
 
   <!-- Quick Crop & Resize Dialog -->
+  <dialog id="video-export" class="studio-dialog upscale-dialog" aria-labelledby="export-title">
+    <div class="dialog-head"><h1 id="export-title">Export copy</h1>
+      <button class="small-btn" data-close-dialog="video-export">Close</button></div>
+    <form class="frame-body" id="export-form">
+      <label>Format<select id="export-preset"></select></label>
+      <div role="status" id="export-note"></div>
+      <details id="export-advanced"><summary>Advanced</summary>
+        <label>H.264 quality (CRF, lower means higher quality)
+          <input type="number" id="export-quality" min="12" max="35" placeholder="Use preset"></label></details>
+      <div class="frame-row"><a id="export-original" download>Download original</a>
+        <button id="export-run" class="primary-btn">Save to History</button></div>
+    </form>
+  </dialog>
+
   <dialog id="video-cut" class="studio-dialog" aria-labelledby="cut-title">
     <div class="dialog-head"><h1 id="cut-title">Crop, resize &amp; trim</h1>
       <button type="button" class="small-btn" data-close-dialog="video-cut">Close</button></div>

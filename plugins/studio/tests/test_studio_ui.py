@@ -398,6 +398,21 @@ class StudioBrowserTests(TestCase):
         page.locator(".media-card", has_text="-trim-").wait_for()
         self.assertFalse(self.errors)
 
+    def test_video_export(self):
+        page = self.page
+        (Path(self.service.outputs_dir()) / "scene.mp4").write_bytes(self.clip.video)
+        page.reload()
+        page.locator(".media-card", has_text="scene.mp4").click(button="right")
+        page.locator("#card-context-menu button", has_text="Export copy").click()
+        page.wait_for_function("!$('export-run').disabled")
+        self.assertEqual(page.locator("#export-preset option[value=audio]").count(), 0)
+        page.select_option("#export-preset", "small")
+        with page.expect_response("**/api/video/export") as result:
+            page.click("#export-run")
+        self.assertEqual(result.value.request.post_data_json["preset"], "small")
+        page.locator(".media-card", has_text="-export-").wait_for()
+        self.assertFalse(self.errors)
+
     def test_frame_picker(self):
         page = self.page
         (Path(self.service.outputs_dir()) / "frames.mp4").write_bytes(self.clip.video)

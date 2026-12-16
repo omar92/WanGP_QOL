@@ -59,6 +59,13 @@ class GenerateRequest(BaseModel):
     video_outpaint_margins: str = ""
 
 
+class VideoExport(BaseModel):
+    path: str
+    revision: str
+    preset: str = ""
+    quality: int | None = Field(default=None, ge=12, le=35)
+
+
 class VideoCut(BaseModel):
     path: str
     revision: str
@@ -313,6 +320,14 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
         except FileNotFoundError as error:
             raise HTTPException(404, str(error)) from None
         return FileResponse(file, filename=file.name if download else None, headers={"Cache-Control": "no-cache"})
+
+    @app.post("/api/video/export-options")
+    async def export_options(request: VideoExport):
+        return await submit(lambda spec: service.export_options(spec["path"], spec["revision"]), request)
+
+    @app.post("/api/video/export")
+    async def export_video(request: VideoExport):
+        return await submit(service.export_video, request)
 
     @app.post("/api/video/cut")
     async def cut_video(request: VideoCut):

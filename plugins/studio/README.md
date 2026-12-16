@@ -271,6 +271,10 @@ Enable **Also interpolate frames** or **Also upscale resolution** to add the oth
 
 A and B show dimensions and FPS. **Audio B** cycles through muted, A and B. **Time** matches elapsed seconds and compensates for recorded direct trim offsets. Toggle **Relative** to compare progress through different lengths. This aligns progress, not scene content. **Loop** repeats the shared segment. **Fit** cycles through linked 2× and 4× zoom. The slider requires matching aspect ratios.
 
+### Export a shareable copy
+
+Use **Tools → Export copy** or the History menu. Compatible, High quality and Smaller MP4 use H.264. Advanced allows CRF 12–35. Silent MP4 drops audio. Animated GIF takes the first 15 seconds at 12 fps and up to 640 pixels wide. Audio only extracts the first soundtrack to WAV. Availability depends on input tracks, HDR and installed encoders. Download original keeps the original file bytes.
+
 ## Shortcuts
 
 | Key or gesture | Action |
@@ -343,6 +347,7 @@ For **AI Upscale**, send `task_name="AI Upscale"`, `model_type`, `attachments.im
 | `GET /api/jobs` / `POST /api/jobs/{job_id}/cancel` | Lists active/recent jobs or cancels a running job |
 | `GET /api/gallery` / `GET /api/reference-uploads` | Lists outputs (`limit`, `q`, `kind`) with cached image/video/audio metadata (`dimensions`, `duration_s`, `fps`, `frames`), `.studio-sources` `lineage`, `total`, `filtered_total`, `has_more`, or uploaded reference images |
 | `POST /api/gallery/frame-times`, `POST /api/gallery/save-frame` | Read presentation timestamps or save a selected PNG with its source link. Supply path, revision and timestamp for saving. |
+| `POST /api/video/export-options`, `POST /api/video/export` | Check available formats or queue an export from the selected file revision |
 | `POST /api/video/cut` | Queue one crop, trim and resize render from a revision-checked video |
 | `GET /api/video/details` | Inspect a gallery video by path and revision using ffprobe |
 | `GET /api/media-meta` | Safely probes and returns cached `dimensions`, `duration_s`, `fps`, and `frames` for an output or upload path |

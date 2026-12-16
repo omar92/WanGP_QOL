@@ -1784,6 +1784,27 @@ class StudioTests(TestCase):
             self.assertEqual(settings["resolution"], "80x80")
             self.assertEqual(settings["seed"], 42)
             self.assertEqual(service.image_settings(result.name, str(result.stat().st_mtime_ns))["recipe"]["start"], .5)
+            options = client.post("/api/video/export-options", json=spec).json()["choices"]
+            self.assertEqual(set(options), {"compatible","quality","small","silent","audio","gif"})
+            for preset in options:
+                req = dict(path=path.name, revision=spec["revision"], preset=preset)
+                export = client.post("/api/video/export", json=req)
+                jid = export.json()["jobs"][0]["id"]
+                for _ in range(100):
+                    done = service._jobs[jid]
+                    if done["status"] != "running":
+                        break
+                    time.sleep(.1)
+                self.assertEqual(done["status"], "done", done)
+                copy = Path(done["outputs"][0])
+                subprocess.run([service._ffmpeg_bin(), "-v", "error", "-xerror", "-i", str(copy),
+                                "-f", "null", "-"], check=True)
+                if preset not in ("audio", "gif"):
+                    meta = service._probe_media_meta(copy)
+                    self.assertEqual(meta["has_audio"], preset != "silent")
+                    self.assertAlmostEqual(meta["duration_s"], 2, places=1)
+                self.assertEqual(service.image_settings(copy.name, str(copy.stat().st_mtime_ns))["recipe"]["preset"], preset)
+            self.assertEqual(before, client.get("/api/file", params=dict(path=path.name, download=True)).content)
             self.assertEqual(before, path.read_bytes())
 
     def test_verified_video_copy_and_details(self):

@@ -4,6 +4,11 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.42.0 (2026-12-16)
+
+- Added export presets, optional CRF, encoder checks and Recreate. Original download remains unchanged.
+- Tests decode all six output formats, check audio, compare original bytes and drive export from History.
+
 ## v0.41.0 (2026-12-16)
 
 - Added video A/B details, audio selection, shared looping, linked zoom and proportional playback. Align direct trim results to their parent and avoid wipes for differing aspect ratios.

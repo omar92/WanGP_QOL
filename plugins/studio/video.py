@@ -79,7 +79,7 @@ def supports_encoder(ffmpeg: str, codec: str) -> bool:
 
 
 def render_copy(ffmpeg: str, args: list[str], destination: Path, cancelled: Event,
-                *, timeout: float = 1800, expected_size=None, audio_tracks=None) -> dict:
+                *, timeout: float = 1800, expected_size=None, audio_tracks=None, audio_only=False) -> dict:
     """Only internal argument lists and fresh names are accepted by callers."""
     if cancelled.is_set():
         raise InterruptedError("Cancelled")
@@ -103,7 +103,14 @@ def render_copy(ffmpeg: str, args: list[str], destination: Path, cancelled: Even
             if proc.returncode:
                 raise ValueError(error.decode(errors="replace")[-500:] or "Video processing failed.")
         stat = temp.stat()
-        info = inspect_video(temp, str(stat.st_mtime_ns), stat.st_size)
+        if audio_only:
+            import wave
+            with wave.open(str(temp), "rb") as wav:
+                if not wav.getnframes():
+                    raise ValueError("Empty audio output.")
+                info = {"duration": wav.getnframes() / wav.getframerate()}
+        else:
+            info = inspect_video(temp, str(stat.st_mtime_ns), stat.st_size)
         if expected_size and list(expected_size) != info["display_size"]:
             raise ValueError("Video dimensions differ from the requested size.")
         if audio_tracks is not None and len(info["audio"]) != audio_tracks:

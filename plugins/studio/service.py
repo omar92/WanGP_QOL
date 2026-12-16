@@ -2494,6 +2494,10 @@ class StudioService:
         path, kind = self._gallery_media(name, revision)
         sources = self._read_sources(path)
         pp = sources.get("postprocess") if isinstance(sources.get("postprocess"), dict) else None
+        if sources.get("export_video"):
+            spec = sources["export_video"]
+            self._gallery_media(spec["path"], spec["revision"], ("video",))
+            return {"kind": "export_video", "recipe": spec}
         if sources.get("crop_video"):
             spec = sources["crop_video"]
             self._gallery_media(spec["path"], spec["revision"], ("video",))
@@ -2764,6 +2768,56 @@ class StudioService:
                     destination.with_suffix(".json").unlink(missing_ok=True)
                 raise
         return destination
+
+    def export_options(self, name, revision):
+        info = self.video_details(name, revision)
+        exe = self._ffmpeg_bin()
+        audio = bool(info["audio"])
+        hdr = info["video"].get("color_transfer") in ("smpte2084", "arib-std-b67")
+        choices = {}
+        if not hdr and supports_encoder(exe, "libx264"):
+            choices.update(compatible="Compatible MP4", quality="High quality MP4", small="Smaller MP4")
+            if audio:
+                choices["silent"] = "Silent MP4"
+        if not hdr and supports_encoder(exe, "gif"):
+            choices["gif"] = "Animated GIF"
+        if audio:
+            choices["audio"] = "Audio only (WAV)"
+        return {"choices": choices, "warnings": info["warnings"]}
+
+    def export_video(self, spec):
+        name, revision, preset = spec["path"], spec["revision"], spec["preset"]
+        path, _ = self._gallery_media(name, revision, ("video",))
+        options = self.export_options(name, revision)["choices"]
+        if preset not in options:
+            raise ValueError("Choose a supported export preset.")
+        info = self.video_details(name, revision)
+        w, h = info["display_size"]
+        args = ["-protocol_whitelist", "file", "-i", str(path)]
+        links = {"task": options[preset], "video_source": name, "export_video": spec}
+        if preset in ("gif", "audio"):
+            audio = preset == "audio"
+            ext = ".wav" if audio else ".gif"
+            if audio:
+                args += ["-map", "0:a:0", "-vn", "-c:a", "pcm_s16le"]
+            else:
+                args += ["-map", "0:V:0", "-an", "-t", "15", "-vf",
+                         "fps=12,scale=w='min(iw,640)':h=-1:flags=lanczos", "-loop", "0"]
+            def render(stop):
+                destination = path.parent / f"{path.stem[:60]}-export-{uuid.uuid4().hex[:10]}{ext}"
+                render_copy(self._ffmpeg_bin(), args, destination, stop, audio_only=audio)
+                return destination
+        else:
+            crf = spec.get("quality") or {"compatible": 20, "quality": 16, "small": 28, "silent": 20}[preset]
+            width, height = w + w % 2, h + h % 2
+            args += ["-map", "0:V:0", "-vf", f"pad={width}:{height}", "-c:v", "libx264",
+                     "-pix_fmt", "yuv420p", "-crf", str(crf), "-movflags", "+faststart"]
+            tracks = 0 if preset == "silent" else len(info["audio"])
+            args += ["-map", "0:a", "-c:a", "aac"] if tracks else ["-an"]
+            def render(stop):
+                return self._video_copy(path, dict(spec, output_width=width, output_height=height),
+                                        args, tracks, stop, "export")
+        return self._queue_local(name, options[preset], name, render, links)
 
     def crop_video(self, spec):
         path, _ = self._gallery_media(spec["path"], spec["revision"], ("video",))

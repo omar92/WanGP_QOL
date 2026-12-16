@@ -1239,6 +1239,9 @@ dialog.mask-dialog { width: min(960px, 95vw); }
 #mask-base-canvas { display: block; max-width: 100%; max-height: 62vh; width: auto; height: auto; }
 #mask-draw-canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; opacity: .72; }
 
+#export-original { color:var(--accent); }
+#export-advanced label { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+#export-quality { width:115px; }
 #cut-stage { position:relative; margin:auto; max-width:100%; overflow:hidden; }
 #cut-video { display:block; width:100%; }
 #cut-box { position:absolute; cursor:move; touch-action:none; border:2px solid white; box-shadow:0 0 0 2000px #0009; }

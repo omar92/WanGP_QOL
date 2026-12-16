@@ -2536,6 +2536,7 @@ function openCardContextMenu(item, x, y) {
       { label: 'Choose frame…', fn: () => chooseFrame(item) },
       { label: 'Use last frame → Animate', disabled: !modelsForMode('video').some(m => m.capabilities.start_frame), fn: () => useLastFrame(item) },
       { label: 'Upscale resolution', fn: () => openUpscaleDialog(item) },
+      { label: 'Export copy…', fn: () => openExport(item) },
       { label: 'Interpolate frames', fn: () => openUpscaleDialog(item, null, 'interpolate') },
     );
   }
@@ -3722,6 +3723,8 @@ async function imageAction(button, isVariation = false, explicitItem = null, for
         },
       }] : [];
       toast('Moved “' + item.name + '” to trash.', 'info', undoActions);
+    } else if (data.kind === 'export_video') {
+      await openExport(data.recipe, data.recipe);
     } else if (data.kind === 'crop_video') {
       if (isVariation) return toast('Open the source to create a variation.');
       await openCut(data.recipe, data.recipe);
@@ -4840,7 +4843,7 @@ function setupWorkspace() {
   };
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') closeCardContextMenu();
-    if ($('frame-picker').open || $('video-cut').open) return;
+    if ($('frame-picker').open || $('video-cut').open || $('video-export').open) return;
     if ($('lightbox').open && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (e.target.closest('input,textarea,select,video,audio,[contenteditable]')) return;
       if (['ArrowLeft', 'ArrowRight'].includes(e.key)) {
@@ -5953,6 +5956,7 @@ function setupActionMenus() {
       if (action === 'edit') sendVideoToTask(item, 'Edit a video', 'video_guide');
       else if (action === 'outpaint') sendVideoToTask(item, 'Outpaint a video', 'video_guide');
       else if (action === 'remake') sendVideoToTask(item, 'Remake a video', 'video_guide');
+      else if (action === 'export') openExport(item);
       else if (action === 'cut') openCut(item);
       else if (action === 'frames') chooseFrame(item, inLightbox);
       else if (action === 'grab-frame') grabVideoFrame(item, inLightbox, 'animate');
@@ -6705,6 +6709,55 @@ async function sendVideoToTask(item, taskName, slot, clearOthers = true) {
   inputsChanged();
   if ($('lightbox').open) $('lightbox').close();
   $('prompt-input').focus();
+}
+
+async function openExport(item, recipe) {
+  const dialog = $('video-export'), select = $('export-preset'), note = $('export-note');
+  const run = $('export-run'), quality = $('export-quality');
+  const send = (route, settings={}) => api('api/video/' + route, {method:'POST',
+    headers:{'Content-Type':'application/json'}, body:JSON.stringify({path:item.path,revision:item.revision,...settings})});
+  $('export-form').reset();
+  $('export-advanced').open = false;
+  $('export-advanced').hidden = true;
+  $('export-original').href = 'api/file?download=true&path=' + encodeURIComponent(item.path);
+  select.replaceChildren();
+  run.disabled = true;
+  note.textContent = 'Checking encoders…';
+  dialog.showModal();
+  const messages = {
+    compatible:'H.264 with AAC audio where present. Re-encoded for sharing.',
+    quality:'Higher quality, usually a larger file. Re-encoded with H.264.',
+    small:'More compression. Some detail may be lost. File size depends on the source.',
+    gif:'First 15 seconds, up to 640 pixels wide, 12 fps, no sound. Colors are limited.',
+    silent:'Removes all audio. Re-encodes the video as H.264.',
+    audio:'Extracts the first audio track as uncompressed WAV. No video.'
+  };
+  try {
+    const {choices,warnings} = await send('export-options');
+    if (!dialog.open) return;
+    select.replaceChildren(...Object.entries(choices).map(([id,title]) => new Option(title,id)));
+    if (recipe) select.value = recipe.preset;
+    select.onchange = () => {
+      quality.value = '';
+      quality.disabled = !select.value || ['gif','audio'].includes(select.value);
+      $('export-advanced').hidden = quality.disabled;
+      note.textContent = [messages[select.value] || 'No supported preset selected.',...warnings].join(' ');
+      run.disabled = !select.value;
+    };
+    select.onchange();
+    quality.value = recipe?.quality ?? '';
+    $('export-form').onsubmit = async e => {
+      e.preventDefault();
+      run.disabled = true;
+      try {
+        const result = await send('export',{preset:select.value,quality:quality.disabled ? null : Number(quality.value)||null});
+        for (const job of result.jobs) upsertJob(job);
+        dialog.close();
+        if ($('lightbox').open) $('lightbox').close();
+        toast('Export queued. The new copy will appear in History.');
+      } catch (err) { note.textContent = err.message; run.disabled = false; }
+    };
+  } catch (err) { note.textContent = err.message; }
 }
 
 const cutDestinations = new Map();
