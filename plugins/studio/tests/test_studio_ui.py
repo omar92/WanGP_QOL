@@ -877,6 +877,19 @@ class StudioBrowserTests(TestCase):
             self.assertEqual(page.input_value('#prompt-input'), before)
         self.assertFalse(self.errors)
 
+    def test_startup_with_saved_prompt_references(self):
+        page = self.page
+        page.evaluate("""recordPromptHistory({text:'Use @Image1', task:'Edit with references',
+                         refs:[{name:'first.png', path:'first.png', label:'Bag'}]})""")
+        for suffix in ("?embedded=1", ""):
+            page.goto(page.url.split("?")[0] + suffix)
+            page.wait_for_function("window.state?.activeModel && document.querySelectorAll('.media-card').length === 2")
+            page.locator(".mode-tab[data-mode='image']").click()
+            page.select_option("#task", label="Edit with references")
+            page.click("#prompt-history-btn")
+            self.assertIn("Restore with references", page.inner_text("#prompt-history-list"))
+            self.assertFalse(self.errors)
+
     def test_saved_bindings_and_sets(self):
         page = self.page
         page.locator(".mode-tab[data-mode='image']").click()

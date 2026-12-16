@@ -4,6 +4,11 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.35.1 (2026-12-16)
+
+- Fixed Studio startup when a saved prompt contains image references. Prompt History now waits for task selection so the model picker, media History and other controls can load.
+- Added a browser regression for embedded and standalone startup with saved references and switching back to the matching task.
+
 ## v0.35.0 (2026-12-16)
 
 - Split video enhancement into Upscale resolution and Interpolate frames across Preview, Lightbox and History. Filter by native type, keep independent settings and route Recreate to the saved tool.

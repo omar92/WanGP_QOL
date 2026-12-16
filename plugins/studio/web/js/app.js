@@ -3280,7 +3280,7 @@ function renderPromptHistory() {
     };
     btn.onclick = () => recall(false);
     menu.appendChild(btn);
-    if (refs.length && entry.task === task[0] && mentionsEnabledForTask()) {
+    if (refs.length && task && entry.task === task[0] && mentionsEnabledForTask()) {
       const restore = btn.cloneNode(false);
       restore.textContent = 'Restore with references · ' + refs.map(r => r.label || r.name || r.path).join(', ');
       restore.onclick = async () => {
@@ -4050,7 +4050,7 @@ function bindEvents() {
     }
   });
   $('shortcuts-btn').addEventListener('click', () => $('shortcuts-dialog').showModal());
-  renderPromptHistory();
+  // Prompt history needs the selected task. renderTaskControls populates it after startup.
   // Lightbox actions
   $('lb-remix-btn').addEventListener('click', () => reusePromptAndSeed(state.lightboxItem));
   $('lb-prev-btn').addEventListener('click', () => {
