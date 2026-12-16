@@ -4,6 +4,11 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.41.0 (2026-12-16)
+
+- Added video A/B details, audio selection, shared looping, linked zoom and proportional playback. Align direct trim results to their parent and avoid wipes for differing aspect ratios.
+- Extended playback regressions for audio, zoom and timing controls.
+
 ## v0.40.0 (2026-12-16)
 
 - Added optional combined video upscaling and interpolation, separate parameter sets and a combined estimate. Preserve the single-tool request and save both processors for Recreate.

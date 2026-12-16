@@ -40,7 +40,7 @@ Update the relevant row when work starts, pauses or finishes. Use **Planned**, *
 | 4 | [Find and reuse the right frame](#phase-4) | In review | 0.38.0 | [Checks and scope](CHANGELOG.md#v0380-2026-12-16) |
 | 5 | [Crop, resize and trim together](#phase-5) | In review | 0.39.0 | [Checks and scope](CHANGELOG.md#v0390-2026-12-16) |
 | 6 | [Enhance picture and motion together](#phase-6) | In review | 0.40.0 | [Checks and scope](CHANGELOG.md#v0400-2026-12-16) |
-| 7 | [Compare the same moment](#phase-7) | Planned | - | - |
+| 7 | [Compare the same moment](#phase-7) | In review | 0.41.0 | [Checks and scope](CHANGELOG.md#v0410-2026-12-16) |
 | 8 | [Export a shareable copy](#phase-8) | Planned | - | - |
 | 9 | [Make music and sound effects](#phase-9) | Planned | - | - |
 | 10 | [Reuse voices and preserve scripts](#phase-10) | Planned | - | - |

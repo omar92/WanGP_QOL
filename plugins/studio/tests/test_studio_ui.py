@@ -586,6 +586,17 @@ class StudioBrowserTests(TestCase):
         self.assertFalse(page.locator("#compare-mode-btn").is_hidden())
         self.assertFalse(page.locator("#video-compare-bar").is_hidden())
 
+        page.click("#compare-audio")
+        self.assertTrue(page.evaluate("Array.from(document.querySelectorAll('#preview video')).every(v=>v.muted)"))
+        page.click("#compare-audio")
+        self.assertTrue(page.evaluate("!document.querySelector('#preview video').muted"))
+        page.click("#compare-zoom")
+        self.assertTrue(page.evaluate("Array.from(document.querySelectorAll('#preview video')).every(v=>v.style.transform==='scale(2)')"))
+        for selector in ("#compare-relative", "#compare-loop"):
+            page.click(selector)
+            self.assertEqual(page.get_attribute(selector, "aria-pressed"), "true")
+            page.click(selector)
+
         # Direct seek on either video syncs the other live (via seeking) and both ways.
         page.evaluate("""() => {
           const [v1, v2] = document.querySelectorAll('#preview .image-frame > video');

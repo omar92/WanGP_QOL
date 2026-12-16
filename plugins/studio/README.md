@@ -267,6 +267,10 @@ Choose **Crop, resize & trim** from Edit or History. Drag the rectangle or its l
 
 Enable **Also interpolate frames** or **Also upscale resolution** to add the other tool to one native job. Each tool remembers its submitted settings. Face refinement stays separate. If a combination is unsupported, uncheck the second tool and use two passes. `POST /api/postprocess` accepts an optional `secondary` object with `process_id` and `parameters` for videos.
 
+### Compare video timing
+
+A and B show dimensions and FPS. **Audio B** cycles through muted, A and B. **Time** matches elapsed seconds and compensates for recorded direct trim offsets. Toggle **Relative** to compare progress through different lengths. This aligns progress, not scene content. **Loop** repeats the shared segment. **Fit** cycles through linked 2× and 4× zoom. The slider requires matching aspect ratios.
+
 ## Shortcuts
 
 | Key or gesture | Action |

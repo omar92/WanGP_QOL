@@ -4223,6 +4223,21 @@ function syncVideoPair(v1, v2) {
   let scrubbing = false;
   let destroyed = false;
 
+  const audio = $('compare-audio'), relative = $('compare-relative'), loop = $('compare-loop'), zoomBtn = $('compare-zoom');
+  const before = compareItem, after = previewItem;
+  const offsets = new Map([[v1, after?.lineage?.source === before?.path ? after.lineage.trim_offset || 0 : 0],
+                           [v2, before?.lineage?.source === after?.path ? before.lineage.trim_offset || 0 : 0]]);
+  const duration = v => Number.isFinite(v.duration) ? Math.max(0,v.duration-offsets.get(v)) : 0;
+  let proportional = false, repeating = false, magnification = 1;
+  const factor = v => proportional && duration(v2) && duration(v1) ? duration(v)/duration(v2) : 1;
+  const elapsed = v => Math.max(0,(v.currentTime-offsets.get(v))/factor(v));
+  const position = (v,t) => offsets.get(v) + t*factor(v);
+  const aligned = (src,dst) => position(dst,elapsed(src));
+  audio.textContent = 'Audio B';
+  relative.textContent = offsets.get(v1) || offsets.get(v2) ? 'Trim aligned' : 'Time';
+  relative.title = 'Switch between matching seconds and matching relative progress';
+  zoomBtn.textContent = 'Fit';
+  for (const btn of [relative,loop]) btn.setAttribute('aria-pressed','false');
   v1.muted = true;
   v2.muted = false;
 
@@ -4257,9 +4272,9 @@ function syncVideoPair(v1, v2) {
     if (destroyed) return;
     const d1 = Number.isFinite(v1.duration) && v1.duration > 0 ? v1.duration : 0;
     const d2 = Number.isFinite(v2.duration) && v2.duration > 0 ? v2.duration : 0;
-    const maxDur = Math.max(d1, d2);
+    const maxDur = d1 && d2 ? (proportional ? duration(v2) : Math.min(duration(v1),duration(v2))) : 0;
     const active = !v2.paused ? v2 : (!v1.paused ? v1 : v2);
-    const cur = Math.max(0, active.currentTime || 0);
+    const cur = elapsed(active);
     if (seekInput) {
       seekInput.max = String(maxDur > 0 ? maxDur : 1);
       if (!scrubbing) seekInput.value = String(maxDur > 0 ? Math.min(cur, maxDur) : 0);
@@ -4281,6 +4296,37 @@ function syncVideoPair(v1, v2) {
   const ac = new AbortController();
   const sig = { signal: ac.signal };
 
+  audio.addEventListener('click', () => {
+    const side = !v2.muted ? 'Off' : !v1.muted ? 'B' : 'A';
+    v1.muted = side !== 'A';
+    v2.muted = side !== 'B';
+    audio.textContent = 'Audio ' + side;
+  }, sig);
+  relative.addEventListener('click', () => {
+    proportional = !proportional;
+    relative.textContent = proportional ? 'Relative' : offsets.get(v1) || offsets.get(v2) ? 'Trim aligned' : 'Time';
+    relative.setAttribute('aria-pressed', String(proportional));
+    setVideoTime(v1,aligned(v2,v1));
+    matchRate(v2,v1);
+    updateBar();
+  }, sig);
+  loop.addEventListener('click', () => {
+    repeating = !repeating;
+    loop.setAttribute('aria-pressed',String(repeating));
+  }, sig);
+  zoomBtn.addEventListener('click', () => {
+    magnification = magnification === 4 ? 1 : magnification*2;
+    for (const v of [v1,v2]) v.style.transform = 'scale(' + magnification + ')';
+    zoomBtn.textContent = magnification === 1 ? 'Fit' : magnification + '× zoom';
+  }, sig);
+  function matchRate(src,dst) {
+    const rate = Math.min(16, Math.max(.0625,src.playbackRate * factor(dst)/factor(src)));
+    if (Math.abs(dst.playbackRate-rate) > 0.001) dst.playbackRate = rate;
+  }
+  function rewind() {
+    for (const v of [v1,v2]) setVideoTime(v,offsets.get(v));
+  }
+
   for (const [src, dst] of [[v1, v2], [v2, v1]]) {
     src.addEventListener('play', () => {
       if (destroyed) return;
@@ -4290,9 +4336,9 @@ function syncVideoPair(v1, v2) {
         setVideoTime(src, 0);
         setVideoTime(dst, 0);
       } else {
-        setVideoTime(dst, src.currentTime);
+        setVideoTime(dst, aligned(src,dst));
       }
-      if (dst.playbackRate !== src.playbackRate) dst.playbackRate = src.playbackRate;
+      matchRate(src,dst);
       dst.play().catch(() => {}).finally(updateBar);
       updateBar();
     }, sig);
@@ -4300,15 +4346,15 @@ function syncVideoPair(v1, v2) {
     src.addEventListener('pause', () => {
       if (destroyed) return;
       if (!dst.paused) dst.pause();
-      if (Math.abs((dst.currentTime || 0) - clampVideoTime(dst, src.currentTime)) > 0.05) {
-        setVideoTime(dst, src.currentTime);
+      if (Math.abs((dst.currentTime || 0) - clampVideoTime(dst, aligned(src,dst))) > 0.05) {
+        setVideoTime(dst, aligned(src,dst));
       }
       updateBar();
     }, sig);
 
     const syncFromSeek = (event) => {
       if (destroyed || isProgrammaticSeek(src, event.type)) return updateBar();
-      setVideoTime(dst, src.currentTime);
+      setVideoTime(dst, aligned(src,dst));
       updateBar();
     };
     src.addEventListener('seeking', syncFromSeek, sig);
@@ -4317,9 +4363,9 @@ function syncVideoPair(v1, v2) {
     src.addEventListener('timeupdate', () => {
       if (destroyed) return;
       if (!src.paused && !dst.paused) {
-        const expected = clampVideoTime(dst, src.currentTime);
+        const expected = clampVideoTime(dst, aligned(src,dst));
         if (Math.abs((dst.currentTime || 0) - expected) > 0.18) {
-          setVideoTime(dst, src.currentTime);
+          setVideoTime(dst, aligned(src,dst));
         }
       }
       updateBar();
@@ -4327,12 +4373,17 @@ function syncVideoPair(v1, v2) {
 
     src.addEventListener('ratechange', () => {
       if (destroyed) return;
-      if (dst.playbackRate !== src.playbackRate) dst.playbackRate = src.playbackRate;
+      matchRate(src,dst);
       updateBar();
     }, sig);
 
     src.addEventListener('ended', () => {
       if (destroyed) return;
+      if (repeating) {
+        rewind();
+        for (const v of [src,dst]) v.play().catch(() => {});
+        return;
+      }
       const dstDur = Number.isFinite(dst.duration) && dst.duration > 0 ? dst.duration : 0;
       const dstAtEnd = dst.ended || (dstDur > 0 && (dst.currentTime || 0) >= dstDur - 0.05);
       if (dstAtEnd) {
@@ -4344,6 +4395,7 @@ function syncVideoPair(v1, v2) {
 
     src.addEventListener('loadedmetadata', () => {
       if (destroyed) return;
+      if (offsets.get(src)) setVideoTime(src,offsets.get(src));
       if (src._pendingSyncTime != null) {
         const pending = src._pendingSyncTime;
         src._pendingSyncTime = null;
@@ -4366,9 +4418,8 @@ function syncVideoPair(v1, v2) {
       const d2 = Number.isFinite(v2.duration) && v2.duration > 0 ? v2.duration : 0;
       const bothEnded = (v1.ended || (d1 > 0 && v1.currentTime >= d1 - 0.05))
         && (v2.ended || (d2 > 0 && v2.currentTime >= d2 - 0.05));
-      if (bothEnded) {
-        setVideoTime(v1, 0);
-        setVideoTime(v2, 0);
+      if (bothEnded || v1.ended || v2.ended) {
+        rewind();
       }
       v1.play().catch(() => {}).finally(updateBar);
       v2.play().catch(() => {}).finally(updateBar);
@@ -4382,8 +4433,8 @@ function syncVideoPair(v1, v2) {
     seekInput.oninput = () => {
       if (destroyed) return;
       const target = Number(seekInput.value) || 0;
-      setVideoTime(v1, target);
-      setVideoTime(v2, target);
+      setVideoTime(v1, position(v1,target));
+      setVideoTime(v2, position(v2,target));
       const maxDur = Number(seekInput.max) || 0;
       if (timeLabel) timeLabel.textContent = `${formatCompareClock(target)} / ${formatCompareClock(maxDur)}`;
     };
@@ -4396,8 +4447,8 @@ function syncVideoPair(v1, v2) {
       const cur = Number(v2.playbackRate || v1.playbackRate || 1);
       const idx = rates.findIndex(r => Math.abs(r - cur) < 0.05);
       const next = rates[(idx + 1) % rates.length];
-      v1.playbackRate = next;
       v2.playbackRate = next;
+      matchRate(v2,v1);
       updateBar();
     };
   }
@@ -4425,7 +4476,13 @@ function updateView() {
   const images = [...panel.querySelectorAll('img')];
   const videoFrames = [...panel.querySelectorAll('.image-frame > video')];
   const readyZoom = images.length && images.length === panel.children.length && !isLivePreviewVisible();
-  const canWipe = frames.length === 2 && frames.length === panel.children.length && !isLivePreviewVisible();
+  const aspectFor = item => {
+    const [w,h] = (item?.dimensions || '').split('x').map(Number);
+    return w/h;
+  };
+  const matches = !videoFrames.length || Math.abs(aspectFor(compareItem)-aspectFor(previewItem)) < 0.01;
+  if (!matches) panel.classList.remove('wiping');
+  const canWipe = matches && frames.length === 2 && frames.length === panel.children.length && !isLivePreviewVisible();
   const showVideoCompareBar = videoFrames.length === 2 && frames.length === panel.children.length && !isLivePreviewVisible();
   $('zoom-tools').classList.toggle('hidden', !readyZoom);
   $('video-compare-bar').classList.toggle('hidden', !showVideoCompareBar);
@@ -4439,7 +4496,9 @@ function updateView() {
   if (showBanner) {
     const paired = compareItem.path && previewItem?.path && compareItem.path !== previewItem.path;
     $('compare-banner-text').textContent = paired
-      ? 'Comparing 2 items · Click History to swap'
+      ? showVideoCompareBar ? [compareItem,previewItem].map((item,i) =>
+        [i ? 'B' : 'A',item.dimensions,item.fps && item.fps+' fps'].filter(Boolean).join(' ')).join(' · ') + (matches ? '' : ' · Different framing')
+        : 'Comparing 2 items · Click History to swap'
       : 'Compare active · Pick a second result in History';
     $('compare-mode-btn').classList.toggle('hidden', !canWipe);
     $('compare-mode-btn').textContent = wiping ? 'Side by side' : 'Slider';
