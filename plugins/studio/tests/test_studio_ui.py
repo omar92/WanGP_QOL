@@ -112,6 +112,11 @@ class StudioBrowserTests(TestCase):
         page.wait_for_function("window.state?.schemas.has('demo') && document.querySelectorAll('.media-card').length === 2")
         self.assertFalse(self.errors)
 
+    def history_action(self, title):
+        action = self.page.locator("#card-context-menu button", has_text=title)
+        action.locator("xpath=ancestor::div[contains(@class,'menu-sub-wrap')]/button").click()
+        action.click()
+
     def open_image_action(self, action):
         page = self.page
         page.locator(".media-card", has_text="first.png").press("Enter")
@@ -310,7 +315,7 @@ class StudioBrowserTests(TestCase):
         page.locator("#live-mini").click()
         page.keyboard.press("ArrowLeft")
         self.assertFalse(page.locator("#follow").is_checked())
-        page.locator("#compare-menu-trigger").click()
+        page.locator("#preview-more-menu .menu-trigger").click()
         page.locator("#compare").click()
         page.locator(".media-card").nth(1).click()
         self.assertEqual(page.locator("#preview img").count(), 2)
@@ -383,6 +388,47 @@ class StudioBrowserTests(TestCase):
         page.wait_for_function("$('computed-readout').textContent.includes('1088x720')")
         self.assertFalse(self.errors)
 
+    def test_crop_editor_mobile_and_transform(self):
+        page = self.page
+        page.goto(page.url + '?embedded=1')
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.wait_for_function("window.state?.schemas.has('demo')")
+        page.click("#image-edit-menu .menu-trigger")
+        page.click('#image-edit-menu [data-image-action="crop"]')
+        page.locator("#crop-save-btn:enabled").wait_for()
+        dialog = page.locator("#crop-dialog")
+        self.assertTrue(dialog.evaluate("d=>d.scrollWidth<=d.clientWidth"))
+        page.click('[data-crop-aspect="16:9"]')
+        page.click('#crop-dialog [data-panel="transform"]')
+        dialog.get_by_label("Rotate right").click()
+        dialog.get_by_label("Flip horizontally").click()
+        page.click('#crop-dialog [data-panel="size"]')
+        page.click('#crop-dialog [data-scale="2"]')
+        self.assertEqual(page.input_value("#crop-width"), "90")
+        page.keyboard.press("Control+z")
+        self.assertEqual(page.input_value("#crop-width"), "45")
+        page.keyboard.press("Control+y")
+        self.assertEqual(page.input_value("#crop-height"), "160")
+        page.click('#crop-dialog [data-el="preview"]')
+        self.assertTrue(dialog.locator(".me-box").is_hidden())
+        self.assertLessEqual(page.locator("#crop-save-btn").evaluate("b=>b.getBoundingClientRect().bottom"), 844)
+        with page.expect_response("**/api/gallery/crop") as saved:
+            page.click("#crop-save-btn")
+        response = saved.value
+        self.assertTrue(response.ok, response.text())
+        spec = response.request.post_data_json
+        self.assertEqual([spec[k] for k in ("width", "height", "rotate", "flip")], [80, 45, 270, True])
+        with Image.open(Path(self.service.outputs_dir()) / response.json()["path"]) as output:
+            self.assertEqual(output.size, (90, 160))
+        page.wait_for_function("$('preview').classList.contains('wiping')")
+        page.click(".image-actions .restore-image")
+        page.locator("#crop-save-btn:enabled").wait_for()
+        with page.expect_response("**/api/gallery/crop") as repeated:
+            page.click("#crop-save-btn")
+        self.assertEqual(repeated.value.request.post_data_json, spec)
+        self.assertTrue(repeated.value.ok)
+        self.assertFalse(self.errors)
+
     def test_video_cut(self):
         page = self.page
         (Path(self.service.outputs_dir()) / "scene.mp4").write_bytes(self.clip.video)
@@ -390,17 +436,52 @@ class StudioBrowserTests(TestCase):
         page.locator(".media-card", has_text="scene.mp4").press("Enter")
         page.click("#lb-video-edit-menu .menu-trigger")
         page.click('#lb-video-edit-menu [data-video-action="cut"]')
-        page.wait_for_function("!$('cut-save').disabled")
-        page.select_option("#cut-aspect", "1:1")
-        page.click("#cut-form summary")
+        page.locator("#cut-save:enabled").wait_for()
+        for w, h in [(390, 844), (1366, 768)]:
+            page.set_viewport_size({"width": w, "height": h})
+            self.assertTrue(page.locator("#video-cut").evaluate("d=>d.scrollWidth<=d.clientWidth"))
+            self.assertLessEqual(page.locator("#cut-save").evaluate("b=>b.getBoundingClientRect().bottom"), h)
+        page.click('[data-cut-aspect="1:1"]')
+        page.locator("#cut-handle-end").press("Home")
+        self.assertTrue(page.is_disabled("#cut-save"))
+        page.click("#cut-reset")
+        self.assertEqual(page.locator('[data-cut-aspect="Free"]').get_attribute("aria-pressed"), "true")
+        self.assertTrue(page.is_disabled("#cut-audio"))
+        page.click("#cut-next-frame")
+        page.click("#cut-in")
+        self.assertGreater(float(page.input_value("#cut-start")), 0)
+        page.click("#cut-clear")
         page.get_by_label("Output width", exact=True).fill("48")
         page.get_by_label("Output width", exact=True).press("Tab")
+        page.click('[data-cut-aspect="1:1"]')
+        self.assertEqual(page.input_value("#cut-width"), "48")
+        page.locator("#video-cut").get_by_label("Rotate right").click()
+        box = page.locator("#video-cut .me-box").bounding_box()
+        page.mouse.move(box["x"]+box["width"]/2, box["y"]+box["height"]/2)
+        page.mouse.down()
+        page.mouse.move(box["x"]+box["width"]/2, box["y"]+box["height"]*0.625, steps=4)
+        page.mouse.up()
+        page.locator("#video-cut").get_by_label("Rotate left").click()
+        page.click('#video-cut [data-el="options"]')
+        self.assertTrue(page.locator('#video-cut [data-el="actions"]').is_visible())
+        page.keyboard.press("Escape")
         with page.expect_response("**/api/video/cut") as result:
             page.click("#cut-save")
         self.assertTrue(result.value.ok, result.value.text())
         spec = result.value.request.post_data_json
-        self.assertEqual([spec[k] for k in ("x","width","height","output_height")], [16,64,64,48])
+        self.assertEqual([spec[k] for k in ("x","width","height","output_height")], [24,64,64,48])
         page.locator(".media-card", has_text="-trim-").wait_for()
+        import av
+        with av.open(str(next(Path(self.service.outputs_dir()).glob("*-trim-*.mp4")))) as output:
+            self.assertEqual((output.streams.video[0].width, output.streams.video[0].height), (48, 48))
+            self.assertEqual(len(list(output.decode(video=0))), 3)
+        page.click(".image-actions .restore-image")
+        page.locator("#cut-save:enabled").wait_for()
+        with page.expect_response("**/api/video/cut") as repeated:
+            page.click("#cut-save")
+        self.assertEqual(repeated.value.request.post_data_json, spec)
+        self.assertTrue(repeated.value.ok)
+        page.locator(".media-card", has_text="-trim-").nth(1).wait_for()
         self.assertFalse(self.errors)
 
     def test_music(self):
@@ -426,7 +507,7 @@ class StudioBrowserTests(TestCase):
         (Path(self.service.outputs_dir()) / "scene.mp4").write_bytes(self.clip.video)
         page.reload()
         page.locator(".media-card", has_text="scene.mp4").click(button="right")
-        page.locator("#card-context-menu button", has_text="Export copy").click()
+        self.history_action("Export copy")
         page.wait_for_function("!$('export-run').disabled")
         self.assertEqual(page.locator("#export-preset option[value=audio]").count(), 0)
         page.select_option("#export-preset", "small")
@@ -441,7 +522,7 @@ class StudioBrowserTests(TestCase):
         (Path(self.service.outputs_dir()) / "frames.mp4").write_bytes(self.clip.video)
         page.reload()
         page.locator(".media-card", has_text="frames.mp4").click(button="right")
-        page.locator("#card-context-menu button", has_text="Choose frame").click()
+        self.history_action("Choose frame")
         middle = page.locator("#frame-strip canvas").nth(1)
         middle.wait_for()
         self.assertGreater(middle.evaluate("c => c.getContext('2d').getImageData(64,36,1,1).data[2]"), 200)
@@ -501,7 +582,7 @@ class StudioBrowserTests(TestCase):
             self.assertIn("96x64", page.inner_text("#preview-video-info"))
             for title, key, slot, factor in [("Upscale resolution", "large", spatial, "4"),
                                              ("Interpolate frames", "rife", temporal, "2")]:
-                open_tool("#video-tools-menu", title)
+                open_tool("#video-enhance-menu", title)
                 self.assertEqual(page.input_value("#upscale-process"), key)
                 self.assertEqual(field.input_value(), factor if narrow else ("4" if key == "rife" else "2"))
                 self.assertIn("Unknown", page.inner_text("#upscale-cards"))
@@ -526,7 +607,7 @@ class StudioBrowserTests(TestCase):
                 page.click('#upscale-dialog .icon-btn')
                 page.click('#lightbox [data-close-dialog="lightbox"]')
                 card.click(button="right")
-                page.locator("#card-context-menu button", has_text=title).click()
+                self.history_action(title)
                 page.locator("#upscale-dialog").wait_for()
                 self.assertEqual(page.inner_text("#upscale-title"), title)
                 page.keyboard.press("Escape")
@@ -544,7 +625,7 @@ class StudioBrowserTests(TestCase):
         self.assertIn("source.mp4", page.inner_text("#upscale-target-name"))
         self.assertEqual(field.input_value(), "4")
         page.click("#upscale-dialog .icon-btn")
-        open_tool("#video-tools-menu", "Upscale resolution")
+        open_tool("#video-enhance-menu", "Upscale resolution")
         page.check("#pair-toggle")
         self.assertEqual(page.input_value("#pair-select"), "rife")
         self.assertIn("12 fps", page.inner_text("#processor-output"))
@@ -558,8 +639,8 @@ class StudioBrowserTests(TestCase):
         self.assertEqual((kwargs[spatial], kwargs[temporal]), ("large4", "rife2"))
         page.locator("#upscale-dialog").wait_for(state="hidden")
         video.clear()
-        page.click("#video-tools-menu .menu-trigger")
-        page.click('#video-tools-menu [data-video-action="interpolate"]')
+        page.click("#video-enhance-menu .menu-trigger")
+        page.click('#video-enhance-menu [data-video-action="interpolate"]')
         page.locator(".toast", has_text="No enabled processors").wait_for()
         self.assertFalse(page.is_visible("#upscale-dialog"))
         self.assertFalse(self.errors)
@@ -613,7 +694,7 @@ class StudioBrowserTests(TestCase):
         # Synced video compare reuses #compare-banner, pairs 2 video frames, and drives shared controls.
         page.locator(".media-card", has_text="first.png").click()
         page.locator(".media-card", has_text="clip_b.mp4").click()
-        page.locator("#compare-menu-trigger").click()
+        page.locator("#preview-more-menu .menu-trigger").click()
         page.locator("#compare").click()
         page.locator(".media-card", has_text="clip_a.mp4").click()
         page.wait_for_function("document.querySelectorAll('#preview .image-frame > video').length === 2")
@@ -690,14 +771,14 @@ class StudioBrowserTests(TestCase):
         self.assertTrue(page.locator("#video-compare-bar").is_hidden())
 
         # Menu parity: video Variations + Grab frame -> AI Edit + image Use as end frame.
-        page.locator("#video-tools-menu .menu-trigger").click()
-        page.locator('#video-tools-menu [data-video-action="variation"]').click()
+        page.locator("#preview-more-menu .menu-trigger").click()
+        page.locator('#preview-more-menu [data-video-action="variation"]').click()
         page.wait_for_function("$('seed-input').value === '-1' && $('prompt-input').value === 'Prompt clip_a.mp4'")
 
         page.locator(".media-card", has_text="first.png").click()
-        page.locator("#image-edit-menu .menu-trigger").click()
-        self.assertEqual(page.locator('#image-edit-menu [data-image-action="end-frame"]').count(), 1)
-        self.assertEqual(page.locator('#image-edit-menu [data-image-action="ref-video"]').count(), 1)
+        page.locator("#image-use-menu .menu-trigger").click()
+        self.assertEqual(page.locator('#image-use-menu [data-image-action="end-frame"]').count(), 1)
+        self.assertEqual(page.locator('#image-use-menu [data-image-action="ref-video"]').count(), 1)
         self.assertFalse(self.errors)
 
     def test_lineage_history_multiselect_context_menu_and_lightbox_unification(self):
@@ -708,8 +789,8 @@ class StudioBrowserTests(TestCase):
         # Crop currently selected image -> creates .studio-sources lineage & auto-compares when Following.
         orig_name = page.evaluate("document.querySelector('.media-card.selected .media-title')?.textContent.trim()")
         self.assertIn(orig_name, ("first.png", "second.png"))
-        page.locator("#image-tools-menu .menu-trigger").click()
-        page.locator('#image-tools-menu [data-image-action="crop"]').click()
+        page.locator("#image-edit-menu .menu-trigger").click()
+        page.locator('#image-edit-menu [data-image-action="crop"]').click()
         page.wait_for_function("$('crop-dialog').open")
         page.locator("#crop-save-btn").click()
         page.wait_for_function("!$('crop-dialog').open && $('preview').classList.contains('wiping')")
@@ -719,18 +800,18 @@ class StudioBrowserTests(TestCase):
           return Array.from(document.querySelectorAll('.image-actions > button:not(.hidden), .image-actions > .action-menu:not(.hidden)')).length;
         }""")
         self.assertLessEqual(visible_controls, 8)
-        page.locator("#compare-menu-trigger").click()
+        page.locator("#preview-more-menu .menu-trigger").click()
         self.assertFalse(page.locator(".image-actions .compare-source-btn").is_disabled())
         self.assertFalse(page.locator(".image-actions .show-source-btn").is_disabled())
 
         # Show source selects the original image, where lineage controls are honestly disabled with explanation.
         page.locator(".image-actions .show-source-btn").click()
         page.wait_for_function(f"document.querySelector('.media-card.selected')?.textContent.includes('{orig_name}')")
-        page.locator("#compare-menu-trigger").click()
+        page.locator("#preview-more-menu .menu-trigger").click()
         self.assertTrue(page.locator(".image-actions .compare-source-btn").is_disabled())
         self.assertIn("No original source", page.locator(".image-actions .compare-source-btn").get_attribute("title"))
-        page.locator("#image-tools-menu .menu-trigger").click()
-        self.assertFalse(page.locator("#image-tools-menu .remix-btn").is_hidden())
+        page.locator("#preview-more-menu .remix-btn").wait_for()
+        self.assertFalse(page.locator("#preview-more-menu .remix-btn").is_hidden())
 
         # Card context menu (right-click & ⋮) opens unclipped inside viewport with full height.
         cropped_card = page.locator(".media-card", has_text="-crop-")
@@ -740,7 +821,7 @@ class StudioBrowserTests(TestCase):
         self.assertGreaterEqual(menu_box["height"], 120)
         self.assertGreaterEqual(menu_box["width"], 150)
         self.assertLessEqual(menu_box["y"] + menu_box["height"], 950)
-        page.locator("#card-context-menu button", has_text="Compare with original").click()
+        self.history_action("Compare with original")
         page.wait_for_function("$('preview').classList.contains('wiping')")
         page.locator("#compare-exit-btn").click()
 

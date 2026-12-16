@@ -4,6 +4,15 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.46.0 (2026-12-16)
+
+- Unified image and video cropping with a persistent Save copy footer, continuation menu, responsive settings, eight handles, exact coordinates, aspect presets, zoom, pan, grid, preview, transforms, undo and redo.
+- Added horizontal flip and clockwise rotation to the image crop API. Keep custom resize settings across framing changes and restore aspect and transform state on reset.
+- Replaced duplicate video sliders with one filmstrip, optional short-clip waveform, draggable range, editable endpoints, keyboard stepping, looping and timeline zoom. Use the original video cut API and queue.
+- Enabled Load settings for crop recipes, saved image recipes alongside source links and preserved image comparison across duplicate gallery events. Tested save → reopen → save for both formats.
+- Fixed startup without a saved draft. Added PNG pixel and validation checks, desktop and narrow editor tests, payload and save checks, and updated browser tests for the current menu groups.
+- Verified an eight-second synthetic clip trimmed to seconds 2–7 with 120 frames and one audio stream at 204 × 360. Remaining review covers real-world multi-track audio sync, variable frame rates and touch-device ergonomics.
+
 ## v0.45.0 (2026-12-16)
 
 - Applied Antigravity menu review: image Enhance on preview bar, Use in menu for handoffs, Frames menu for video with Save frame as PNG, Trim here & Extend in video Edit, More menu Load/Compare & Source/Share groups without Favorite/Download duplicates, Load with new seed, honest Load prompt + seed tooltip, History menu mirrors preview structure, Lightbox names unified.

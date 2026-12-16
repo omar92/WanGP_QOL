@@ -922,7 +922,7 @@ function setMode(mode, name, restoredDraft) {
   $('task').value = task[0];
   undoEnhancement = null;
   $('undo-enhance').classList.add('hidden');
-  const draft = restoredDraft || drafts[task[0]] || (task[0] === 'Sound effects' && drafts['Text to audio']);
+  const draft = restoredDraft || drafts[task[0]] || (task[0] === 'Sound effects' ? drafts['Text to audio'] : undefined);
   state.restored = draft?.restored;
   if (isUpscale()) restoreUpscale(draft?.upscale);
   state.referenceMode = draft?.referenceMode || '';
@@ -2505,7 +2505,7 @@ function openCardContextMenu(item, x, y) {
   closeActionMenus();
   closeCardContextMenu();
   const menu = $('card-context-menu');
-  const canRestore = Boolean(item.settings?.model_type || item.lineage?.postprocess);
+  const canRestore = Boolean(item.settings?.model_type || item.lineage?.postprocess || item.lineage?.has_crop);
   const canRemix = Boolean(item.settings?.prompt || item.settings?.seed != null);
   const canCompareSrc = Boolean(item.lineage?.source && item.lineage?.source_exists && ['image', 'video'].includes(item.kind));
   const hasSource = Boolean(item.lineage?.source || item.lineage?.source_name);
@@ -2892,11 +2892,11 @@ function renderGallery() {
 }
 
 function updateImageActions(container, item) {
-  const canRestore = Boolean(item.settings?.model_type || item.lineage?.postprocess);
+  const canRestore = Boolean(item.settings?.model_type || item.lineage?.postprocess || item.lineage?.has_crop);
   const missingModel = !item.settings?.model_type;
   for (const button of container.querySelectorAll('.restore-image')) {
     button.disabled = !canRestore;
-    button.title = canRestore
+    button.title = item.lineage?.has_crop ? 'Reopen the crop editor with the saved settings' : canRestore
       ? (item.lineage?.postprocess ? 'Reopen Upscale & Post-Process with the same processor and settings' : 'Load the full model, prompt, task and settings that made this')
       : 'No generation or post-process settings in this media. Use Edit instead.';
   }
@@ -3596,6 +3596,8 @@ async function refreshGallery(outputName) {
         compareItem = state.gallery.find(i => i.path === original) ||
           { kind: fallbackKind, name: 'Original', path: original };
       }
+      // A gallery notification can arrive after the crop response has opened comparison.
+      if (!job && output.path===previewItem?.path && compareItem && $('preview').classList.contains('wiping')) return;
       browseOutput(output);
       if (job) {
         $('preview').classList.add('wiping');
@@ -3856,6 +3858,8 @@ async function imageAction(button, isVariation = false, explicitItem = null, for
       toast('Moved “' + item.name + '” to trash.', 'info', undoActions);
     } else if (data.kind === 'export_video') {
       await openExport(data.recipe, data.recipe);
+    } else if (data.kind === 'crop_image') {
+      openMediaEditor(data.recipe, null, data.recipe);
     } else if (data.kind === 'crop_video') {
       if (isVariation) return toast('Open the source to create a variation.');
       await openCut(data.recipe, data.recipe);
@@ -4992,7 +4996,7 @@ function setupWorkspace() {
   };
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') closeCardContextMenu();
-    if ($('frame-picker').open || $('video-cut').open || $('video-export').open) return;
+    if ($('crop-dialog').open || $('frame-picker').open || $('video-cut').open || $('video-export').open) return;
     if ($('lightbox').open && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (e.target.closest('input,textarea,select,video,audio,[contenteditable]')) return;
       if (['ArrowLeft', 'ArrowRight'].includes(e.key)) {
@@ -5036,7 +5040,7 @@ function setupWorkspace() {
   $('lb-extend-video-btn').onclick = () => sendVideoToTask(state.lightboxItem, 'Extend a video', 'video_source');
   setupActionMenus();
   setupTaskControls();
-  setupCropDialog();
+
   setupMaskPainter();
   setupUpscaleDialog();
   const paths = {
@@ -6619,260 +6623,447 @@ async function sendImageToTask(item, mode, taskName, slot, openMask = false, cle
   else $('prompt-input').focus();
 }
 
-const cropState = { item: null, img: null, natW: 0, natH: 0, aspect: null, rect: { x: 0, y: 0, w: 0, h: 0 }, drag: null };
-
-function parseCropAspect(text) {
-  if (!text) return null;
-  const [a, b] = text.split(':').map(Number);
-  return a > 0 && b > 0 ? a / b : null;
-}
-
-function fitCropAspectRect(aspect) {
-  const { natW, natH } = cropState;
-  if (!natW || !natH) return;
-  if (!aspect) {
-    cropState.rect = { x: 0, y: 0, w: natW, h: natH };
-    return;
-  }
-  let w = natW, h = Math.round(natW / aspect);
-  if (h > natH) {
-    h = natH;
-    w = Math.round(natH * aspect);
-  }
-  w = Math.max(16, Math.min(natW, w));
-  h = Math.max(16, Math.min(natH, h));
-  cropState.rect = { x: Math.round((natW - w) / 2), y: Math.round((natH - h) / 2), w, h };
-}
-
-function drawCropCanvas() {
-  const canvas = $('crop-canvas');
-  const ctx = canvas.getContext('2d');
-  const { img, natW, natH, rect } = cropState;
-  if (!img || !natW || !natH) return;
-  const cw = canvas.width, ch = canvas.height;
-  const sx = cw / natW, sy = ch / natH;
-  ctx.clearRect(0, 0, cw, ch);
-  ctx.drawImage(img, 0, 0, cw, ch);
-  const dx = rect.x * sx, dy = rect.y * sy, dw = rect.w * sx, dh = rect.h * sy;
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.56)';
-  ctx.fillRect(0, 0, cw, dy);
-  ctx.fillRect(0, dy + dh, cw, ch - (dy + dh));
-  ctx.fillRect(0, dy, dx, dh);
-  ctx.fillRect(dx + dw, dy, cw - (dx + dw), dh);
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
-  ctx.lineWidth = 1;
-  for (const t of [1 / 3, 2 / 3]) {
-    ctx.beginPath();
-    ctx.moveTo(dx + dw * t, dy);
-    ctx.lineTo(dx + dw * t, dy + dh);
-    ctx.moveTo(dx, dy + dh * t);
-    ctx.lineTo(dx + dw, dy + dh * t);
-    ctx.stroke();
-  }
-  ctx.strokeStyle = '#60a5fa';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(dx, dy, dw, dh);
-  ctx.fillStyle = '#ffffff';
-  for (const [hx, hy] of [[dx, dy], [dx + dw, dy], [dx, dy + dh], [dx + dw, dy + dh]]) {
-    ctx.fillRect(hx - 4, hy - 4, 8, 8);
-    ctx.strokeRect(hx - 4, hy - 4, 8, 8);
-  }
-  $('crop-size-readout').textContent = `${cropState.natW} × ${cropState.natH} → ${Math.round(rect.w)} × ${Math.round(rect.h)} px`;
-  if (!cropState.custom) {
-    $('crop-width').value = Math.round(rect.w);
-    $('crop-height').value = Math.round(rect.h);
-  }
-  updateCropOutput();
-}
-
-function updateCropOutput() {
-  const w = $('crop-width'), h = $('crop-height');
-  const rect = cropState.rect;
-  if ($('crop-lock').checked && cropState.custom) {
-    if (cropState.custom === 'height') w.value = Math.max(1, Math.round(+h.value * Math.round(rect.w) / Math.round(rect.h)));
-    else h.value = Math.max(1, Math.round(+w.value * Math.round(rect.h) / Math.round(rect.w)));
-  }
-  const valid = w.value && h.value && w.validity.valid && h.validity.valid && w.value*h.value <= 100000000;
-  $('crop-note').textContent = !valid ? 'Enter whole pixel sizes up to 100 MP.' :
-    !$('crop-lock').checked ? 'Unlocked dimensions can stretch the image.' :
-    w.value > Math.round(rect.w) ? 'Standard resize. Use AI Upscale for new detail.' : 'Drag corners to crop. Saves a new PNG.';
-  return valid;
-}
-
 function openCropDialog(item) {
-  if (!item || item.kind !== 'image') return;
-  cropState.item = item;
-  cropState.custom = null;
-  cropState.drag = null;
-  $('crop-lock').checked = true;
-  cropState.aspect = null;
-  for (const btn of document.querySelectorAll('#crop-aspect-btns button')) {
-    const active = btn.dataset.cropAspect === '';
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-pressed', String(active));
-  }
-  $('crop-target-name').textContent = item.name;
-  const img = new Image();
-  img.onload = () => {
-    if (cropState.item !== item) return;
-    cropState.img = img;
-    cropState.natW = img.naturalWidth;
-    cropState.natH = img.naturalHeight;
-    const canvas = $('crop-canvas');
-    const scale = Math.min(1, 780 / img.naturalWidth, 460 / img.naturalHeight);
-    canvas.width = Math.max(16, Math.round(img.naturalWidth * scale));
-    canvas.height = Math.max(16, Math.round(img.naturalHeight * scale));
-    fitCropAspectRect(null);
-    drawCropCanvas();
-    $('crop-dialog').showModal();
-  };
-  img.onerror = () => toast('Could not load image for cropping.', 'error');
-  img.src = `api/file?path=${encodeURIComponent(item.path)}`;
+  if (item?.kind === 'image') return openMediaEditor(item);
+}
+async function openCut(item, recipe) {
+  try {
+    const info = await api('api/video/details?' + new URLSearchParams({path:item.path, revision:item.revision}));
+    openMediaEditor(item, info, recipe);
+  } catch (err) { toast(err.message, 'error'); }
 }
 
-function setupCropDialog() {
-  const canvas = $('crop-canvas');
-  for (const axis of ['width','height']) $('crop-' + axis).oninput = () => {
-    cropState.custom = axis;
-    updateCropOutput();
-  };
-  $('crop-lock').onchange = updateCropOutput;
-  $('crop-reset').onclick = () => {
-    cropState.custom = null;
-    $('crop-lock').checked = true;
-    document.querySelector('[data-crop-aspect=""]').click();
-  };
-  const toNat = (e) => {
-    const box = canvas.getBoundingClientRect();
-    return {
-      x: Math.max(0, Math.min(cropState.natW, (e.clientX - box.left) * (cropState.natW / box.width))),
-      y: Math.max(0, Math.min(cropState.natH, (e.clientY - box.top) * (cropState.natH / box.height))),
-    };
-  };
-  for (const btn of document.querySelectorAll('#crop-aspect-btns button')) {
-    btn.addEventListener('click', () => {
-      for (const b of document.querySelectorAll('#crop-aspect-btns button')) {
-        b.classList.toggle('active', b === btn);
-        b.setAttribute('aria-pressed', String(b === btn));
-      }
-      cropState.aspect = parseCropAspect(btn.dataset.cropAspect);
-      fitCropAspectRect(cropState.aspect);
-      drawCropCanvas();
+// Work in displayed pixels. Convert the selection back to source coordinates only at export.
+function turnCrop({x,y,w,h}, height) {
+  return {x:height-y-h, y:x, w:h, h:w};
+}
+function sourceCrop(s, W, H) {
+  let r = s.rect;
+  for (let angle = s.rotate; angle < 360 && s.rotate; angle += 90)
+    r = turnCrop(r, angle % 180 ? W : H);
+  return {x:s.flip ? W-r.x-r.w : r.x, y:r.y, width:r.w, height:r.h};
+}
+
+function openMediaEditor(item, info, recipe) {
+  const video = !!info, prefix = video ? 'cut' : 'crop';
+  const dialog = $(video ? 'video-cut' : 'crop-dialog');
+  if (dialog.open) return;
+  dialog.replaceChildren($('media-editor-template').content.cloneNode(true));
+  const ui = Object.fromEntries([...dialog.querySelectorAll('[data-el]')].map(el => [el.dataset.el, el]));
+  if (!video) {
+    ui.timeline.remove();
+    ui.sound.remove();
+    ui.resolution.remove();
+  }
+  const media = document.createElement(video ? 'video' : 'img');
+  media.playsInline = true;
+  media.draggable = false;
+  media.id = prefix+'-media';
+  ui.media.append(media);
+  for (const key of ['width','height','reset','lock','note','save'])
+    ui[key].id = prefix+'-'+(key === 'save' && !video ? 'save-btn' : key);
+  ui.title.textContent = video ? 'Crop, resize & trim' : 'Crop & resize';
+  ui.source.textContent = item.name || item.path;
+  ui.save.disabled = true;
+  ui.note.textContent = 'Loading preview…';
+  dialog.querySelector('.me-main').inert = true;
+  const url = 'api/file?' + new URLSearchParams({path:item.path,revision:item.revision});
+  const controller = new AbortController();
+  const {signal} = controller;
+  const min = video ? 2 : 16;
+  const clamp = (n,a,b) => Math.max(a,Math.min(b,n));
+  const align = n => video ? Math.max(2,Math.round(n/2)*2) : Math.max(1,Math.round(n));
+  let W,H,s,initial,scale,zoom=1,panX=0,panY=0,preview=false,space=false,saving=false,timeline;
+  const undo=[], redo=[];
+  const width = () => s.rotate%180 ? H : W;
+  const height = () => s.rotate%180 ? W : H;
+  const fit = () => { zoom=1; panX=panY=0; };
+  function checkpoint() {
+    if (undo.length >= 80) undo.shift();
+    undo.push(structuredClone(s));
+    redo.length=0;
+  }
+  function change(fn) {
+    if (!s || saving) return;
+    checkpoint();
+    fn();
+    render();
+  }
+  function restore(from,to) {
+    if (!from.length || saving) return;
+    to.push(s);
+    s=from.pop();
+    fit();
+    render();
+  }
+  ui.undo.onclick=()=>restore(undo,redo);
+  ui.redo.onclick=()=>restore(redo,undo);
+  function size() {
+    const {w,h}=s.rect;
+    if (!s.axis) { s.ow=align(w); s.oh=align(h); }
+    else if (s.lock) {
+      if (s.axis==='ow') s.oh=align(s.ow*h/w);
+      else s.ow=align(s.oh*w/h);
+    }
+  }
+  function setSize(axis,n) {
+    s.axis=axis;
+    s[axis]=align(n);
+    size();
+  }
+  for (const [key,axis] of [['width','ow'],['height','oh']]) {
+    ui[key].onchange=()=>change(()=>{
+      if (+ui[key].value>0) setSize(axis,+ui[key].value);
     });
   }
-  canvas.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || !cropState.natW) return;
-    canvas.setPointerCapture(e.pointerId);
-    const pt = toNat(e);
-    const { x, y, w, h } = cropState.rect;
-    const hit = 18 * (cropState.natW / Math.max(1, canvas.getBoundingClientRect().width));
-    const corners = [
-      ['nw', x, y],
-      ['ne', x + w, y],
-      ['sw', x, y + h],
-      ['se', x + w, y + h],
-    ];
-    const corner = corners.find(([, cx, cy]) => Math.hypot(pt.x - cx, pt.y - cy) <= hit);
-    if (corner) {
-      cropState.drag = { mode: corner[0], start: pt, orig: { ...cropState.rect } };
-    } else if (pt.x >= x && pt.x <= x + w && pt.y >= y && pt.y <= y + h) {
-      cropState.drag = { mode: 'move', start: pt, orig: { ...cropState.rect } };
-    } else {
-      cropState.drag = { mode: 'draw', start: pt, orig: { ...cropState.rect } };
+  ui.lock.onclick=()=>change(()=>{ s.lock=!s.lock; size(); });
+  ui.clearSize.onclick=()=>change(()=>{ s.axis=null; s.lock=true; size(); });
+  for (const b of dialog.querySelectorAll('[data-scale]')) b.onclick=()=>change(()=>{
+    s.ow=align(s.rect.w*b.dataset.scale);
+    s.oh=align(s.rect.h*b.dataset.scale);
+    s.axis=+b.dataset.scale===1 ? null : 'ow';
+  });
+  ui.resolution.onchange=()=>change(()=>{
+    if (ui.resolution.value) {
+      s.lock=true;
+      setSize(s.rect.w>=s.rect.h?'oh':'ow',parseInt(ui.resolution.value));
     }
   });
-  canvas.addEventListener('pointermove', (e) => {
-    if (!cropState.drag || !canvas.hasPointerCapture(e.pointerId)) return;
-    const pt = toNat(e);
-    const { mode, start, orig } = cropState.drag;
-    const { natW, natH, aspect } = cropState;
-    if (mode === 'move') {
-      const nx = Math.max(0, Math.min(natW - orig.w, orig.x + (pt.x - start.x)));
-      const ny = Math.max(0, Math.min(natH - orig.h, orig.y + (pt.y - start.y)));
-      cropState.rect = { x: nx, y: ny, w: orig.w, h: orig.h };
-      drawCropCanvas();
+  const ratios=['Free','Original','16:9','9:16','1:1','4:3','4:5','3:2','2.39:1','Custom'];
+  const custom=[...ui.custom.querySelectorAll('input')];
+  function selectRatio(label) {
+    const [a,b]=label==='Custom' ? custom.map(el=>+el.value) : label.split(':').map(Number);
+    const ratio=label==='Original' ? width()/height() : label==='Free' ? 0 : a/b;
+    if (label!=='Free' && (!(ratio>0) || ratio*min>width() || min/ratio>height())) {
+      ui.note.textContent='This ratio does not fit the source.';
       return;
     }
-    const anchorX = mode === 'draw' ? start.x : (mode.includes('w') ? orig.x + orig.w : orig.x);
-    const anchorY = mode === 'draw' ? start.y : (mode.includes('n') ? orig.y + orig.h : orig.y);
-    const dirX = mode === 'draw' ? (pt.x >= anchorX ? 1 : -1) : (mode.includes('w') ? -1 : 1);
-    const dirY = mode === 'draw' ? (pt.y >= anchorY ? 1 : -1) : (mode.includes('n') ? -1 : 1);
-    const maxW = dirX > 0 ? natW - anchorX : anchorX;
-    const maxH = dirY > 0 ? natH - anchorY : anchorY;
-    let w = Math.max(16, Math.min(maxW, Math.abs(pt.x - anchorX)));
-    let h = Math.max(16, Math.min(maxH, Math.abs(pt.y - anchorY)));
-    if (aspect) {
-      if (w / h > aspect) h = w / aspect;
-      else w = h * aspect;
-      if (w > maxW) { w = maxW; h = w / aspect; }
-      if (h > maxH) { h = maxH; w = h * aspect; }
-      if (w < 16) { w = 16; h = w / aspect; }
-      if (h < 16) { h = 16; w = h * aspect; }
-    }
-    const x = dirX > 0 ? anchorX : anchorX - w;
-    const y = dirY > 0 ? anchorY : anchorY - h;
-    cropState.rect = {
-      x: Math.max(0, Math.min(natW - 16, x)),
-      y: Math.max(0, Math.min(natH - 16, y)),
-      w: Math.max(16, Math.min(natW, w)),
-      h: Math.max(16, Math.min(natH, h)),
-    };
-    drawCropCanvas();
-  });
-  const endDrag = () => { cropState.drag = null; };
-  canvas.addEventListener('pointerup', endDrag);
-  canvas.addEventListener('pointercancel', endDrag);
-
-  async function runCrop(next) {
-    const item = cropState.item;
-    if (!item) return;
-    if (!updateCropOutput()) return;
-    const buttons = [...$('crop-dialog').querySelectorAll('button:not(:disabled)')];
-    buttons.forEach(b => b.disabled = true);
-    try {
-      const { x, y, w, h } = cropState.rect;
-      const cropped = await api('api/gallery/crop', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          path: item.path,
-          revision: item.revision,
-          x: Math.round(x),
-          y: Math.round(y),
-          width: Math.round(w),
-          height: Math.round(h),
-          output_width: +$('crop-width').value,
-          output_height: +$('crop-height').value,
-        }),
-      });
-      $('crop-dialog').close();
-      if ($('lightbox').open) $('lightbox').close();
-      await refreshGallery(cropped.name);
-      if (next === 'edit') await openEditor(cropped, 'AI Edit');
-      else if (next === 'animate') {
-        await sendImageToTask(cropped, 'video', 'Animate an image', 'image_start');
-        toast('Cropped image set as Start Frame.');
-      } else {
-        if ($('follow').checked) {
-          const orig = state.gallery.find(i => i.path === item.path) || item;
-          const outItem = state.gallery.find(i => i.path === cropped.path) || cropped;
-          compareItem = orig;
-          browseOutput(outItem);
-          $('preview').classList.add('wiping');
-          $('divider').value = '50';
-          updateView();
-        }
-        toast('Saved cropped image.');
-      }
-    } catch (err) {
-      $('crop-note').textContent = err.message;
-    } finally {
-      buttons.forEach(b => b.disabled = false);
-    }
+    change(()=>{
+      s.label=label;
+      s.ratio=ratio;
+      s.custom=custom.map(el=>el.value);
+      if (!ratio) return;
+      const r=s.rect;
+      const w=Math.round(Math.min(width(),height()*ratio));
+      const h=Math.round(Math.min(height(),width()/ratio));
+      s.rect={x:clamp(Math.round(r.x+(r.w-w)/2),0,width()-w),
+        y:clamp(Math.round(r.y+(r.h-h)/2),0,height()-h),w,h};
+      size();
+    });
   }
-  $('crop-save-btn').onclick = () => runCrop(false);
-  $('crop-edit-btn').onclick = () => runCrop('edit');
-  $('crop-animate-btn').onclick = () => runCrop('animate');
+  for (const el of custom) el.onchange=()=>selectRatio('Custom');
+  for (const label of ratios) {
+    const b=document.createElement('button');
+    b.dataset[prefix+'Aspect']=label;
+    const [x,y]=label.split(':').map(Number);
+    if (y) {
+      const icon=document.createElement('i');
+      icon.style.width=14*Math.min(1,x/y)+'px';
+      icon.style.height=14*Math.min(1,y/x)+'px';
+      b.append(icon);
+    }
+    b.append(label);
+    b.onclick=()=>selectRatio(label);
+    ui.ratios.append(b);
+  }
+  ui.clearCrop.onclick=()=>change(()=>{
+    s.rect={x:0,y:0,w:width(),h:height()};
+    s.label='Free'; s.ratio=0; fit(); size();
+  });
+  function transform(turns,mirror=false) {
+    change(()=>{
+      for (let i=0;i<turns;i++) {
+        s.rect=turnCrop(s.rect,height());
+        s.rotate=(s.rotate+90)%360;
+      }
+      if (mirror) {
+        s.rect.x=width()-s.rect.x-s.rect.w;
+        s.flip=!s.flip;
+        s.rotate=(360-s.rotate)%360;
+      }
+      if (turns%2) {
+        [s.ow,s.oh]=[s.oh,s.ow];
+        if (s.axis) s.axis=s.axis==='ow'?'oh':'ow';
+        if (s.ratio) {
+          s.ratio=1/s.ratio;
+          if (s.label!=='Original') {
+            const reversed=s.label.split(':').reverse().join(':');
+            if (s.label!=='Custom') s.custom=s.label.split(':');
+            s.custom.reverse();
+            s.label=ratios.includes(reversed)?reversed:'Custom';
+          }
+        }
+      }
+      fit();
+    });
+  }
+  ui.left.onclick=()=>transform(3);
+  ui.right.onclick=()=>transform(1);
+  ui.horizontal.onclick=()=>transform(0,true);
+  ui.vertical.onclick=()=>transform(2,true);
+  const exact={};
+  for (const [k,name] of Object.entries({x:'Left',y:'Top',w:'Crop width',h:'Crop height'})) {
+    const label=document.createElement('label'), input=document.createElement('input');
+    input.type='number'; input.min='xy'.includes(k)?0:min;
+    label.append(name,input); ui.exact.append(label); exact[k]=input;
+    input.onchange=()=>change(()=>{
+      const r=s.rect, value=Math.round(+input.value);
+      if (k==='x') r.x=clamp(value,0,width()-r.w);
+      if (k==='y') r.y=clamp(value,0,height()-r.h);
+      if (k==='w'||k==='h') resize(r,k==='w'?'e':'s',value-r.w,value-r.h);
+    });
+  }
+  function resize(r,dir,dx,dy) {
+    const west=dir.includes('w'), north=dir.includes('n');
+    const maxW=west?r.x+r.w:width()-r.x, maxH=north?r.y+r.h:height()-r.y;
+    let w=clamp(r.w+(/[we]/.test(dir)?(west?-dx:dx):0),min,maxW);
+    let h=clamp(r.h+(/[ns]/.test(dir)?(north?-dy:dy):0),min,maxH);
+    if (s.ratio) {
+      const q=s.ratio;
+      const wanted=dir==='n'||dir==='s'||(dir.length===2 && Math.abs(dy*q)>Math.abs(dx))?h*q:w;
+      w=clamp(wanted,Math.max(min,min*q),Math.min(maxW,maxH*q));
+      h=Math.min(maxH,Math.round(w/q));
+      w=Math.min(maxW,Math.round(w));
+    }
+    s.rect={x:r.x+(west?r.w-w:0),y:r.y+(north?r.h-h:0),w,h};
+    size();
+  }
+  function layout() {
+    if (!s || !dialog.open) return;
+    const r=s.rect, vw=ui.view.clientWidth-32, vh=ui.view.clientHeight-32;
+    const w=preview?s.ow:width(), h=preview?s.oh:height();
+    scale=Math.max(.001,Math.min(vw/w,vh/h))*(preview?1:zoom);
+    const sx=preview?scale*w/r.w:scale, sy=preview?scale*h/r.h:scale;
+    const fw=width()*sx, fh=height()*sy;
+    panX=clamp(panX,-fw/2,fw/2); panY=clamp(panY,-fh/2,fh/2);
+    Object.assign(ui.frame.style,{width:fw+'px',height:fh+'px',
+      left:(ui.view.clientWidth-fw)/2+(preview?(width()/2-r.x-r.w/2)*sx:panX)+'px',
+      top:(ui.view.clientHeight-fh)/2+(preview?(height()/2-r.y-r.h/2)*sy:panY)+'px'});
+    Object.assign(media.style,{width:(s.rotate%180?fh:fw)+'px',height:(s.rotate%180?fw:fh)+'px',
+      transform:'translate(-50%,-50%) rotate('+s.rotate+'deg) scaleX('+(s.flip?-1:1)+')'});
+    ui.media.style.clipPath=preview?'inset('+[r.y*sy,(width()-r.x-r.w)*sx,(height()-r.y-r.h)*sy,r.x*sx].map(n=>n+'px').join(' ')+')':'';
+    ui.box.hidden=preview;
+    Object.assign(ui.box.style,{left:r.x*sx+'px',top:r.y*sy+'px',width:r.w*sx+'px',height:r.h*sy+'px'});
+    ui.zoom.textContent=Math.round(scale*100)+'%';
+    ui.badge.textContent=r.w+' × '+r.h;
+  }
+  for (const dir of ['nw','n','ne','e','se','s','sw','w']) {
+    const handle=document.createElement('i');
+    handle.dataset.dir=dir;
+    Object.assign(handle.style,{left:dir.includes('w')?'0':dir.includes('e')?'100%':'50%',
+      top:dir.includes('n')?'0':dir.includes('s')?'100%':'50%',cursor:dir+'-resize'});
+    ui.box.append(handle);
+  }
+  let drag;
+  ui.view.onpointerdown=e=>{
+    if (preview || drag || e.button>1) return;
+    const bounds=ui.frame.getBoundingClientRect();
+    const x=Math.round((e.clientX-bounds.left)/scale), y=Math.round((e.clientY-bounds.top)/scale);
+    const pan=space || e.button===1 || x<0 || x>width() || y<0 || y>height();
+    const draw=!pan && !ui.box.contains(e.target);
+    drag={x:e.clientX,y:e.clientY,pan,panX,panY,dir:e.target.dataset.dir,draw,
+      r:draw?{x,y,w:0,h:0}:{...s.rect}};
+    ui.view.setPointerCapture(e.pointerId);
+  };
+  ui.view.onpointermove=e=>{
+    if (!drag || !ui.view.hasPointerCapture(e.pointerId)) return;
+    const d=drag, r=d.r;
+    const dx=Math.round((e.clientX-d.x)/scale), dy=Math.round((e.clientY-d.y)/scale);
+    if (d.pan) {
+      panX=d.panX+e.clientX-d.x; panY=d.panY+e.clientY-d.y; layout(); return;
+    }
+    if (!d.moved) { checkpoint(); d.moved=true; ui.box.classList.add('moving'); }
+    if (d.draw) {
+      const maxW=dx<0?r.x:width()-r.x, maxH=dy<0?r.y:height()-r.y;
+      if (maxW<min || maxH<min || (s.ratio && (maxW<min*s.ratio || maxH<min/s.ratio))) return;
+      resize(r,(dy<0?'n':'s')+(dx<0?'w':'e'),dx,dy);
+    } else if (d.dir) resize(r,d.dir,dx,dy);
+    else s.rect={...r,x:clamp(r.x+dx,0,width()-r.w),y:clamp(r.y+dy,0,height()-r.h)};
+    render();
+  };
+  ui.view.onlostpointercapture=()=>{drag=null; ui.box.classList.remove('moving');};
+  ui.view.onblur=()=>{space=false;};
+  function magnify(n) { zoom=clamp(n,.1,Math.max(12,zoom/scale)); layout(); }
+  ui.view.onwheel=e=>{ e.preventDefault(); if (!preview) magnify(zoom*(e.deltaY>0?.85:1.18)); };
+  ui.more.onclick=()=>magnify(zoom*1.25);
+  ui.less.onclick=()=>magnify(zoom/1.25);
+  ui.zoom.onclick=()=>magnify(zoom/scale);
+  ui.fit.onclick=()=>{fit(); layout();};
+  ui.grid.onclick=()=>ui.grid.setAttribute('aria-pressed',String(!ui.box.classList.toggle('no-grid')));
+  ui.preview.onclick=()=>{
+    preview=!preview;
+    ui.preview.setAttribute('aria-pressed',String(preview));
+    for (const b of [ui.grid,ui.fit,ui.zoom,ui.more,ui.less]) b.disabled=preview;
+    layout();
+  };
+  const panels=[...dialog.querySelectorAll('[data-panel]')];
+  for (const b of panels) b.onclick=()=>{
+    for (const tab of panels) tab.setAttribute('aria-pressed',String(tab===b));
+    for (const g of dialog.querySelectorAll('[data-group]')) g.classList.toggle('current',g.dataset.group===b.dataset.panel);
+    b.parentElement.parentElement.scrollTop=0;
+  };
+  panels[0].click();
+  function render() {
+    const r=s.rect;
+    for (const b of ui.ratios.children) b.setAttribute('aria-pressed',String(b.dataset[prefix+'Aspect']===s.label));
+    ui.custom.hidden=s.label!=='Custom';
+    custom.forEach((el,i)=>el.value=s.custom[i]);
+    ui.width.value=s.ow; ui.height.value=s.oh;
+    ui.lock.setAttribute('aria-pressed',String(s.lock));
+    ui.lock.textContent=s.lock?'🔗':'↕';
+    ui.resolution.value=[...ui.resolution.options].find(o=>s.lock && parseInt(o.value)===Math.min(s.ow,s.oh))?.value||'';
+    for (const [key,input] of Object.entries(exact)) input.value=r[key];
+    const duration=s.end-s.start;
+    const invalid=video && (!(duration>0)||duration>600) ? 'Keep a range longer than zero and up to 600 seconds.'
+      : video && (s.ow*s.oh>4096**2 || Math.max(s.ow,s.oh)>8192) ? 'Use up to 16 megapixels and 8192 px per side.'
+      : !video && s.ow*s.oh>100000000 ? 'Use up to 100 megapixels.' : '';
+    ui.result.textContent=s.ow+' × '+s.oh+(video?' · '+duration.toFixed(3)+' s · MP4':' · PNG');
+    ui.note.textContent=invalid || [s.ow>align(r.w)||s.oh>align(r.h)?'Enlarging may soften details.':
+      video && !s.axis && (s.ow!==r.w||s.oh!==r.h)?'Rounded to even pixels for MP4.':'',
+      !s.lock && Math.abs(s.ow*r.h/r.w-s.oh)>1?'Unlocked size will stretch the crop.':'',...(info?.warnings||[])].filter(Boolean).join(' ');
+    ui.save.disabled=ui.options.disabled=!!invalid||saving;
+    ui.undo.disabled=!undo.length; ui.redo.disabled=!redo.length;
+    timeline?.render();
+    layout();
+  }
+  ui.expand.onclick=()=>ui.expand.setAttribute('aria-pressed',String(dialog.classList.toggle('expanded')));
+  ui.reset.onclick=()=>change(()=>{
+    s=structuredClone(initial);
+    if (preview) ui.preview.click();
+    timeline?.reset(); fit();
+  });
+  const showMenu=open=>{
+    ui.actions.hidden=!open;
+    ui.options.setAttribute('aria-expanded',String(open));
+    if (open) ui.actions.firstElementChild?.focus();
+  };
+  ui.options.onclick=()=>showMenu(ui.actions.hidden);
+  dialog.onpointerdown=e=>{if (!e.target.closest('.me-split')) showMenu(false);};
+  dialog.oncancel=e=>{
+    if (saving || !ui.actions.hidden) { e.preventDefault(); showMenu(false); ui.options.focus(); }
+  };
+  const actions=video ? [['edit','Edit'],['extend','Extend'],['outpaint','Outpaint'],['upscale','Upscale'],['interpolate','Interpolate']]
+    : [['edit','AI Edit','image','ai_edit'],['animate','Animate','video','start_frame'],['upscale','Upscale']];
+  for (const [key,name,mode,cap] of actions) {
+    const required=video?cutTasks[key]?.[2]:cap;
+    if (required && !modelsForMode(mode||'video').some(m=>m.capabilities[required])) continue;
+    const b=document.createElement('button');
+    b.textContent='Save & '+name;
+    b.onclick=()=>save(key);
+    ui.actions.append(b);
+  }
+  ui.save.onclick=()=>save('');
+  async function save(next) {
+    if (!s || saving || ui.save.disabled) return;
+    showMenu(false);
+    saving=true;
+    dialog.inert=true;
+    ui.note.textContent='Saving copy…';
+    const spec={path:item.path,revision:item.revision,...sourceCrop(s,W,H),
+      output_width:s.ow,output_height:s.oh,rotate:s.rotate,flip:s.flip};
+    if (video) Object.assign(spec,{start:s.start,end:s.end,audio:s.audio});
+    try {
+      const result=await api(video?'api/video/cut':'api/gallery/crop',{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(spec)});
+      dialog.close();
+      if ($('lightbox').open) $('lightbox').close();
+      if (video) {
+        const job=result.jobs[0];
+        if (next) cutDestinations.set(job.id,next);
+        upsertJob(job);
+        const known=state.jobs.find(j=>j.id===job.id);
+        if (known && !isActiveJob(known)) await continueCut(known);
+        toast('Saving video copy. Check Queue for progress.');
+      } else await finishImageCrop(item,result,next);
+    } catch (err) {
+      if (dialog.open) ui.note.textContent=err.message;
+      else toast(err.message,'error');
+    } finally { saving=false; dialog.inert=false; }
+  }
+  let panned=false;
+  dialog.onkeydown=e=>{
+    e.stopPropagation();
+    if (!s || e.target.closest('input,select,textarea')) return;
+    const k=e.key.toLowerCase();
+    if ((e.ctrlKey||e.metaKey) && ['z','y'].includes(k)) {
+      e.preventDefault(); (k==='y'||e.shiftKey?ui.redo:ui.undo).click();
+    } else if (e.code==='Space' && !e.target.closest('button,summary')) {
+      e.preventDefault();
+      if (!e.repeat) {space=true; panned=false;}
+    } else if (e.target===ui.view && (!video || e.altKey) && k.startsWith('arrow') && !preview) {
+      e.preventDefault();
+      change(()=>{
+        const r=s.rect, n=e.shiftKey?10:1;
+        r.x=clamp(r.x+n*((k==='arrowright')-(k==='arrowleft')),0,width()-r.w);
+        r.y=clamp(r.y+n*((k==='arrowdown')-(k==='arrowup')),0,height()-r.h);
+      });
+    } else timeline?.key(e);
+  };
+  dialog.onkeyup=e=>{
+    if (e.code==='Space' && space) {
+      space=false;
+      if (!panned && video) $('cut-play').click();
+    }
+  };
+  ui.view.addEventListener('pointermove',()=>{if (drag && space) panned=true;});
+  const observer=new ResizeObserver(layout);
+  observer.observe(ui.view);
+  ui.close.onclick=ui.cancel.onclick=()=>dialog.close();
+  dialog.onclose=()=>{
+    controller.abort(); observer.disconnect();
+    dialog.classList.remove('expanded');
+    if (video) {media.pause(); media.removeAttribute('src'); media.load();}
+    dialog.replaceChildren();
+  };
+  media.onerror=()=>{if (!signal.aborted) ui.note.textContent='Cannot load this preview. Check the source file and browser format support.';};
+  media[video?'onloadedmetadata':'onload']=()=>{
+    if (signal.aborted) return;
+    [W,H]=video?info.display_size:[media.naturalWidth,media.naturalHeight];
+    if (Math.min(W,H)<min || (video&&!Number.isFinite(media.duration))) {
+      ui.note.textContent='Source is too small or has no readable duration.'; return;
+    }
+    const duration=video?+media.duration.toFixed(3):0;
+    initial={rect:{x:0,y:0,w:W,h:H},rotate:0,flip:false,label:'Free',ratio:0,custom:['3','2'],
+      axis:null,lock:true,ow:align(W),oh:align(H),start:0,end:duration,audio:!!info?.audio.length};
+    s=structuredClone(initial);
+    if (recipe) {
+      let {x,y,width:w,height:h,rotate=0,flip=false,output_width:ow,output_height:oh,start,end,audio}=recipe;
+      let rect={x:flip?W-x-w:x,y,w,h};
+      for (let a=0;a<rotate;a+=90) rect=turnCrop(rect,a%180?W:H);
+      Object.assign(s,{rect,rotate,flip,ow,oh,start:start??0,end:end??duration,audio:s.audio&&audio!==false,axis:'ow',
+        lock:Math.abs(ow*rect.h/rect.w-oh)<=1});
+    }
+    const [rate,base]=(info?.video.avg_frame_rate||'').split('/').map(Number);
+    const fps=base && rate ? ' · '+Number((rate/base).toFixed(2))+' fps' : '';
+    ui.source.textContent=(item.name||item.path)+' · '+W+' × '+H+fps+(video?' · '+duration+' s · MP4 re-encode':'');
+    if (video) timeline=setupTrim(media,info,item,url,signal,()=>s,change,checkpoint,render);
+    dialog.querySelector('.me-main').inert=false;
+    ui.view.focus({preventScroll:true});
+    render();
+  };
+  ui.reset.disabled=ui.options.disabled=ui.undo.disabled=ui.redo.disabled=true;
+  media.addEventListener(video?'loadedmetadata':'load',()=>{ui.reset.disabled=!s;});
+  document.querySelectorAll('#preview video,#lightbox-media video').forEach(el=>el.pause());
+  dialog.showModal();
+  media.src=url;
+}
+
+async function finishImageCrop(item,cropped,next) {
+  await refreshGallery(cropped.name);
+  if (next==='edit') return openEditor(cropped,'AI Edit');
+  if (next==='upscale') return openUpscaleDialog(cropped);
+  if (next==='animate') {
+    await sendImageToTask(cropped,'video','Animate an image','image_start');
+    return toast('Cropped image set as Start Frame.');
+  }
+  if ($('follow').checked) {
+    compareItem=state.gallery.find(i=>i.path===item.path)||item;
+    browseOutput(state.gallery.find(i=>i.path===cropped.path)||cropped);
+    $('preview').classList.add('wiping');
+    $('divider').value='50';
+    updateView();
+  }
+  toast('Saved cropped image.');
 }
 
 async function sendVideoToTask(item, taskName, slot, clearOthers = true) {
@@ -6966,164 +7157,176 @@ async function continueCut(job) {
   else await proceed();
 }
 
-async function openCut(item, recipe) {
-  const dialog = $('video-cut'), form = $('cut-form'), v = $('cut-video'), box = $('cut-box');
-  const field = key => $('cut-' + key);
-  let info;
-  try {
-    info = await api('api/video/details?' + new URLSearchParams({path:item.path, revision:item.revision}));
-  } catch (err) { return toast(err.message,'error'); }
-  const [W,H] = info.display_size;
-  const even = n => Math.max(2, Math.round(n / 2) * 2);
-  const rect = recipe ? {...recipe} : {x:0,y:0,width:W,height:H,output_width:even(W),output_height:even(H)};
-  form.reset();
-  field('numbers').replaceChildren();
-  form.querySelector('details').open = false;
-  field('aspect').value = recipe ? 'Free' : 'original';
-  field('rotate').value = recipe?.rotate || 0;
-  field('flip').checked = !!recipe?.flip;
-  field('audio').checked = !!info.audio.length && (recipe?.audio ?? true);
-  field('audio').disabled = !info.audio.length;
-  for (const opt of field('after').options) {
-    const cap = cutTasks[opt.value]?.[2];
-    opt.disabled = !!cap && !modelsForMode('video').some(m => m.capabilities[cap]);
+function setupTrim(v,info,item,url,signal,stateNow,change,checkpoint,render) {
+  const field=k=>$('cut-'+k);
+  const track=field('track'), scroll=field('scroll'), loop=field('loop'), audio=field('audio');
+  const duration=+v.duration.toFixed(3);
+  const time=t=>+Math.min(duration,Math.max(0,t)).toFixed(3);
+  const percent=t=>100*t/duration+'%';
+  let times=[], zoom=1, animation, drag;
+  const [num,den]=(info.video.avg_frame_rate||'').split('/').map(Number);
+  const fps=num/den || 24;
+  api('api/gallery/frame-times',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({path:item.path,revision:item.revision})})
+    .then(result=>{times=result.times||[];}).catch(()=>{}); // Average-rate stepping remains available.
+  function slider(el,n,min,max) {
+    el.style.left=percent(n);
+    el.setAttribute('aria-valuenow',n);
+    el.setAttribute('aria-valuemin',min);
+    el.setAttribute('aria-valuemax',max);
+    el.setAttribute('aria-valuetext',n.toFixed(3)+' seconds');
   }
-  const start = field('start'), end = field('end'), seek = field('seek');
-  const rotated = () => +field('rotate').value % 180 === 90;
-  const ratio = () => field('aspect').value === 'original' ? W/H : parseCropAspect(field('aspect').value);
-  const outputRatio = () => rotated() ? rect.height / rect.width : rect.width / rect.height;
-  const exact = {};
-  const labels = {x:'Left',y:'Top',width:'Crop width',height:'Crop height',output_width:'Output width',
-    output_height:'Output height',start:'Start (seconds)',end:'End (seconds)'};
-  function show(resetSize = false) {
-    if (resetSize) {
-      rect.output_width = even(rotated() ? rect.height : rect.width);
-      rect.output_height = even(rotated() ? rect.width : rect.height);
+  function read() {
+    if (signal.aborted) return;
+    const t=time(v.currentTime);
+    field('time').textContent=t.toFixed(3)+' s';
+    slider(field('playhead'),t,0,duration);
+  }
+  function tick() {
+    if (signal.aborted || v.paused) return;
+    const {start,end}=stateNow();
+    if (v.currentTime>=end) {
+      if (loop.checked && end>start) v.currentTime=start;
+      else { v.pause(); v.currentTime=end; return; }
     }
-    Object.assign(box.style,{left:rect.x/W*100+'%',top:rect.y/H*100+'%',width:rect.width/W*100+'%',height:rect.height/H*100+'%'});
-    box.classList.toggle('grid',field('grid').checked);
-    for (const key in exact) exact[key].value = key === 'start' ? start.value : key === 'end' ? end.value : rect[key];
-    const duration = end.value - start.value;
-    const bigger = rect.output_width > (rotated() ? rect.height : rect.width) || rect.output_height > (rotated() ? rect.width : rect.height);
-    field('info').textContent = [W+'×'+H+' → '+rect.output_width+'×'+rect.output_height,
-      duration > 0 ? duration.toFixed(3)+' s' : 'End must follow start', 'MP4 · Re-encoded',
-      bigger && 'Enlarging may soften details', ...info.warnings].filter(Boolean).join(' · ');
-    field('save').disabled = !(duration > 0) || !v.videoWidth;
+    read();
+    animation=requestAnimationFrame(tick);
   }
-  function resize(w,h) {
-    const r = ratio();
-    w = Math.max(2, Math.min(W-rect.x, Math.round(w)));
-    h = Math.max(2, Math.min(H-rect.y, Math.round(h)));
-    if (r) {
-      w = Math.min(w,Math.floor((H-rect.y)*r));
-      h = Math.round(w/r);
-    }
-    if (w >= 2 && h >= 2) Object.assign(rect,{width:w,height:h});
-    show(true);
-  }
-  for (const [key,text] of Object.entries(labels)) {
-    const label = document.createElement('label'), input = document.createElement('input');
-    exact[key] = input;
-    input.type = 'number';
-    input.step = ['start','end'].includes(key) ? '0.001' : '1';
-    label.append(text,input);
-    field('numbers').append(label);
-    input.onchange = () => {
-      const n = Math.round(+input.value);
-      if (key === 'start' || key === 'end') field(key).value = input.value;
-      else if (key === 'x') rect.x = Math.max(0,Math.min(n,W-rect.width));
-      else if (key === 'y') rect.y = Math.max(0,Math.min(n,H-rect.height));
-      else if (key === 'width') return resize(n,rect.height);
-      else if (key === 'height') return resize(ratio() ? n*ratio() : rect.width,n);
-      else {
-        rect[key] = even(n);
-        if (field('lock').checked) {
-          if (key === 'output_width') rect.output_height = even(rect.output_width/outputRatio());
-          else rect.output_width = even(rect.output_height*outputRatio());
-        }
-      }
-      show();
-    };
-  }
-  field('aspect').onchange = () => {
-    rect.x = rect.y = 0;
-    resize(W,H);
-    rect.x = Math.floor((W-rect.width)/2);
-    rect.y = Math.floor((H-rect.height)/2);
-    show();
-  };
-  field('rotate').onchange = () => show(true);
-  field('grid').onchange = () => show();
-  box.onpointerdown = e => {
-    e.preventDefault();
-    const bounds = field('stage').getBoundingClientRect(), original = {...rect};
-    const handle = e.target !== box;
-    box.setPointerCapture(e.pointerId);
-    box.onpointermove = move => {
-      const dx = Math.round((move.clientX-e.clientX)*W/bounds.width);
-      const dy = Math.round((move.clientY-e.clientY)*H/bounds.height);
-      if (handle) return resize(original.width+dx, original.height+dy);
-      rect.x = Math.max(0,Math.min(W-rect.width,original.x+dx));
-      rect.y = Math.max(0,Math.min(H-rect.height,original.y+dy));
-      show();
-    };
-    box.onlostpointercapture = () => { box.onpointermove = null; };
-  };
-  field('stage').style.width = 'min(100%, ' + 38*W/H + 'vh)';
-  field('save').disabled = true;
-  field('info').textContent = 'Loading video…';
-  v.onloadedmetadata = () => {
-    for (const el of [start,end,seek]) el.max = v.duration.toFixed(3);
-    start.value = recipe?.start ?? 0;
-    end.value = recipe?.end ?? end.max;
-    seek.value = v.currentTime = +start.value;
-    show();
-  };
-  v.onerror = () => { if (dialog.open) field('info').textContent = 'Cannot preview this video in your browser.'; };
-  field('audio').onchange = () => { v.muted = !field('audio').checked; };
-  field('audio').onchange();
-  v.ontimeupdate = () => {
-    field('time').textContent = v.currentTime.toFixed(3)+' s';
-    seek.value = v.currentTime;
-    if (!v.paused && v.currentTime >= +end.value) {
-      if (field('loop').checked) v.currentTime = +start.value;
-      else v.pause();
-    }
-  };
-  v.onended = () => { if (field('loop').checked) { v.currentTime = +start.value; v.play(); } };
-  seek.oninput = () => { v.pause(); v.currentTime = +seek.value; };
-  for (const el of [start,end]) el.oninput = () => { v.pause(); v.currentTime = +el.value; show(); };
-  field('in').onclick = () => { start.value = v.currentTime; show(); };
-  field('out').onclick = () => { end.value = v.currentTime; show(); };
-  field('play').onclick = () => {
+  v.ontimeupdate=read;
+  v.onplay=()=>{field('play').textContent='Pause'; tick();};
+  v.onpause=()=>{cancelAnimationFrame(animation); if (!signal.aborted) field('play').textContent='Play';};
+  v.onended=()=>{if (!signal.aborted && loop.checked) field('play').click();};
+  field('play').onclick=()=>{
     if (!v.paused) return v.pause();
-    v.currentTime = +start.value;
-    v.play().catch(err => { field('info').textContent = err.message; });
+    const {start,end}=stateNow();
+    if (v.currentTime<start || v.currentTime>=end-.001) v.currentTime=start;
+    v.play().catch(err=>{if (!signal.aborted) field('note').textContent=err.message;});
   };
-  v.onplay = () => field('play').textContent = 'Pause';
-  v.onpause = () => field('play').textContent = 'Play selection';
-  form.onsubmit = async e => {
-    e.preventDefault();
-    const next = field('after').value;
-    const spec = {...rect,path:item.path,revision:item.revision,start:+start.value,end:+end.value,
-      rotate:+field('rotate').value,flip:field('flip').checked,audio:field('audio').checked};
-    field('save').disabled = true;
-    try {
-      const result = await api('api/video/cut',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(spec)});
-      dialog.close();
-      if ($('lightbox').open) $('lightbox').close();
-      const job = result.jobs[0];
-      if (next) cutDestinations.set(job.id,next);
-      upsertJob(job);
-      const known = state.jobs.find(j => j.id === job.id);
-      if (known && !isActiveJob(known)) await continueCut(known);
-      toast('Saving video copy. Check Queue for progress.');
-    } catch (err) { field('info').textContent = err.message; field('save').disabled = false; }
+  function seek(n) { v.pause(); v.currentTime=time(n); read(); }
+  function step(n,at=v.currentTime) {
+    if (!times.length) return time(at+n/fps);
+    const i=at>=duration ? times.length : times.findLastIndex(t=>t<=at+.00051);
+    const index=Math.max(0,Math.min(times.length,i+n));
+    return index===times.length ? duration : time(times[index]+Math.min(.001,((times[index+1]??duration)-times[index])/2));
+  }
+  field('prev-frame').onclick=()=>seek(step(-1));
+  field('next-frame').onclick=()=>seek(step(1));
+  field('clear').onclick=()=>change(()=>{Object.assign(stateNow(),{start:0,end:duration}); seek(0);});
+  audio.disabled=!info.audio.length;
+  audio.onchange=()=>change(()=>stateNow().audio=audio.checked);
+  function trim(key,n) {
+    const s=stateNow();
+    s[key]=time(key==='start'?Math.min(n,s.end):Math.max(n,s.start));
+    seek(s[key]);
+  }
+  for (const key of ['start','end']) {
+    const input=field(key);
+    input.max=duration;
+    input.onchange=()=>change(()=>trim(key,+input.value));
+    field(key==='start'?'in':'out').onclick=()=>change(()=>trim(key,v.currentTime));
+  }
+  const at=e=>{
+    const bounds=track.getBoundingClientRect();
+    return time((e.clientX-bounds.left)*duration/bounds.width);
   };
-  document.querySelectorAll('#preview video,#lightbox-media video').forEach(el => el.pause());
-  dialog.onclose = () => { v.pause(); v.removeAttribute('src'); v.load(); };
-  v.src = 'api/file?path=' + encodeURIComponent(item.path);
-  dialog.showModal();
+  track.onpointerdown=e=>{
+    if (drag) return;
+    const key=e.target===field('kept') && e.clientY-track.getBoundingClientRect().top>10
+      ? 'seek' : e.target.id.split('-').pop();
+    const {start,end}=stateNow();
+    drag={key,x:at(e),start,end};
+    track.setPointerCapture(e.pointerId);
+    if (key==='start'||key==='end'||key==='kept') { v.pause(); checkpoint(); }
+    else seek(drag.x);
+  };
+  track.onpointermove=e=>{
+    if (!drag || !track.hasPointerCapture(e.pointerId)) return;
+    const t=at(e),{key,x,start,end}=drag;
+    if (key==='kept') {
+      const delta=Math.min(duration-end,Math.max(-start,t-x));
+      Object.assign(stateNow(),{start:time(start+delta),end:time(end+delta)});
+      seek(start+delta);
+    } else if (key==='start'||key==='end') trim(key,t);
+    else return seek(t);
+    render();
+  };
+  track.onlostpointercapture=()=>{drag=null;};
+  function setZoom(n) {
+    zoom=n;
+    track.style.width='calc('+zoom*100+'% - 28px)';
+    field('zoom').textContent=zoom+'×';
+    scroll.scrollLeft=track.clientWidth*v.currentTime/duration-scroll.clientWidth/2;
+  }
+  field('zoom').onclick=()=>setZoom(zoom===8?1:zoom*2);
+  seek(stateNow().start);
+  drawTrimStrip(field('strip'),url,duration,info,signal);
+  return {
+    reset(){setZoom(1); loop.checked=false; seek(0);},
+    key(e) {
+      const k=e.key.toLowerCase();
+      if (k==='i'||k==='o') field(k==='i'?'in':'out').click();
+      if (!['arrowleft','arrowright','home','end'].includes(k)) return;
+      e.preventDefault();
+      const delta=(k==='arrowleft'?-1:1)*(e.shiftKey?10:1);
+      const target=t=>k==='home'?0:k==='end'?duration:step(delta,t);
+      const key=e.target.id.split('-').pop();
+      if (key==='start'||key==='end') change(()=>trim(key,target(stateNow()[key])));
+      else seek(target(v.currentTime));
+    },
+    render() {
+      const s=stateNow();
+      v.muted=!s.audio;
+      audio.checked=s.audio;
+      field('play').disabled=s.end<=s.start;
+      for (const key of ['start','end']) {
+        field(key).value=s[key].toFixed(3);
+        slider(field('handle-'+key),s[key],key==='start'?0:s.start,key==='end'?duration:s.end);
+      }
+      field('kept').style.left=percent(s.start);
+      field('kept').style.width=percent(s.end-s.start);
+      field('length').textContent=(s.end-s.start).toFixed(3)+' s';
+      read();
+    },
+  };
+}
+
+// Use a separate muted decoder so seeking thumbnails never changes the user's playhead.
+function drawTrimStrip(canvas,url,duration,info,signal) {
+  const ctx=canvas.getContext('2d'), thumb=document.createElement('video');
+  thumb.muted=true;
+  let i=0;
+  function release() {
+    thumb.onseeked=thumb.onloadedmetadata=thumb.onerror=null;
+    thumb.removeAttribute('src'); thumb.load();
+  }
+  signal.addEventListener('abort',release,{once:true});
+  const sample=()=>{thumb.currentTime=duration*(i+.5)/12;};
+  thumb.onloadedmetadata=sample;
+  thumb.onerror=release;
+  thumb.onseeked=()=>{
+    const w=thumb.videoWidth,h=thumb.videoHeight,scale=Math.min(w/80,h/64);
+    ctx.drawImage(thumb,(w-80*scale)/2,(h-64*scale)/2,80*scale,64*scale,i*80,0,80,64);
+    if (++i<12) return sample();
+    release();
+    // Browser decoding is optional. Bound both compressed and decoded audio memory.
+    if (info.audio.length && info.size>0 && info.size<=24*1024**2 && duration<=120)
+      waveform().catch(()=>{}); // Unsupported containers still have a usable filmstrip.
+  };
+  thumb.src=url;
+  async function waveform() {
+    const buffer=await (await fetch(url,{signal})).arrayBuffer();
+    const audio=await new OfflineAudioContext(1,1,12000).decodeAudioData(buffer);
+    if (signal.aborted) return;
+    const samples=audio.getChannelData(0);
+    ctx.fillStyle='#0009'; ctx.fillRect(0,38,960,26);
+    ctx.fillStyle='#9af6ff';
+    for (let x=0;x<960;x++) {
+      let peak=0;
+      for (let j=Math.floor(x*samples.length/960);j<(x+1)*samples.length/960;j++)
+        peak=Math.max(peak,Math.abs(samples[j]));
+      ctx.fillRect(x,51-peak*12,1,Math.max(1,peak*24));
+    }
+  }
 }
 
 async function chooseFrame(item, lightbox = false) {

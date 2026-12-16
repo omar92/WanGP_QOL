@@ -86,6 +86,8 @@ class VideoCut(BaseModel):
 
 
 class CropImageRequest(BaseModel):
+    rotate: int = Field(default=0, ge=0, le=270, multiple_of=90)
+    flip: bool = False
     path: str
     revision: str
     x: int = Field(ge=0)
@@ -245,7 +247,7 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
     @app.post("/api/gallery/crop")
     def crop_gallery_image(request: CropImageRequest):
         try:
-            return service.crop_image(request.path, request.revision, request.x, request.y, request.width, request.height, request.output_width, request.output_height)
+            return service.crop_image(request.path, request.revision, request.x, request.y, request.width, request.height, request.output_width, request.output_height, request.rotate, request.flip)
         except FileNotFoundError:
             raise HTTPException(404, "This item is no longer in the gallery.") from None
         except PermissionError as error:

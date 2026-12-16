@@ -747,6 +747,22 @@ class StudioTests(TestCase):
                 self.assertEqual(cropped.size, (32, 32))
                 self.assertEqual(cropped.getpixel((10, 10)), (0, 200, 50))
 
+            spec = dict(path=src.name, revision=str(src.stat().st_mtime_ns),
+                        x=16, y=16, width=48, height=32, rotate=90, flip=True)
+            rotated = client.post("/api/gallery/crop", json=spec)
+            self.assertEqual(rotated.status_code, 200, rotated.text)
+            saved = rotated.json()
+            self.assertTrue(saved["lineage"]["has_crop"])
+            restored = service.image_settings(saved["path"], saved["revision"])
+            self.assertEqual(restored["recipe"], {**spec, "output_width": 32, "output_height": 48})
+            with Image.open(service.resolve_safe_file(rotated.json()["path"])) as image:
+                self.assertEqual(image.size, (32, 48))
+                self.assertEqual(image.getpixel((2, 2)), (0, 200, 50))
+                self.assertEqual(image.getpixel((2, 45)), (255, 0, 0))
+            self.assertEqual(client.post("/api/gallery/crop", json={**spec, "rotate": 45}).status_code, 422)
+            with Image.open(src) as original:
+                self.assertEqual(original.size, (64, 64))
+
     def test_inpaint_rgba_mask_normalized_to_grayscale(self):
         from io import BytesIO
         self.session.get_model_def.return_value = {

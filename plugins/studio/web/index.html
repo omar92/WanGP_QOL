@@ -804,42 +804,89 @@
     </form>
   </dialog>
 
-  <dialog id="video-cut" class="studio-dialog" aria-labelledby="cut-title">
-    <div class="dialog-head"><h1 id="cut-title">Crop, resize &amp; trim</h1>
-      <button type="button" class="small-btn" data-close-dialog="video-cut">Close</button></div>
-    <form class="frame-body" id="cut-form">
-      <div id="cut-stage"><video id="cut-video" playsinline></video><div id="cut-box"><span></span></div></div>
-      <div class="frame-row">
-        <button type="button" class="small-btn" id="cut-play">Play selection</button>
-        <button type="button" class="small-btn" id="cut-in">Set in</button>
-        <button type="button" class="small-btn" id="cut-out">Set out</button>
-        <label><input type="checkbox" id="cut-loop"> Loop</label>
-        <output id="cut-time"></output>
+  <dialog id="video-cut" class="studio-dialog media-editor" aria-label="Crop, resize and trim"></dialog>
+  <dialog id="crop-dialog" class="studio-dialog media-editor" aria-label="Crop and resize"></dialog>
+  <template id="media-editor-template">
+    <header>
+      <div class="me-title"><strong data-el="title"></strong><small data-el="source"></small></div>
+      <button data-el="undo" title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
+      <button data-el="redo" title="Redo (Ctrl+Y)" aria-label="Redo">↷</button>
+      <button data-el="expand" title="Toggle fullscreen" aria-label="Fullscreen" aria-pressed="false">⛶</button>
+      <button data-el="close" aria-label="Close">✕</button>
+    </header>
+    <div class="me-main">
+      <section class="me-work">
+        <div class="me-view" data-el="view" tabindex="0" aria-label="Crop area. Use Alt and arrows to move the selection. Hold Space and drag to pan.">
+          <div class="me-frame" data-el="frame">
+            <div class="me-media" data-el="media"></div>
+            <div class="me-box" data-el="box"><span data-el="badge"></span></div>
+          </div>
+        </div>
+        <div class="me-tools">
+          <button data-el="less" aria-label="Zoom out">−</button><button data-el="fit">Fit</button>
+          <button data-el="zoom" title="Actual pixels">100%</button><button data-el="more" aria-label="Zoom in">+</button>
+          <button data-el="grid" aria-pressed="true">Grid</button><button data-el="preview" aria-pressed="false">Preview</button>
+        </div>
+        <section data-el="timeline" aria-label="Trim video">
+          <div class="me-tools">
+            <button id="cut-prev-frame" title="Previous frame (Left, Shift for 10)" aria-label="Previous frame">│◀</button>
+            <button id="cut-play" title="Play selection (Space)">Play</button>
+            <button id="cut-next-frame" title="Next frame (Right, Shift for 10)" aria-label="Next frame">▶│</button>
+            <output id="cut-time"></output><label><input type="checkbox" id="cut-loop"> Loop</label>
+            <button id="cut-zoom" title="Cycle timeline zoom">1×</button>
+          </div>
+          <div id="cut-scroll"><div id="cut-track">
+            <canvas id="cut-strip" width="960" height="64"></canvas>
+            <div id="cut-kept" title="Drag top edge to move range"></div>
+            <div id="cut-playhead" tabindex="0" role="slider" aria-label="Playhead" aria-valuemin="0"></div>
+            <div id="cut-handle-start" tabindex="0" role="slider" aria-label="Trim start"></div>
+            <div id="cut-handle-end" tabindex="0" role="slider" aria-label="Trim end"></div>
+          </div></div>
+          <div class="me-tools">
+            <button id="cut-in" title="Set in (I)">In</button><input id="cut-start" aria-label="Start (seconds)" type="number" min="0" step="0.001">
+            <output id="cut-length"></output>
+            <input id="cut-end" aria-label="End (seconds)" type="number" min="0" step="0.001"><button id="cut-out" title="Set out (O)">Out</button>
+            <button id="cut-clear" aria-label="Reset trim" title="Reset trim">↺</button>
+          </div>
+        </section>
+      </section>
+      <aside class="me-settings">
+        <div class="me-tabs"><button data-panel="crop">Crop</button><button data-panel="size">Resize</button><button data-panel="transform">Transform</button></div>
+        <section data-group="crop">
+          <h3>Crop <button data-el="clearCrop">Reset crop</button></h3>
+          <div class="me-ratios" data-el="ratios"></div>
+          <div class="me-line" data-el="custom" hidden><input type="number" aria-label="Ratio width" step="any" min="0.001" value="3"> : <input type="number" aria-label="Ratio height" step="any" min="0.001" value="2"></div>
+          <details><summary>Exact crop in pixels</summary><div data-el="exact"></div></details>
+        </section>
+        <section data-group="size">
+          <h3>Output size <button data-el="clearSize">Reset size</button></h3>
+          <div class="me-line">
+            <label>Width<input data-el="width" aria-label="Output width" type="number" min="1"></label>
+            <button data-el="lock" title="Lock output ratio" aria-label="Lock output ratio" aria-pressed="true">🔗</button>
+            <label>Height<input data-el="height" aria-label="Output height" type="number" min="1"></label>
+          </div>
+          <div class="me-line"><button data-scale=".5">50%</button><button data-scale="1">100%</button><button data-scale="2">2×</button>
+            <select data-el="resolution" aria-label="Resolution"><option value="">Custom</option><option>480p</option><option>720p</option><option>1080p</option><option>1440p</option><option value="2160">4K</option></select>
+          </div>
+        </section>
+        <section data-group="transform">
+          <h3>Transform</h3>
+          <div class="me-line"><button data-el="left" title="Rotate left" aria-label="Rotate left">↶ 90°</button><button data-el="right" title="Rotate right" aria-label="Rotate right">↷ 90°</button>
+          <button data-el="horizontal" title="Flip horizontally" aria-label="Flip horizontally">↔</button><button data-el="vertical" title="Flip vertically" aria-label="Flip vertically">↕</button></div>
+          <label data-el="sound"><input type="checkbox" id="cut-audio"> Keep audio</label>
+        </section>
+      </aside>
+    </div>
+    <output class="me-note" data-el="note" role="status"></output>
+    <footer>
+      <button data-el="reset">Reset all</button><output data-el="result"></output>
+      <button data-el="cancel">Cancel</button>
+      <div class="me-split"><button data-el="save" class="primary-btn">Save copy</button>
+        <button data-el="options" aria-expanded="false" aria-label="Save and continue">▾</button>
+        <div data-el="actions" hidden></div>
       </div>
-      <input type="range" id="cut-seek" aria-label="Scrub video" min="0" step="0.001">
-      <div class="cut-pair">
-        <label>Start <input type="range" id="cut-start" min="0" step="0.001"></label>
-        <label>End <input type="range" id="cut-end" min="0" step="0.001"></label>
-      </div>
-      <div class="frame-row">
-        <label>Crop <select id="cut-aspect"><option value="original">Original</option><option>Free</option><option>16:9</option><option>9:16</option><option>1:1</option><option>4:3</option></select></label>
-        <label><input type="checkbox" id="cut-audio" checked> Keep audio</label>
-        <label><input type="checkbox" id="cut-grid"> Grid</label>
-      </div>
-      <details><summary>Exact size, timing and orientation</summary><div class="cut-pair" id="cut-numbers"></div>
-        <div class="frame-row"><label>Rotate output <select id="cut-rotate"><option>0</option><option>90</option><option>180</option><option>270</option></select></label>
-        <label><input type="checkbox" id="cut-flip"> Flip horizontally</label>
-        <label><input type="checkbox" id="cut-lock" checked> Lock output ratio</label></div>
-      </details>
-      <output id="cut-info"></output>
-      <div class="frame-row"><button id="cut-save" class="primary-btn">Save copy</button>
-        <select id="cut-after" aria-label="After saving"><option value="">Save only</option>
-          <option value="extend">Then extend</option><option value="edit">Then edit</option>
-          <option value="outpaint">Then outpaint</option><option value="upscale">Then upscale</option>
-          <option value="interpolate">Then interpolate</option></select></div>
-    </form>
-  </dialog>
-
+    </footer>
+  </template>
   <dialog id="frame-picker" class="studio-dialog" aria-labelledby="frame-title">
     <div class="dialog-head"><h1 id="frame-title">Choose frame</h1>
       <button type="button" class="small-btn" data-close-dialog="frame-picker">Close</button></div>
@@ -864,47 +911,6 @@
         <button class="primary-btn" id="frame-use">Use frame</button>
       </div>
       <span role="status" id="frame-status"></span>
-    </div>
-  </dialog>
-
-  <dialog id="crop-dialog" class="studio-dialog crop-dialog" aria-labelledby="crop-title">
-    <div class="dialog-head">
-      <div>
-        <h1 id="crop-title">Crop &amp; Resize</h1>
-        <p class="muted" id="crop-target-name"></p>
-      </div>
-      <button type="button" class="icon-btn" data-close-dialog="crop-dialog" aria-label="Close crop dialog">Close</button>
-    </div>
-    <div class="dialog-toolbar crop-toolbar">
-      <div class="segmented" id="crop-aspect-btns" role="group" aria-label="Crop aspect ratio">
-        <button type="button" class="small-btn active" data-crop-aspect="" aria-pressed="true">Free</button>
-        <button type="button" class="small-btn" data-crop-aspect="16:9" aria-pressed="false">16:9</button>
-        <button type="button" class="small-btn" data-crop-aspect="9:16" aria-pressed="false">9:16</button>
-        <button type="button" class="small-btn" data-crop-aspect="1:1" aria-pressed="false">1:1</button>
-        <button type="button" class="small-btn" data-crop-aspect="4:3" aria-pressed="false">4:3</button>
-        <button type="button" class="small-btn" data-crop-aspect="4:5" aria-pressed="false">4:5</button>
-        <button type="button" class="small-btn" data-crop-aspect="3:2" aria-pressed="false">3:2</button>
-        <button type="button" class="small-btn" data-crop-aspect="2.39:1" aria-pressed="false">2.39:1</button>
-      </div>
-      <span class="muted" id="crop-size-readout"></span>
-    </div>
-    <div class="mask-stage">
-      <canvas id="crop-canvas"></canvas>
-    </div>
-    <div class="dialog-head profile-footer">
-      <div class="crop-output">
-        <label>Width <input id="crop-width" type="number" min="1" step="1"></label>
-        <label>Height <input id="crop-height" type="number" min="1" step="1"></label>
-        <label><input id="crop-lock" type="checkbox" checked> Keep ratio</label>
-        <button type="button" id="crop-reset" class="small-btn">Reset</button>
-        <span class="muted" id="crop-note" role="status"></span>
-      </div>
-      <div class="mask-tools-group">
-        <button type="button" class="small-btn" data-close-dialog="crop-dialog">Cancel</button>
-        <button type="button" id="crop-edit-btn" class="small-btn" data-mode-required="image" data-cap-required="ai_edit">Crop &amp; AI Edit</button>
-        <button type="button" id="crop-save-btn" class="small-btn">Save copy</button>
-        <button type="button" id="crop-animate-btn" data-mode-required="video" data-cap-required="start_frame" class="primary-btn">Crop &amp; Animate</button>
-      </div>
     </div>
   </dialog>
 

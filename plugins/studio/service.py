@@ -2337,6 +2337,7 @@ class StudioService:
         return {
             "references": references,
             "trim_offset": (sources.get("crop_video") or {}).get("start", 0),
+            "has_crop": bool(sources.get("crop_video") or sources.get("crop_image")),
             "source": resolved_path,
             "source_name": source_name,
             "source_exists": bool(resolved_path),
@@ -2546,6 +2547,10 @@ class StudioService:
             spec = sources["export_video"]
             self._gallery_media(spec["path"], spec["revision"], ("video",))
             return {"kind": "export_video", "recipe": spec}
+        if sources.get("crop_image"):
+            spec = sources["crop_image"]
+            self._gallery_media(spec["path"], spec["revision"], ("image",))
+            return {"kind": "crop_image", "recipe": spec}
         if sources.get("crop_video"):
             spec = sources["crop_video"]
             self._gallery_media(spec["path"], spec["revision"], ("video",))
@@ -3249,7 +3254,8 @@ class StudioService:
         return str(padded_out), str(mask_out)
 
     def crop_image(self, name: str, revision: str, x: int, y: int, width: int, height: int,
-                   output_width: int | None = None, output_height: int | None = None) -> dict[str, Any]:
+                   output_width: int | None = None, output_height: int | None = None,
+                   rotate: int = 0, flip: bool = False) -> dict[str, Any]:
         from PIL import Image
 
         path, _ = self._gallery_media(name, revision, allowed_kinds=("image",))
@@ -3263,15 +3269,26 @@ class StudioService:
             cropped = img.crop((x0, y0, x0 + w, y0 + h))
             if cropped.mode not in ("RGB", "RGBA", "L"):
                 cropped = cropped.convert("RGBA" if "transparency" in cropped.info or "A" in cropped.getbands() else "RGB")
+            if flip:
+                cropped = cropped.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            if rotate not in (0, 90, 180, 270):
+                raise ValueError("Rotation must be a quarter turn.")
+            if rotate:
+                cropped = cropped.rotate(-rotate, expand=True)
             if output_width is not None or output_height is not None:
-                ow = output_width if output_width is not None else max(1, round(w * output_height / h))
-                oh = output_height if output_height is not None else max(1, round(h * output_width / w))
+                ow = output_width if output_width is not None else max(1, round(cropped.width * output_height / cropped.height))
+                oh = output_height if output_height is not None else max(1, round(cropped.height * output_width / cropped.width))
                 if min(ow, oh) < 1 or ow * oh > MAX_IMAGE_PIXELS:
                     raise ValueError("Choose positive output dimensions up to 100 megapixels.")
                 cropped = cropped.resize((ow, oh), Image.Resampling.LANCZOS)
             out = self.outputs_dir() / f"{path.stem[:90]}-crop-{uuid.uuid4().hex[:8]}.png"
             cropped.save(out, format="PNG")
-        self._save_sources(out, {"task": "Crop & Resize", "image_guide": name})
+        self._save_sources(out, {
+            "task": "Crop & Resize", "image_guide": name,
+            "crop_image": dict(path=name, revision=revision, x=x0, y=y0,
+                               width=w, height=h,
+                               rotate=rotate, flip=flip, output_width=cropped.width, output_height=cropped.height),
+        })
         stat = out.stat()
         rel = out.relative_to(self.outputs_dir()).as_posix()
         self.publish({"type": "gallery", "image": out.name})
