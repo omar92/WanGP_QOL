@@ -257,6 +257,12 @@ In Full size, expand **Video and audio streams** for display size, exact average
 
 In a video’s Edit menu or History card menu choose **Choose frame…**. Scrub, click a thumbnail, jump to First or Last, or step with the left and right arrows. Speed, volume and loop affect playback only. Save a PNG in History, download it, or send the selected frame to a compatible task. The picker indexes up to 20,000 video packets using presentation timestamps. Clips without playable streams or timestamps may require conversion.
 
+### Crop, resize & trim
+
+Choose **Crop, resize & trim** from Edit or History. Drag the rectangle or its lower-right handle. Scrub and set In and Out, or adjust the time sliders. Preview the range with optional loop. The exact settings offer dimensions, output rotation and horizontal flip. Rotation and flip apply on save. Output sizes round to even pixels.
+
+**Save copy** queues a separate H.264 MP4 with optional AAC audio. Use the adjacent menu to continue into a task after saving. Recreate reopens the recipe if the original is unchanged. Requires ffprobe, FFmpeg with libx264 and a volume supporting hard links. HDR conversion is blocked. The maximum selected length is ten minutes.
+
 ## Shortcuts
 
 | Key or gesture | Action |
@@ -329,6 +335,7 @@ For **AI Upscale**, send `task_name="AI Upscale"`, `model_type`, `attachments.im
 | `GET /api/jobs` / `POST /api/jobs/{job_id}/cancel` | Lists active/recent jobs or cancels a running job |
 | `GET /api/gallery` / `GET /api/reference-uploads` | Lists outputs (`limit`, `q`, `kind`) with cached image/video/audio metadata (`dimensions`, `duration_s`, `fps`, `frames`), `.studio-sources` `lineage`, `total`, `filtered_total`, `has_more`, or uploaded reference images |
 | `POST /api/gallery/frame-times`, `POST /api/gallery/save-frame` | Read presentation timestamps or save a selected PNG with its source link. Supply path, revision and timestamp for saving. |
+| `POST /api/video/cut` | Queue one crop, trim and resize render from a revision-checked video |
 | `GET /api/video/details` | Inspect a gallery video by path and revision using ffprobe |
 | `GET /api/media-meta` | Safely probes and returns cached `dimensions`, `duration_s`, `fps`, and `frames` for an output or upload path |
 | `POST /api/gallery/crop` | Crops an image in `outputs/` and saves a new PNG with a `.studio-sources` link and `edit_source`. Optional `output_width` and `output_height` resize after cropping (100 MP maximum). Specify one to preserve aspect ratio |

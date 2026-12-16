@@ -17,10 +17,11 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Callable
 from zipfile import BadZipFile
 
-from .video import inspect_video, frame_times
+from .video import LocalRender, crop_args, frame_times, inspect_video, render_copy, supports_encoder
 from .outpaint import EditorOutpaintJob, placement
 from .upscale import TileJob, positions
 from shared.api import _declared_choice_values, apply_media_flag_defaults
@@ -2287,6 +2288,7 @@ class StudioService:
         raw_name = Path(str(primary_raw).replace("\\", "/")).name if isinstance(primary_raw, str) and primary_raw else ""
         source_name = resolved.get("name") or raw_name
         return {
+            "trim_offset": (sources.get("crop_video") or {}).get("start", 0),
             "source": resolved_path,
             "source_name": source_name,
             "source_exists": bool(resolved_path),
@@ -2492,6 +2494,10 @@ class StudioService:
         path, kind = self._gallery_media(name, revision)
         sources = self._read_sources(path)
         pp = sources.get("postprocess") if isinstance(sources.get("postprocess"), dict) else None
+        if sources.get("crop_video"):
+            spec = sources["crop_video"]
+            self._gallery_media(spec["path"], spec["revision"], ("video",))
+            return {"kind": "crop_video", "recipe": spec}
         if pp and pp.get("process_id"):
             source = self._restore_source(path, pp.get("source"), ("image", "video"))
             if kind == "video" and source.get("path") == source.get("name") and source.get("path"):
@@ -2707,6 +2713,64 @@ class StudioService:
             raise ValueError("Could not decode the last frame of this video.")
         rel = out.relative_to(self.outputs_dir()).as_posix()
         return {"path": rel, "abs_path": str(out), "name": out.name, "kind": "image"}
+
+    def _queue_local(self, name, label, source, render, links):
+        job_id = uuid.uuid4().hex
+        record = dict(id=job_id, media_type="video", model_type="ffmpeg", model_name=label,
+                      task_name=label, prompt=name, edit_source=source, status="running", phase="render",
+                      status_text="Processing", progress=0, outputs=[], error=None, created_at=time.time())
+        handle = LocalRender(render)
+        with self._lock:
+            self._jobs[job_id] = record
+            self._job_handles[job_id] = handle
+            snapshot = dict(record)
+        self.publish({"type": "job", "job": snapshot})
+        threading.Thread(target=self._watch_job, args=(job_id, handle, links),
+                         name=f"StudioRender-{job_id}", daemon=True).start()
+        return {"jobs": [snapshot]}
+
+    def _video_copy(self, source, spec, args, tracks, stop, operation):
+        ffmpeg = self._ffmpeg_bin()
+        if not supports_encoder(ffmpeg, "libx264"):
+            raise ValueError("This FFmpeg installation cannot encode H.264.")
+        destination = source.parent / f"{source.stem[:70]}-{operation}-{uuid.uuid4().hex[:10]}.mp4"
+        expected = (spec["output_width"], spec["output_height"])
+        with TemporaryDirectory(dir=source.parent, prefix=".studio-verify-") as directory:
+            staged = Path(directory) / destination.name
+            info = render_copy(ffmpeg, args, staged, stop, expected_size=expected, audio_tracks=tracks)
+            self._gallery_media(spec["path"], spec["revision"], ("video",))
+            settings = read_media_settings(str(source), "video")
+            if has_wangp_settings(settings) and settings.get("model_type"):
+                values = dict(settings, resolution="x".join(map(str, expected)))
+                values.pop("video_length", None)
+                if info["video"].get("nb_frames"):
+                    values["video_length"] = int(info["video"]["nb_frames"])
+                exported = self._session().prepare_settings_for_export(values)
+                if not has_wangp_settings(exported):
+                    raise ValueError("Could not export WanGP settings.")
+                staged.with_suffix(".json").write_text(json.dumps(exported), encoding="utf-8")
+                if not has_wangp_settings(read_media_settings(str(staged), "video")):
+                    raise ValueError("Could not verify WanGP settings.")
+            if stop.is_set():
+                raise InterruptedError("Cancelled")
+            sidecar = staged.with_suffix(".json")
+            if sidecar.exists():
+                destination.with_suffix(".json").hardlink_to(sidecar)
+            try:
+                destination.hardlink_to(staged)
+            except Exception:
+                if sidecar.exists():
+                    destination.with_suffix(".json").unlink(missing_ok=True)
+                raise
+        return destination
+
+    def crop_video(self, spec):
+        path, _ = self._gallery_media(spec["path"], spec["revision"], ("video",))
+        info = self.video_details(path.name, spec["revision"])
+        args, tracks = crop_args(path, spec, info)
+        links = {"task": "Crop, resize and trim", "video_source": path.name, "crop_video": spec}
+        return self._queue_local(path.name, links["task"], path.name,
+                                 lambda stop: self._video_copy(path, spec, args, tracks, stop, "trim"), links)
 
     def video_times(self, name: str, revision: str):
         path, _ = self._gallery_media(name, revision, ("video",))

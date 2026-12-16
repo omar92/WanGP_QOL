@@ -4,6 +4,11 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.39.0 (2026-12-16)
+
+- Added a shared video crop, resize and trim editor with aspect presets, range preview, output transforms, audio handling, cancellation and optional next tasks.
+- Verify staged H.264 output before publishing, keep source links and restore editing recipes. Added real rendering, metadata, validation and browser payload tests.
+
 ## v0.38.0 (2026-12-16)
 
 - Added Choose frame with a filmstrip, precise seeking, keyboard stepping, speed, loop, PNG save/download and composer destinations. Transfer playback position between Preview and Full size. Stop offscreen History playback.

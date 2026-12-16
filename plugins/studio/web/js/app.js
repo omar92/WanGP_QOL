@@ -2532,6 +2532,7 @@ function openCardContextMenu(item, x, y) {
       { label: 'Extend', disabled: !modelsForMode('video').some(m => m.capabilities.source_video), fn: () => sendVideoToTask(item, 'Extend a video', 'video_source') },
       { label: 'Edit / Restyle video', disabled: !modelsForMode('video').some(m => m.capabilities.video_edit), fn: () => sendVideoToTask(item, 'Edit a video', 'video_guide') },
       { label: 'Outpaint canvas', disabled: !modelsForMode('video').some(m => m.capabilities.video_outpaint), fn: () => sendVideoToTask(item, 'Outpaint a video', 'video_guide') },
+      { label: 'Crop, resize & trim', fn: () => openCut(item) },
       { label: 'Choose frame…', fn: () => chooseFrame(item) },
       { label: 'Use last frame → Animate', disabled: !modelsForMode('video').some(m => m.capabilities.start_frame), fn: () => useLastFrame(item) },
       { label: 'Upscale resolution', fn: () => openUpscaleDialog(item) },
@@ -3434,6 +3435,7 @@ function upsertJob(job) {
   ]);
   if (!isActiveJob(job)) job.finished_at ??= Date.now() / 1000;
   if (job.status === 'done' && ['image', 'video'].includes(job.media_type) && $('follow').checked) compareItem = null;
+  continueCut(job).catch(err => toast(err.message, 'error'));
   if (idx >= 0) state.jobs[idx] = job;
   else state.jobs.unshift(job);
   renderJobs();
@@ -3720,6 +3722,9 @@ async function imageAction(button, isVariation = false, explicitItem = null, for
         },
       }] : [];
       toast('Moved “' + item.name + '” to trash.', 'info', undoActions);
+    } else if (data.kind === 'crop_video') {
+      if (isVariation) return toast('Open the source to create a variation.');
+      await openCut(data.recipe, data.recipe);
     } else if (data.kind === 'postprocess' && !isVariation) {
       if ($('lightbox').open) $('lightbox').close();
       const srcPath = data.source && !data.source.missing ? data.source.path : null;
@@ -4776,7 +4781,7 @@ function setupWorkspace() {
   };
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') closeCardContextMenu();
-    if ($('frame-picker').open) return;
+    if ($('frame-picker').open || $('video-cut').open) return;
     if ($('lightbox').open && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (e.target.closest('input,textarea,select,video,audio,[contenteditable]')) return;
       if (['ArrowLeft', 'ArrowRight'].includes(e.key)) {
@@ -5889,6 +5894,7 @@ function setupActionMenus() {
       if (action === 'edit') sendVideoToTask(item, 'Edit a video', 'video_guide');
       else if (action === 'outpaint') sendVideoToTask(item, 'Outpaint a video', 'video_guide');
       else if (action === 'remake') sendVideoToTask(item, 'Remake a video', 'video_guide');
+      else if (action === 'cut') openCut(item);
       else if (action === 'frames') chooseFrame(item, inLightbox);
       else if (action === 'grab-frame') grabVideoFrame(item, inLightbox, 'animate');
       else if (action === 'grab-frame-edit') grabVideoFrame(item, inLightbox, 'ai-edit');
@@ -6640,6 +6646,187 @@ async function sendVideoToTask(item, taskName, slot, clearOthers = true) {
   inputsChanged();
   if ($('lightbox').open) $('lightbox').close();
   $('prompt-input').focus();
+}
+
+const cutDestinations = new Map();
+const cutTasks = {extend:['Extend a video','video_source','source_video'], edit:['Edit a video','video_guide','video_edit'], outpaint:['Outpaint a video','video_guide','video_outpaint']};
+
+async function continueCut(job) {
+  const next = cutDestinations.get(job.id);
+  if (!next || isActiveJob(job)) return;
+  cutDestinations.delete(job.id);
+  if (job.status !== 'done') return;
+  const name = job.outputs[0].split(/[\/]/).pop();
+  const {items} = await api('api/gallery?limit=1&q=' + encodeURIComponent(name));
+  const item = items.find(i => i.name === name);
+  if (!item) return toast('Open the saved video in History to continue.', 'error');
+  const proceed = () => {
+    if (cutTasks[next]) return sendVideoToTask(item, ...cutTasks[next].slice(0,2));
+    return openUpscaleDialog(item, null, next);
+  };
+  if (document.querySelector('dialog[open]') || !$('follow').checked)
+    toast('Copy ready.', 'info', [{label:'Continue',onClick:proceed}]);
+  else await proceed();
+}
+
+async function openCut(item, recipe) {
+  const dialog = $('video-cut'), form = $('cut-form'), v = $('cut-video'), box = $('cut-box');
+  const field = key => $('cut-' + key);
+  let info;
+  try {
+    info = await api('api/video/details?' + new URLSearchParams({path:item.path, revision:item.revision}));
+  } catch (err) { return toast(err.message,'error'); }
+  const [W,H] = info.display_size;
+  const even = n => Math.max(2, Math.round(n / 2) * 2);
+  const rect = recipe ? {...recipe} : {x:0,y:0,width:W,height:H,output_width:even(W),output_height:even(H)};
+  form.reset();
+  field('numbers').replaceChildren();
+  form.querySelector('details').open = false;
+  field('aspect').value = recipe ? 'Free' : 'original';
+  field('rotate').value = recipe?.rotate || 0;
+  field('flip').checked = !!recipe?.flip;
+  field('audio').checked = !!info.audio.length && (recipe?.audio ?? true);
+  field('audio').disabled = !info.audio.length;
+  for (const opt of field('after').options) {
+    const cap = cutTasks[opt.value]?.[2];
+    opt.disabled = !!cap && !modelsForMode('video').some(m => m.capabilities[cap]);
+  }
+  const start = field('start'), end = field('end'), seek = field('seek');
+  const rotated = () => +field('rotate').value % 180 === 90;
+  const ratio = () => field('aspect').value === 'original' ? W/H : parseCropAspect(field('aspect').value);
+  const outputRatio = () => rotated() ? rect.height / rect.width : rect.width / rect.height;
+  const exact = {};
+  const labels = {x:'Left',y:'Top',width:'Crop width',height:'Crop height',output_width:'Output width',
+    output_height:'Output height',start:'Start (seconds)',end:'End (seconds)'};
+  function show(resetSize = false) {
+    if (resetSize) {
+      rect.output_width = even(rotated() ? rect.height : rect.width);
+      rect.output_height = even(rotated() ? rect.width : rect.height);
+    }
+    Object.assign(box.style,{left:rect.x/W*100+'%',top:rect.y/H*100+'%',width:rect.width/W*100+'%',height:rect.height/H*100+'%'});
+    box.classList.toggle('grid',field('grid').checked);
+    for (const key in exact) exact[key].value = key === 'start' ? start.value : key === 'end' ? end.value : rect[key];
+    const duration = end.value - start.value;
+    const bigger = rect.output_width > (rotated() ? rect.height : rect.width) || rect.output_height > (rotated() ? rect.width : rect.height);
+    field('info').textContent = [W+'×'+H+' → '+rect.output_width+'×'+rect.output_height,
+      duration > 0 ? duration.toFixed(3)+' s' : 'End must follow start', 'MP4 · Re-encoded',
+      bigger && 'Enlarging may soften details', ...info.warnings].filter(Boolean).join(' · ');
+    field('save').disabled = !(duration > 0) || !v.videoWidth;
+  }
+  function resize(w,h) {
+    const r = ratio();
+    w = Math.max(2, Math.min(W-rect.x, Math.round(w)));
+    h = Math.max(2, Math.min(H-rect.y, Math.round(h)));
+    if (r) {
+      w = Math.min(w,Math.floor((H-rect.y)*r));
+      h = Math.round(w/r);
+    }
+    if (w >= 2 && h >= 2) Object.assign(rect,{width:w,height:h});
+    show(true);
+  }
+  for (const [key,text] of Object.entries(labels)) {
+    const label = document.createElement('label'), input = document.createElement('input');
+    exact[key] = input;
+    input.type = 'number';
+    input.step = ['start','end'].includes(key) ? '0.001' : '1';
+    label.append(text,input);
+    field('numbers').append(label);
+    input.onchange = () => {
+      const n = Math.round(+input.value);
+      if (key === 'start' || key === 'end') field(key).value = input.value;
+      else if (key === 'x') rect.x = Math.max(0,Math.min(n,W-rect.width));
+      else if (key === 'y') rect.y = Math.max(0,Math.min(n,H-rect.height));
+      else if (key === 'width') return resize(n,rect.height);
+      else if (key === 'height') return resize(ratio() ? n*ratio() : rect.width,n);
+      else {
+        rect[key] = even(n);
+        if (field('lock').checked) {
+          if (key === 'output_width') rect.output_height = even(rect.output_width/outputRatio());
+          else rect.output_width = even(rect.output_height*outputRatio());
+        }
+      }
+      show();
+    };
+  }
+  field('aspect').onchange = () => {
+    rect.x = rect.y = 0;
+    resize(W,H);
+    rect.x = Math.floor((W-rect.width)/2);
+    rect.y = Math.floor((H-rect.height)/2);
+    show();
+  };
+  field('rotate').onchange = () => show(true);
+  field('grid').onchange = () => show();
+  box.onpointerdown = e => {
+    e.preventDefault();
+    const bounds = field('stage').getBoundingClientRect(), original = {...rect};
+    const handle = e.target !== box;
+    box.setPointerCapture(e.pointerId);
+    box.onpointermove = move => {
+      const dx = Math.round((move.clientX-e.clientX)*W/bounds.width);
+      const dy = Math.round((move.clientY-e.clientY)*H/bounds.height);
+      if (handle) return resize(original.width+dx, original.height+dy);
+      rect.x = Math.max(0,Math.min(W-rect.width,original.x+dx));
+      rect.y = Math.max(0,Math.min(H-rect.height,original.y+dy));
+      show();
+    };
+    box.onlostpointercapture = () => { box.onpointermove = null; };
+  };
+  field('stage').style.width = 'min(100%, ' + 38*W/H + 'vh)';
+  field('save').disabled = true;
+  field('info').textContent = 'Loading video…';
+  v.onloadedmetadata = () => {
+    for (const el of [start,end,seek]) el.max = v.duration.toFixed(3);
+    start.value = recipe?.start ?? 0;
+    end.value = recipe?.end ?? end.max;
+    seek.value = v.currentTime = +start.value;
+    show();
+  };
+  v.onerror = () => { if (dialog.open) field('info').textContent = 'Cannot preview this video in your browser.'; };
+  field('audio').onchange = () => { v.muted = !field('audio').checked; };
+  field('audio').onchange();
+  v.ontimeupdate = () => {
+    field('time').textContent = v.currentTime.toFixed(3)+' s';
+    seek.value = v.currentTime;
+    if (!v.paused && v.currentTime >= +end.value) {
+      if (field('loop').checked) v.currentTime = +start.value;
+      else v.pause();
+    }
+  };
+  v.onended = () => { if (field('loop').checked) { v.currentTime = +start.value; v.play(); } };
+  seek.oninput = () => { v.pause(); v.currentTime = +seek.value; };
+  for (const el of [start,end]) el.oninput = () => { v.pause(); v.currentTime = +el.value; show(); };
+  field('in').onclick = () => { start.value = v.currentTime; show(); };
+  field('out').onclick = () => { end.value = v.currentTime; show(); };
+  field('play').onclick = () => {
+    if (!v.paused) return v.pause();
+    v.currentTime = +start.value;
+    v.play().catch(err => { field('info').textContent = err.message; });
+  };
+  v.onplay = () => field('play').textContent = 'Pause';
+  v.onpause = () => field('play').textContent = 'Play selection';
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const next = field('after').value;
+    const spec = {...rect,path:item.path,revision:item.revision,start:+start.value,end:+end.value,
+      rotate:+field('rotate').value,flip:field('flip').checked,audio:field('audio').checked};
+    field('save').disabled = true;
+    try {
+      const result = await api('api/video/cut',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(spec)});
+      dialog.close();
+      if ($('lightbox').open) $('lightbox').close();
+      const job = result.jobs[0];
+      if (next) cutDestinations.set(job.id,next);
+      upsertJob(job);
+      const known = state.jobs.find(j => j.id === job.id);
+      if (known && !isActiveJob(known)) await continueCut(known);
+      toast('Saving video copy. Check Queue for progress.');
+    } catch (err) { field('info').textContent = err.message; field('save').disabled = false; }
+  };
+  document.querySelectorAll('#preview video,#lightbox-media video').forEach(el => el.pause());
+  dialog.onclose = () => { v.pause(); v.removeAttribute('src'); v.load(); };
+  v.src = 'api/file?path=' + encodeURIComponent(item.path);
+  dialog.showModal();
 }
 
 async function chooseFrame(item, lightbox = false) {

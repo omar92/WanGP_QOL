@@ -392,6 +392,7 @@
               <button type="button" role="menuitem" data-video-action="remake" data-mode-required="video" data-cap-required="remake">Remake a video</button>
               <div class="menu-group-label" role="presentation">Extract Frame</div>
               <button type="button" role="menuitem" data-video-action="frames">Choose frame…</button>
+              <button type="button" role="menuitem" data-video-action="cut">Crop, resize &amp; trim</button>
               <button type="button" role="menuitem" data-video-action="grab-frame" data-mode-required="video" data-cap-required="start_frame">Grab current frame → Animate</button>
               <button type="button" role="menuitem" data-video-action="grab-frame-edit" data-mode-required="image" data-cap-required="ai_edit">Grab current frame → AI Edit</button>
               <button type="button" role="menuitem" data-video-action="last-frame" data-mode-required="video" data-cap-required="start_frame">Use last frame → Animate</button>
@@ -663,6 +664,7 @@
               <button type="button" role="menuitem" data-video-action="remake" data-mode-required="video" data-cap-required="remake">Remake a video</button>
               <div class="menu-group-label" role="presentation">Extract Frame</div>
               <button type="button" role="menuitem" data-video-action="frames">Choose frame…</button>
+              <button type="button" role="menuitem" data-video-action="cut">Crop, resize &amp; trim</button>
               <button type="button" role="menuitem" data-video-action="grab-frame" data-mode-required="video" data-cap-required="start_frame">Grab current frame → Animate</button>
               <button type="button" role="menuitem" data-video-action="grab-frame-edit" data-mode-required="image" data-cap-required="ai_edit">Grab current frame → AI Edit</button>
               <button type="button" role="menuitem" data-video-action="last-frame" data-mode-required="video" data-cap-required="start_frame">Use last frame → Animate</button>
@@ -750,6 +752,42 @@
   </dialog>
 
   <!-- Quick Crop & Resize Dialog -->
+  <dialog id="video-cut" class="studio-dialog" aria-labelledby="cut-title">
+    <div class="dialog-head"><h1 id="cut-title">Crop, resize &amp; trim</h1>
+      <button type="button" class="small-btn" data-close-dialog="video-cut">Close</button></div>
+    <form class="frame-body" id="cut-form">
+      <div id="cut-stage"><video id="cut-video" playsinline></video><div id="cut-box"><span></span></div></div>
+      <div class="frame-row">
+        <button type="button" class="small-btn" id="cut-play">Play selection</button>
+        <button type="button" class="small-btn" id="cut-in">Set in</button>
+        <button type="button" class="small-btn" id="cut-out">Set out</button>
+        <label><input type="checkbox" id="cut-loop"> Loop</label>
+        <output id="cut-time"></output>
+      </div>
+      <input type="range" id="cut-seek" aria-label="Scrub video" min="0" step="0.001">
+      <div class="cut-pair">
+        <label>Start <input type="range" id="cut-start" min="0" step="0.001"></label>
+        <label>End <input type="range" id="cut-end" min="0" step="0.001"></label>
+      </div>
+      <div class="frame-row">
+        <label>Crop <select id="cut-aspect"><option value="original">Original</option><option>Free</option><option>16:9</option><option>9:16</option><option>1:1</option><option>4:3</option></select></label>
+        <label><input type="checkbox" id="cut-audio" checked> Keep audio</label>
+        <label><input type="checkbox" id="cut-grid"> Grid</label>
+      </div>
+      <details><summary>Exact size, timing and orientation</summary><div class="cut-pair" id="cut-numbers"></div>
+        <div class="frame-row"><label>Rotate output <select id="cut-rotate"><option>0</option><option>90</option><option>180</option><option>270</option></select></label>
+        <label><input type="checkbox" id="cut-flip"> Flip horizontally</label>
+        <label><input type="checkbox" id="cut-lock" checked> Lock output ratio</label></div>
+      </details>
+      <output id="cut-info"></output>
+      <div class="frame-row"><button id="cut-save" class="primary-btn">Save copy</button>
+        <select id="cut-after" aria-label="After saving"><option value="">Save only</option>
+          <option value="extend">Then extend</option><option value="edit">Then edit</option>
+          <option value="outpaint">Then outpaint</option><option value="upscale">Then upscale</option>
+          <option value="interpolate">Then interpolate</option></select></div>
+    </form>
+  </dialog>
+
   <dialog id="frame-picker" class="studio-dialog" aria-labelledby="frame-title">
     <div class="dialog-head"><h1 id="frame-title">Choose frame</h1>
       <button type="button" class="small-btn" data-close-dialog="frame-picker">Close</button></div>

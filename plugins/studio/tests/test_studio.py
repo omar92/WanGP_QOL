@@ -1749,6 +1749,43 @@ class StudioTests(TestCase):
             self.assertEqual(locked["video_length"], 49)
             self.assertEqual(locked["video_length_locked"], 49)
 
+    def test_video_cut(self):
+        import time
+        from shared.utils.media_settings import has_wangp_settings, read_media_settings
+        with TemporaryDirectory() as folder:
+            service = StudioService(session_override=self.session, outputs_dir_override=folder)
+            path = Path(folder) / "source.mp4"
+            subprocess.run([service._ffmpeg_bin(), "-v", "error", "-f", "lavfi", "-i",
+                            "testsrc2=size=128x96:rate=10", "-f", "lavfi", "-i", "sine=frequency=440",
+                            "-t", "2", "-c:v", "libx264", "-c:a", "aac", str(path)], check=True)
+            before = path.read_bytes()
+            path.with_suffix(".json").write_text(json.dumps(dict(type="WanGP", model_type="example", seed=42)))
+            client = TestClient(create_app(service))
+            spec = dict(path=path.name, revision=str(path.stat().st_mtime_ns), x=10, y=8, width=64, height=64,
+                        output_width=80, output_height=80, start=0.5, end=1.5)
+            for bad in [dict(x=100), dict(output_width=79), dict(end=0.1)]:
+                self.assertEqual(client.post("/api/video/cut", json=dict(spec, **bad)).status_code, 400)
+            r = client.post("/api/video/cut", json=spec)
+            self.assertEqual(r.status_code, 200, r.text)
+            job_id = r.json()["jobs"][0]["id"]
+            for _ in range(150):
+                job = service._jobs[job_id]
+                if job["status"] != "running":
+                    break
+                time.sleep(.1)
+            self.assertEqual(job["status"], "done", job)
+            result = Path(job["outputs"][0])
+            meta = service._probe_media_meta(result)
+            self.assertEqual(meta["dimensions"], "80x80")
+            self.assertEqual(meta["frames"], 10)
+            self.assertTrue(meta["has_audio"])
+            settings = read_media_settings(str(result), "video")
+            self.assertTrue(has_wangp_settings(settings))
+            self.assertEqual(settings["resolution"], "80x80")
+            self.assertEqual(settings["seed"], 42)
+            self.assertEqual(service.image_settings(result.name, str(result.stat().st_mtime_ns))["recipe"]["start"], .5)
+            self.assertEqual(before, path.read_bytes())
+
     def test_verified_video_copy_and_details(self):
         from threading import Event
         from plugins.studio.video import render_copy, supports_encoder

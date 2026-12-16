@@ -378,6 +378,26 @@ class StudioBrowserTests(TestCase):
         page.wait_for_function("$('computed-readout').textContent.includes('1088x720')")
         self.assertFalse(self.errors)
 
+    def test_video_cut(self):
+        page = self.page
+        (Path(self.service.outputs_dir()) / "scene.mp4").write_bytes(self.clip.video)
+        page.reload()
+        page.locator(".media-card", has_text="scene.mp4").press("Enter")
+        page.click("#lb-video-edit-menu .menu-trigger")
+        page.click('#lb-video-edit-menu [data-video-action="cut"]')
+        page.wait_for_function("!$('cut-save').disabled")
+        page.select_option("#cut-aspect", "1:1")
+        page.click("#cut-form summary")
+        page.get_by_label("Output width", exact=True).fill("48")
+        page.get_by_label("Output width", exact=True).press("Tab")
+        with page.expect_response("**/api/video/cut") as result:
+            page.click("#cut-save")
+        self.assertTrue(result.value.ok, result.value.text())
+        spec = result.value.request.post_data_json
+        self.assertEqual([spec[k] for k in ("x","width","height","output_height")], [16,64,64,48])
+        page.locator(".media-card", has_text="-trim-").wait_for()
+        self.assertFalse(self.errors)
+
     def test_frame_picker(self):
         page = self.page
         (Path(self.service.outputs_dir()) / "frames.mp4").write_bytes(self.clip.video)

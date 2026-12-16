@@ -113,3 +113,54 @@ def render_copy(ffmpeg: str, args: list[str], destination: Path, cancelled: Even
         # Linking on the same volume publishes atomically and refuses to overwrite.
         destination.hardlink_to(temp)
         return info
+
+
+class LocalRender:
+    """Adapt local FFmpeg operations to the existing Studio job watcher."""
+    def __init__(self, run):
+        self.stop = Event()
+        self.run = run
+
+    @property
+    def cancel_requested(self):
+        return self.stop.is_set()
+
+    def cancel(self):
+        self.stop.set()
+
+    def result(self):
+        from types import SimpleNamespace
+        try:
+            result = self.run(self.stop)
+            return SimpleNamespace(success=True, generated_files=[str(result)], errors=[])
+        except InterruptedError:
+            return SimpleNamespace(success=False, generated_files=[], errors=["Cancelled"])
+
+
+def crop_args(source, spec, info):
+    width, height = info["display_size"]
+    x, y, w, h = (spec[k] for k in ("x", "y", "width", "height"))
+    ow, oh = spec["output_width"], spec["output_height"]
+    start, end = spec["start"], spec["end"]
+    if x + w > width or y + h > height:
+        raise ValueError("Crop exceeds the video frame.")
+    if ow % 2 or oh % 2 or ow * oh > 4096 * 4096:
+        raise ValueError("Choose even output dimensions up to 16 megapixels.")
+    if end <= start or end - start > 600:
+        raise ValueError("Choose a positive range up to ten minutes.")
+    duration = float(info["video"].get("duration") or 0)
+    if duration and end > duration + .01:
+        raise ValueError("Selection extends beyond the clip.")
+    if info["video"].get("color_transfer") in ("smpte2084", "arib-std-b67"):
+        raise ValueError("HDR conversion is unavailable. Keep the original file.")
+    filters = [f"crop={w}:{h}:{x}:{y}:exact=1"]
+    if spec["flip"]:
+        filters.append("hflip")
+    filters.extend({0: [], 90: ["transpose=clock"], 180: ["hflip", "vflip"], 270: ["transpose=cclock"]}[spec["rotate"]])
+    filters += [f"scale={ow}:{oh}:flags=lanczos", "setsar=1"]
+    args = ["-protocol_whitelist", "file", "-i", str(source), "-ss", str(start), "-t", str(end-start),
+            "-map", "0:V:0", "-vf", ",".join(filters), "-fps_mode", "vfr",
+            "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p"]
+    keep = spec["audio"] and bool(info["audio"])
+    args += ["-map", "0:a", "-c:a", "aac"] if keep else ["-an"]
+    return args + ["-movflags", "+faststart"], len(info["audio"]) if keep else 0

@@ -59,6 +59,22 @@ class GenerateRequest(BaseModel):
     video_outpaint_margins: str = ""
 
 
+class VideoCut(BaseModel):
+    path: str
+    revision: str
+    start: float = Field(ge=0, allow_inf_nan=False)
+    end: float = Field(gt=0, allow_inf_nan=False)
+    x: int = Field(ge=0)
+    y: int = Field(ge=0)
+    width: int = Field(ge=2)
+    height: int = Field(ge=2)
+    output_width: int = Field(ge=2, le=8192)
+    output_height: int = Field(ge=2, le=8192)
+    audio: bool = True
+    rotate: int = Field(default=0, ge=0, le=270, multiple_of=90)
+    flip: bool = False
+
+
 class CropImageRequest(BaseModel):
     path: str
     revision: str
@@ -291,6 +307,10 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
         except FileNotFoundError as error:
             raise HTTPException(404, str(error)) from None
         return FileResponse(file, filename=file.name if download else None, headers={"Cache-Control": "no-cache"})
+
+    @app.post("/api/video/cut")
+    async def cut_video(request: VideoCut):
+        return await submit(service.crop_video, request)
 
     @app.get("/api/video/details")
     def video_details(path: str, revision: str):
