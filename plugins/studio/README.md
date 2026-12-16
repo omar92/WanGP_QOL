@@ -2,7 +2,7 @@
 
 Choose what you want to make, attach your media and select a compatible model. Studio brings generation, editing, post-processing and history into one workspace for [WanGP](https://github.com/deepbeepmeep/Wan2GP). It uses WanGP’s native sessions, models and processors.
 
-[Setup](#setup) · [Quick start](#quick-start) · [Inputs](#adding-media) · [Tasks](#media-modes--tasks) · [Gallery tools](#preview--lightbox-action-bars) · [Presets](#models-and-presets) · [Shortcuts](#shortcuts) · [Troubleshooting](#troubleshooting) · [API](#api-reference) · [Tests](#running-tests)
+[Setup](#setup) · [Quick start](#quick-start) · [Inputs](#adding-media) · [Tasks](#media-modes--tasks) · [Gallery tools](#preview--lightbox-action-bars) · [Presets](#models-and-presets) · [Shortcuts](#shortcuts) · [Troubleshooting](#troubleshooting) · [API](#api-reference) · [Tests](#running-tests) | [Roadmap](ROADMAP.md#development-tracker)
 
 ![Studio workspace with composer, preview, history and inspector](screenshot.png)
 
@@ -290,6 +290,7 @@ Open **Generation preset** to inspect a preset before applying it. Use **Refresh
 | [`tests/test_studio.py`](tests/test_studio.py) | Unit and API regression suite |
 | [`tests/test_studio_ui.py`](tests/test_studio_ui.py) | Optional browser checks against an isolated Studio server and simulated model session |
 | `AGENTS.md` (development checkout) | Contributor guidance on model compatibility, documentation, testing and Git scope |
+| [`ROADMAP.md`](ROADMAP.md) | Development tracker, user workflows and acceptance checks for each phase |
 | [`README.md`](README.md) / [`CHANGELOG.md`](CHANGELOG.md) | User/developer documentation and commit-by-commit version notes |
 
 ## API reference
