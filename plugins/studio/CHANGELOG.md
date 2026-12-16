@@ -4,6 +4,11 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.38.0 (2026-12-16)
+
+- Added Choose frame with a filmstrip, precise seeking, keyboard stepping, speed, loop, PNG save/download and composer destinations. Transfer playback position between Preview and Full size. Stop offscreen History playback.
+- Frame extraction now reports invalid positions and decode failures. Added tests for frame boundaries, source timestamps and the History picker.
+
 ## v0.37.0 (2026-12-16)
 
 - Added on-demand video and audio stream inspection, conversion warnings, versioned source links and off-page video processor source recovery.

@@ -254,6 +254,12 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
                 return service.link_references(image.path, image.revision, image.references)
             if action == "last-frame":
                 return service.extract_last_frame(image.path, image.revision)
+            if action == "frame-times":
+                return {"times": service.video_times(image.path, image.revision)}
+            if action == "save-frame":
+                if image.timestamp is None:
+                    raise ValueError("Choose a frame first.")
+                return service.save_frame(image.path, image.revision, image.timestamp)
             if action == "frame":
                 return service.extract_frame(image.path, image.revision, image.timestamp)
             raise HTTPException(404)

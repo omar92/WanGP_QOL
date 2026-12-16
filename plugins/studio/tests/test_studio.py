@@ -485,6 +485,17 @@ class StudioTests(TestCase):
             with Image.open(service.resolve_safe_file(resp.json()["path"])) as image:
                 self.assertEqual(image.convert("RGB").getpixel((0, 0)), (0, 255, 0))
 
+            request = {"path": clip.name, "revision": str(clip.stat().st_mtime_ns)}
+            self.assertEqual(len(client.post("/api/gallery/frame-times", json=request).json()["times"]), 20)
+            self.assertEqual(client.post("/api/gallery/frame", json=dict(request, timestamp=7)).status_code, 400)
+            saved = client.post("/api/gallery/save-frame", json=dict(request, timestamp=0.99)).json()
+            output = service.resolve_safe_file(saved["path"])
+            with Image.open(output) as image:
+                self.assertEqual(image.convert("RGB").getpixel((0, 0)), (255, 0, 0))
+            self.assertEqual(service._read_sources(output)["timestamp"], 0.9)
+            with patch.object(service, "_run_ffmpeg", return_value=Mock(returncode=1)):
+                self.assertEqual(client.post("/api/gallery/frame", json=dict(request, timestamp=0.2)).status_code, 400)
+
     def test_editor_outpaint_preview_composite_restore_and_cancel(self):
         from plugins.studio.service import _capabilities_for
         with TemporaryDirectory() as directory:

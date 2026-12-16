@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 from zipfile import BadZipFile
 
-from .video import inspect_video
+from .video import inspect_video, frame_times
 from .outpaint import EditorOutpaintJob, placement
 from .upscale import TileJob, positions
 from shared.api import _declared_choice_values, apply_media_flag_defaults
@@ -2708,23 +2708,56 @@ class StudioService:
         rel = out.relative_to(self.outputs_dir()).as_posix()
         return {"path": rel, "abs_path": str(out), "name": out.name, "kind": "image"}
 
+    def video_times(self, name: str, revision: str):
+        path, _ = self._gallery_media(name, revision, ("video",))
+        return frame_times(path, revision)
+
+    def save_frame(self, name: str, revision: str, timestamp: float) -> dict:
+        frame = self.extract_frame(name, revision, timestamp)
+        temp = self.resolve_safe_file(frame["path"])
+        out = self.outputs_dir() / temp.name
+        try:
+            self._gallery_media(name, revision, ("video",))
+            out.hardlink_to(temp)
+            try:
+                self._save_sources(out, {"task": "Grab frame", "video_source": name,
+                                         "source_revision": revision, "timestamp": frame["timestamp"]})
+            except Exception:
+                out.unlink(missing_ok=True)
+                raise
+        finally:
+            temp.unlink(missing_ok=True)
+        return {"name": out.name, "path": out.name, "kind": "image", "timestamp": frame["timestamp"]}
+
     def extract_frame(self, name: str, revision: str, timestamp: float | None = None) -> dict[str, Any]:
         if timestamp is None:
             return self.extract_last_frame(name, revision)
         path, _ = self._gallery_media(name, revision, allowed_kinds=("video",))
-        ts = max(0.0, float(timestamp))
+        from bisect import bisect_right
+        ts = float(timestamp)
+        if not math.isfinite(ts) or ts < 0:
+            raise ValueError("Invalid frame timestamp.")
+        duration = self._probe_media_meta(path).get("duration_s")
+        if duration and ts > duration + 0.005:
+            raise ValueError("The requested time is outside the video.")
+        times = frame_times(path, revision)
+        ts = times[max(0, bisect_right(times, ts + 1e-7) - 1)]
         ffmpeg = self._ffmpeg_bin()
         out = self.uploads_dir() / f"{uuid.uuid4().hex[:8]}-{path.stem}-frame.png"
-        result = self._run_ffmpeg(
-            [ffmpeg, "-nostdin", "-y", "-v", "error", "-ss", f"{ts:.3f}", "-i", str(path),
-             "-map", "0:V:0", "-an", "-frames:v", "1", str(out)],
-            120,
-        )
-        if result.returncode == 0 and out.is_file() and out.stat().st_size:
+        try:
+            result = self._run_ffmpeg(
+                [ffmpeg, "-nostdin", "-y", "-v", "error", "-protocol_whitelist", "file",
+                 "-ss", f"{math.floor(ts * 1e6) / 1e6:.6f}", "-i", str(path),
+                 "-map", "0:V:0", "-an", "-frames:v", "1", str(out)], 120,
+            )
+            if result.returncode or not out.is_file() or not out.stat().st_size:
+                raise ValueError("Could not decode the requested frame.")
+            self._gallery_media(name, revision, ("video",))
             rel = out.relative_to(self.outputs_dir()).as_posix()
-            return {"path": rel, "abs_path": str(out), "name": out.name, "kind": "image"}
-        out.unlink(missing_ok=True)
-        return self.extract_last_frame(name, revision)
+            return {"path": rel, "abs_path": str(out), "name": out.name, "kind": "image", "timestamp": ts}
+        except Exception:
+            out.unlink(missing_ok=True)
+            raise
 
     def _download_needed(self, label: str) -> bool | None:
         """Best-effort: does this processor's model still need downloading?

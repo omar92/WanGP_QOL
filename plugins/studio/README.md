@@ -253,6 +253,10 @@ Open **Generation preset** to inspect a preset before applying it. Use **Refresh
 
 In Full size, expand **Video and audio streams** for display size, exact average frame rate, color information and audio tracks. Studio uses ffprobe on demand and caches results by file revision. Warnings flag odd dimensions, HDR and multiple audio tracks. Basic preview information remains available without ffprobe.
 
+### Choose frame
+
+In a video’s Edit menu or History card menu choose **Choose frame…**. Scrub, click a thumbnail, jump to First or Last, or step with the left and right arrows. Speed, volume and loop affect playback only. Save a PNG in History, download it, or send the selected frame to a compatible task. The picker indexes up to 20,000 video packets using presentation timestamps. Clips without playable streams or timestamps may require conversion.
+
 ## Shortcuts
 
 | Key or gesture | Action |
@@ -324,6 +328,7 @@ For **AI Upscale**, send `task_name="AI Upscale"`, `model_type`, `attachments.im
 | `POST /api/enhance` | Runs Wan2GP's native prompt enhancer on the current prompt and attachments |
 | `GET /api/jobs` / `POST /api/jobs/{job_id}/cancel` | Lists active/recent jobs or cancels a running job |
 | `GET /api/gallery` / `GET /api/reference-uploads` | Lists outputs (`limit`, `q`, `kind`) with cached image/video/audio metadata (`dimensions`, `duration_s`, `fps`, `frames`), `.studio-sources` `lineage`, `total`, `filtered_total`, `has_more`, or uploaded reference images |
+| `POST /api/gallery/frame-times`, `POST /api/gallery/save-frame` | Read presentation timestamps or save a selected PNG with its source link. Supply path, revision and timestamp for saving. |
 | `GET /api/video/details` | Inspect a gallery video by path and revision using ffprobe |
 | `GET /api/media-meta` | Safely probes and returns cached `dimensions`, `duration_s`, `fps`, and `frames` for an output or upload path |
 | `POST /api/gallery/crop` | Crops an image in `outputs/` and saves a new PNG with a `.studio-sources` link and `edit_source`. Optional `output_width` and `output_height` resize after cropping (100 MP maximum). Specify one to preserve aspect ratio |

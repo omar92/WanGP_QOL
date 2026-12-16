@@ -391,6 +391,7 @@
               <button type="button" role="menuitem" data-video-action="outpaint" data-mode-required="video" data-cap-required="video_outpaint">Outpaint canvas</button>
               <button type="button" role="menuitem" data-video-action="remake" data-mode-required="video" data-cap-required="remake">Remake a video</button>
               <div class="menu-group-label" role="presentation">Extract Frame</div>
+              <button type="button" role="menuitem" data-video-action="frames">Choose frame…</button>
               <button type="button" role="menuitem" data-video-action="grab-frame" data-mode-required="video" data-cap-required="start_frame">Grab current frame → Animate</button>
               <button type="button" role="menuitem" data-video-action="grab-frame-edit" data-mode-required="image" data-cap-required="ai_edit">Grab current frame → AI Edit</button>
               <button type="button" role="menuitem" data-video-action="last-frame" data-mode-required="video" data-cap-required="start_frame">Use last frame → Animate</button>
@@ -661,6 +662,7 @@
               <button type="button" role="menuitem" data-video-action="outpaint" data-mode-required="video" data-cap-required="video_outpaint">Outpaint canvas</button>
               <button type="button" role="menuitem" data-video-action="remake" data-mode-required="video" data-cap-required="remake">Remake a video</button>
               <div class="menu-group-label" role="presentation">Extract Frame</div>
+              <button type="button" role="menuitem" data-video-action="frames">Choose frame…</button>
               <button type="button" role="menuitem" data-video-action="grab-frame" data-mode-required="video" data-cap-required="start_frame">Grab current frame → Animate</button>
               <button type="button" role="menuitem" data-video-action="grab-frame-edit" data-mode-required="image" data-cap-required="ai_edit">Grab current frame → AI Edit</button>
               <button type="button" role="menuitem" data-video-action="last-frame" data-mode-required="video" data-cap-required="start_frame">Use last frame → Animate</button>
@@ -748,6 +750,33 @@
   </dialog>
 
   <!-- Quick Crop & Resize Dialog -->
+  <dialog id="frame-picker" class="studio-dialog" aria-labelledby="frame-title">
+    <div class="dialog-head"><h1 id="frame-title">Choose frame</h1>
+      <button type="button" class="small-btn" data-close-dialog="frame-picker">Close</button></div>
+    <div class="frame-body">
+      <video id="frame-video" controls playsinline></video>
+      <div id="frame-strip"></div>
+      <div class="frame-row">
+        <button class="small-btn" id="frame-first">First</button>
+        <button class="small-btn" id="frame-prev" aria-label="Previous frame">−1</button>
+        <output id="frame-time"></output>
+        <button class="small-btn" id="frame-next" aria-label="Next frame">+1</button>
+        <button class="small-btn" id="frame-last">Last</button>
+        <label>Speed <select id="frame-rate"><option>0.25</option><option>0.5</option><option selected>1</option><option>1.5</option><option>2</option></select></label>
+        <label><input type="checkbox" id="frame-loop"> Loop</label>
+      </div>
+      <div class="frame-row">
+        <select id="frame-destination" aria-label="Frame destination">
+          <option value="save-frame">Save PNG to History</option><option value="download">Download PNG</option>
+          <option value="animate">Animate</option><option value="edit">AI Edit</option>
+          <option value="image_start">Use as start frame</option><option value="image_end">Use as end frame</option>
+        </select>
+        <button class="primary-btn" id="frame-use">Use frame</button>
+      </div>
+      <span role="status" id="frame-status"></span>
+    </div>
+  </dialog>
+
   <dialog id="crop-dialog" class="studio-dialog crop-dialog" aria-labelledby="crop-title">
     <div class="dialog-head">
       <div>

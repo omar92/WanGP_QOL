@@ -2532,6 +2532,7 @@ function openCardContextMenu(item, x, y) {
       { label: 'Extend', disabled: !modelsForMode('video').some(m => m.capabilities.source_video), fn: () => sendVideoToTask(item, 'Extend a video', 'video_source') },
       { label: 'Edit / Restyle video', disabled: !modelsForMode('video').some(m => m.capabilities.video_edit), fn: () => sendVideoToTask(item, 'Edit a video', 'video_guide') },
       { label: 'Outpaint canvas', disabled: !modelsForMode('video').some(m => m.capabilities.video_outpaint), fn: () => sendVideoToTask(item, 'Outpaint a video', 'video_guide') },
+      { label: 'Choose frame…', fn: () => chooseFrame(item) },
       { label: 'Use last frame → Animate', disabled: !modelsForMode('video').some(m => m.capabilities.start_frame), fn: () => useLastFrame(item) },
       { label: 'Upscale resolution', fn: () => openUpscaleDialog(item) },
       { label: 'Interpolate frames', fn: () => openUpscaleDialog(item, null, 'interpolate') },
@@ -2583,7 +2584,12 @@ function openCardContextMenu(item, x, y) {
   menu.style.top = `${top}px`;
 }
 
+const hoverObserver = new IntersectionObserver(entries => {
+  for (const entry of entries) if (!entry.isIntersecting) entry.target.pause();
+});
+
 function renderGallery() {
+  hoverObserver.disconnect();
   const grid = $('gallery-grid');
   const onlyStars = $('only-stars').getAttribute('aria-pressed') === 'true';
   const query = $('gallery-search').value.trim().toLowerCase();
@@ -2648,6 +2654,7 @@ function renderGallery() {
       video.loop = true;
       video.playsInline = true;
       video.preload = 'metadata';
+      hoverObserver.observe(video);
       card.addEventListener('mouseenter', () => video.play().catch(() => {}));
       card.addEventListener('mouseleave', () => {
         video.pause();
@@ -2849,8 +2856,12 @@ function openLightbox(item) {
     const v = document.createElement('video');
     v.src = url;
     v.controls = true;
+    const preview = previewItem?.path === item.path && [...$('preview').querySelectorAll('video')].at(-1);
+    const position = preview?.currentTime || 0;
+    document.querySelectorAll('#preview video, #preview audio').forEach(el => el.pause());
     v.autoplay = true;
     v.loop = true;
+    if (position) v.onloadedmetadata = () => { v.currentTime = position; };
     media.appendChild(v);
   } else if (item.kind === 'image') {
     const img = document.createElement('img');
@@ -3783,7 +3794,12 @@ function bindEvents() {
     if (compareItem) toast('Choose a second result below.');
     preview(previewItem);
   };
-  $('lightbox').onclose = () => $('lightbox-media').replaceChildren();
+  $('lightbox').onclose = () => {
+    const video = $('lightbox-media').querySelector('video');
+    const preview = [...$('preview').querySelectorAll('video')].at(-1);
+    if (video && preview && state.lightboxItem?.path === previewItem?.path) preview.currentTime = video.currentTime;
+    $('lightbox-media').replaceChildren();
+  };
   $('upscale-controls').oninput = event => {
     if (event.target.id === 'upscale-detail') {
       $('upscale-strength').value = {faithful:0.2, balanced:0.3, creative:0.55}[event.target.value];
@@ -4760,6 +4776,7 @@ function setupWorkspace() {
   };
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') closeCardContextMenu();
+    if ($('frame-picker').open) return;
     if ($('lightbox').open && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (e.target.closest('input,textarea,select,video,audio,[contenteditable]')) return;
       if (['ArrowLeft', 'ArrowRight'].includes(e.key)) {
@@ -5872,6 +5889,7 @@ function setupActionMenus() {
       if (action === 'edit') sendVideoToTask(item, 'Edit a video', 'video_guide');
       else if (action === 'outpaint') sendVideoToTask(item, 'Outpaint a video', 'video_guide');
       else if (action === 'remake') sendVideoToTask(item, 'Remake a video', 'video_guide');
+      else if (action === 'frames') chooseFrame(item, inLightbox);
       else if (action === 'grab-frame') grabVideoFrame(item, inLightbox, 'animate');
       else if (action === 'grab-frame-edit') grabVideoFrame(item, inLightbox, 'ai-edit');
       else if (action === 'last-frame') useLastFrame(item);
@@ -6622,6 +6640,125 @@ async function sendVideoToTask(item, taskName, slot, clearOthers = true) {
   inputsChanged();
   if ($('lightbox').open) $('lightbox').close();
   $('prompt-input').focus();
+}
+
+async function chooseFrame(item, lightbox = false) {
+  const dialog = $('frame-picker'), video = $('frame-video'), use = $('frame-use');
+  const status = $('frame-status'), destination = $('frame-destination');
+  const player = lightbox ? $('lightbox-media').querySelector('video')
+    : previewItem?.path === item.path ? [...$('preview').querySelectorAll('video')].at(-1) : null;
+  const start = player?.currentTime || 0;
+  document.querySelectorAll('#preview video, #lightbox-media video, #preview audio').forEach(el => el.pause());
+  const url = 'api/file?path=' + encodeURIComponent(item.path) + '&revision=' + item.revision;
+  const request = (action, timestamp) => api('api/gallery/' + action, {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({path:item.path, revision:item.revision, timestamp}),
+  });
+  const thumb = document.createElement('video');
+  const strip = $('frame-strip');
+  strip.replaceChildren();
+  status.textContent = 'Reading frame timestamps…';
+  $('frame-time').textContent = '';
+  use.disabled = true;
+  destination.value = 'save-frame';
+  for (const option of destination.options) {
+    const supports = key => modelsForMode('video').some(m => m.capabilities[key]);
+    option.disabled = option.value === 'edit' ? !modelsForMode('image').some(m => m.capabilities.ai_edit)
+      : option.value === 'animate' ? !supports('start_frame')
+      : option.value.startsWith('image_') && !modelsForMode('video').some(m => m.capabilities.start_frame && m.capabilities.end_frame);
+  }
+  video.ontimeupdate = null;
+  video.src = url;
+  $('frame-loop').onchange = () => { video.loop = $('frame-loop').checked; };
+  $('frame-rate').onchange = () => { video.playbackRate = Number($('frame-rate').value); };
+  let active = true;
+  dialog.onclose = () => {
+    active = false;
+    if (player?.isConnected && video.readyState) player.currentTime = video.currentTime;
+    for (const el of [video, thumb]) { el.pause(); el.removeAttribute('src'); el.load(); }
+  };
+  const buttons = ['first','prev','next','last'].map(id => $('frame-' + id));
+  buttons.forEach(b => b.disabled = true);
+  dialog.onkeydown = null;
+  dialog.showModal();
+  try {
+    const [{times}] = await Promise.all([request('frame-times'), new Promise((resolve, reject) => {
+      video.onloadedmetadata = resolve;
+      video.onerror = () => reject(Error('This video cannot play in your browser.'));
+    })]);
+    if (!active) return;
+    const index = () => Math.max(0, times.findLastIndex(t => t <= video.currentTime + 0.000001));
+    const read = () => { $('frame-time').textContent = `${index()+1}/${times.length} · ${times[index()].toFixed(3)} s`; };
+    // Seek inside the presentation interval. Browsers round exact boundaries down.
+    const inside = i => times[i] + Math.min(0.001, Math.max(0, (times[i+1] ?? video.duration) - times[i]) / 2);
+    function seek(i) {
+      video.pause();
+      video.currentTime = inside(Math.min(times.length - 1, Math.max(i, 0)));
+      read();
+    }
+    video.ontimeupdate = read;
+    video.currentTime = start;
+    $('frame-rate').onchange();
+    $('frame-loop').onchange();
+    read();
+    buttons.forEach((b,i) => {
+      b.disabled = false;
+      b.onclick = () => seek([0,index()-1,index()+1,times.length-1][i]);
+    });
+    dialog.onkeydown = e => {
+      if (!['ArrowLeft','ArrowRight'].includes(e.key) || e.target.closest('select,input')) return;
+      e.preventDefault();
+      seek(index() + (e.key === 'ArrowLeft' ? -1 : 1));
+    };
+    status.textContent = '';
+    use.disabled = false;
+    use.onclick = async () => {
+      video.pause();
+      use.disabled = true;
+      const intent = destination.value;
+      try {
+        const frame = await request(intent === 'save-frame' ? intent : 'frame', times[index()]);
+        if (!active) return;
+        dialog.close();
+        if (intent === 'download') {
+          const link = document.createElement('a');
+          link.href = 'api/file?download=true&path=' + encodeURIComponent(frame.path);
+          link.download = frame.name;
+          link.click();
+        } else if (intent === 'save-frame') {
+          if ($('lightbox').open) $('lightbox').close();
+          await refreshGallery(frame.name);
+          toast('Frame saved to History.');
+        } else if (intent === 'edit') await openEditor(frame, 'AI Edit');
+        else if (intent === 'animate') await sendImageToTask(frame,'video','Animate an image','image_start',false,true);
+        else await sendImageToTask(frame,'video','First and last frame',intent);
+      } catch (err) {
+        if (dialog.open) status.textContent = err.message;
+        else toast(err.message,'error');
+      } finally { if (active) use.disabled = false; }
+    };
+    const picks = Array.from({length:Math.min(8, times.length)}, (_,i) =>
+      Math.round(i * (times.length-1) / Math.max(1, Math.min(7,times.length-1))));
+    thumb.muted = true;
+    thumb.onloadedmetadata = () => { thumb.currentTime = inside(picks[0]); };
+    thumb.onseeked = () => {
+      if (!active || !picks.length) return;
+      const i = picks.shift();
+      const button = document.createElement('button'), canvas = document.createElement('canvas');
+      canvas.width = 128;
+      canvas.height = 72;
+      const scale = Math.min(128/thumb.videoWidth,72/thumb.videoHeight);
+      const w = scale*thumb.videoWidth, h = scale*thumb.videoHeight;
+      canvas.getContext('2d').drawImage(thumb,(128-w)/2,(72-h)/2,w,h);
+      button.className = 'small-btn';
+      button.setAttribute('aria-label', 'Frame ' + (i+1));
+      button.onclick = () => seek(i);
+      button.append(canvas);
+      strip.append(button);
+      if (picks.length) thumb.currentTime = inside(picks[0]);
+    };
+    thumb.src = url;
+  } catch (err) { if (active) status.textContent = err.message; }
 }
 
 async function grabVideoFrame(item, fromLightbox, mode = 'animate') {

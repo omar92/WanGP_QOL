@@ -48,6 +48,26 @@ def inspect_video(path: Path, revision: str, size: int) -> dict:
                 warnings=warnings, revision=revision, size=size)
 
 
+@lru_cache(maxsize=16)
+def frame_times(path: Path, revision: str) -> tuple[float, ...]:
+    """Use presentation timestamps, including reordered frames and variable frame rates."""
+    import av
+    with av.open(str(path), options={"protocol_whitelist": "file"}) as clip:
+        track = next((s for s in clip.streams.video if not s.disposition.attached_pic & s.disposition), None)
+        if track is None:
+            raise ValueError("No video stream.")
+        times = set()
+        for index, packet in enumerate(clip.demux(track)):
+            if index >= 20001:
+                raise ValueError("Frame stepping supports clips up to 20,000 frames.")
+            if packet.pts is not None:
+                times.add(packet.pts)
+        if not times:
+            raise ValueError("No frame timestamps found.")
+        first = min(times)
+        return tuple(float((pts - first) * track.time_base) for pts in sorted(times))
+
+
 @lru_cache(maxsize=8)
 def supports_encoder(ffmpeg: str, codec: str) -> bool:
     try:

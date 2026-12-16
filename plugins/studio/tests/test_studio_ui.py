@@ -378,6 +378,25 @@ class StudioBrowserTests(TestCase):
         page.wait_for_function("$('computed-readout').textContent.includes('1088x720')")
         self.assertFalse(self.errors)
 
+    def test_frame_picker(self):
+        page = self.page
+        (Path(self.service.outputs_dir()) / "frames.mp4").write_bytes(self.clip.video)
+        page.reload()
+        page.locator(".media-card", has_text="frames.mp4").click(button="right")
+        page.locator("#card-context-menu button", has_text="Choose frame").click()
+        middle = page.locator("#frame-strip canvas").nth(1)
+        middle.wait_for()
+        self.assertGreater(middle.evaluate("c => c.getContext('2d').getImageData(64,36,1,1).data[2]"), 200)
+        page.click("#frame-last")
+        page.keyboard.press("ArrowLeft")
+        self.assertIn("2/3", page.inner_text("#frame-time"))
+        with page.expect_response("**/api/gallery/save-frame") as saved:
+            page.click("#frame-use")
+        self.assertTrue(saved.value.ok, saved.value.text())
+        self.assertAlmostEqual(saved.value.request.post_data_json["timestamp"], 1/6)
+        page.locator(".media-card", has_text="-frame.png").wait_for()
+        self.assertFalse(self.errors)
+
     def test_video_processor_tools(self):
         from postprocessing import catalog
         page = self.page
