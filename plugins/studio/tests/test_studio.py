@@ -18,6 +18,40 @@ from shared.utils.loras_mutipliers import parse_loras_multipliers
 from shared.utils.setting_names import settings_error
 
 
+class DownloadSizeTests(TestCase):
+    def test_remaining_download(self):
+        from plugins.studio import download_size as sizes
+
+        host = Mock()
+        host.get_model_def.return_value = {"VAE_URLs": ["https://example.org/vae"]}
+        deps = host._get_dropdown_deps.return_value
+        deps.get_model_recursive_prop.return_value = []
+        deps.get_local_model_filename.return_value = "installed"
+        host.get_base_model_type.return_value = "demo"
+        handler = Mock()
+        handler.query_model_files.return_value = []
+        host.model_types_handlers = {"demo": handler}
+        session = Mock()
+        session._ensure_runtime.return_value.module = host
+        service = StudioService(session_override=session)
+        files = [{"filename": "https://example.org/" + name} for name in ("int8", "encoder", "encoder")]
+        sizes._file_size.cache_clear()
+        self.addCleanup(sizes._file_size.cache_clear)
+        with patch.object(sizes.constants, "HF_HUB_OFFLINE", False), patch.object(
+                sizes.model_dropdowns, "get_missing_core_file_entries_for_status", return_value=files
+        ), patch.object(sizes.requests, "head") as head:
+            from unittest.mock import MagicMock
+            response = MagicMock()
+            response.__enter__.return_value = SimpleNamespace(status_code=200, headers={"Content-Length": "100"})
+            head.side_effect = [response, TimeoutError(), response]
+            client = TestClient(create_app(service))
+            url = "/api/models/demo/download-size"
+            self.assertIsNone(client.get(url).json()["download_size_bytes"])
+            self.assertEqual(client.get(url).json()["download_size_bytes"], 200)
+            self.assertEqual(head.call_count, 3)
+            self.assertTrue(head.call_args.kwargs["allow_redirects"])
+
+
 def _png_bytes(size=(8, 8)):
     """Real PNG bytes: upload_attachment decode-checks images since v0.8.1."""
     buffer = io.BytesIO()

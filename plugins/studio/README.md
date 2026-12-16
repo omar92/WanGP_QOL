@@ -42,6 +42,7 @@ Studio is organized as a focused 3-column workspace (with collapsible sidebars a
   - **Task selector** (grouped by **Create**, **AI Edit**, **Canvas & Upscale**, **Edit & Extend**, and **Audio**) & dynamic **Attachment slots** (drag-and-drop from gallery cards, drag from disk onto the composer or preview stage, paste from clipboard, or click to upload; dropping media on a text-only task auto-switches to the best matching task with quick-switch toast buttons; tasks with missing required inputs display a dashed drop/paste zone).
   - **Contextual task subpanels** (appear only when relevant: *Overlap frames* for Extend, *Edit mode & Strength* for Video Edit / Image-to-Image, *Outpaint framing* for Image / Video Outpaint).
   - **Prompt** & collapsible **Negative prompt**, **✦ Enhance prompt** (with **Undo**), **History ▾** (last 20 submitted prompts, with reference restoration available after selecting the matching task), **Model picker** (with top **Recommended for this task** picks), **Generation preset** bar, universal **Size / Quality / Batch / Seed** controls (with one-click **🎲 Random seed**), and live **Computed resolution / frame readout**.
+    - Visible missing and partially installed models show estimated remaining bytes through `GET api/models/{model_type}/download-size`. Studio checks up to two models at once using remote file headers. Installed files are excluded. Offline, unlisted missing folders or unavailable metadata leave the status alone. Reopen the picker after 30 seconds to retry. Estimates follow current WanGP defaults and exclude optional task downloads.
 - **Center — Preview Stage & History Strip**:
   - Live preview during generation for every media type WanGP provides frames for — image, video (frame strip or looping TinyVAE MP4 clip), and SVG post-processor previews (`Follow generation` toggle + clickable mini preview if browsing history while generating).
   - Interactive image **zoom / pan**, `100%` / `Fit`, **Focus mode** (`Space` / `Esc`), and **Full size** lightbox (`Enter`).
@@ -353,6 +354,7 @@ Use **Tools → Export copy** or the History menu. Compatible, High quality and 
 | [`upscale.py`](upscale.py) | Cancellable native tile jobs, overlap planning, blending and temporary file cleanup |
 | [`soundtrack.py`](soundtrack.py) | Native soundtrack staging, local mix, video and audio preview, and publication |
 | [`video.py`](video.py) | Stream inspection, encoder checks and verified temporary renders |
+| [`download_size.py`](download_size.py) | Missing model files and cached HEAD size estimates |
 | [`service.py`](service.py) | Catalog/capability discovery, settings resolution, mask/outpaint/crop/frame helpers, generation queue, trash/restore |
 | [`web/index.html`](web/index.html) | Workspace shell, composer panels, preview/lightbox bars, Crop & Mask Painter & Upscale/Preset dialogs |
 | [`web/js/app.js`](web/js/app.js) | Client state, draft persistence, task compatibility, live framing previews, cropper, mask painter |

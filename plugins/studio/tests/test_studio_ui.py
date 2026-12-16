@@ -165,6 +165,28 @@ class StudioBrowserTests(TestCase):
         self.assertFalse(self.errors)
         return response.value.request.post_data_json, self.session.submit_task.call_args.args[0]
 
+    def test_download_sizes(self):
+        page = self.page
+        page.evaluate("""() => {
+          const demo = state.models.find(m => m.model_type === 'demo');
+          for (const status of ['partial', 'missing'])
+            state.models.push({...demo, model_type: status, name: status, availability: {status}});
+        }""")
+        calls = []
+
+        def reply(route):
+            calls.append(route.request.url.split("/")[-2])
+            route.fulfill(json={"download_size_bytes": 2**30})
+
+        page.route("**/download-size", reply)
+        page.click("#model-picker-btn")
+        page.uncheck("#installed")
+        page.get_by_text("Partially installed", exact=False).filter(has_text="1.0 GB remaining").first.wait_for()
+        page.locator(".model-card", has_text="Download needed").filter(has_text="1.0 GB").first.wait_for()
+        self.assertCountEqual(calls, ["missing", "partial"])
+        page.keyboard.press("Escape")
+        self.assertFalse(self.errors)
+
     def test_editor_outpaint_directions(self):
         self.open_image_action("outpaint")
         page = self.page

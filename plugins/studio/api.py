@@ -180,6 +180,10 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
     async def catalog():
         return await run_in_threadpool(service.list_catalog)
 
+    @app.get("/api/models/{model_type}/download-size")
+    async def download_size(model_type: str):
+        return await run_in_threadpool(service.download_size, model_type)
+
     @app.get("/api/models/{model_type}")
     async def model_schema(model_type: str):
         try:

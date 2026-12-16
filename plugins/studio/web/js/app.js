@@ -773,8 +773,60 @@ function isModelAvailable(model) {
 function availabilityLabel(model) {
   const status = model?.availability?.status;
   if (status === 'available') return 'Installed';
-  if (status === 'partial') return 'Partially installed';
-  return !status || status === 'unknown' ? 'Unknown' : 'Download needed';
+  const size = model?.download_size_bytes > 0 ? formatBytes(model.download_size_bytes) : '';
+  if (status === 'partial') return 'Partially installed' + (size ? ' \u00b7 ' + size + ' remaining' : '');
+  if (!status || status === 'unknown') return 'Unknown';
+  return 'Download needed' + (size ? ' \u00b7 ' + size : '');
+}
+
+const visibleDownloads = new Set();
+const loadingDownloads = new Set();
+const downloadModels = new WeakMap();
+const downloadObserver = new IntersectionObserver(entries => {
+  for (const {target, isIntersecting} of entries) {
+    if (isIntersecting && target.isConnected) visibleDownloads.add(target);
+    else visibleDownloads.delete(target);
+  }
+  loadVisibleDownloads();
+});
+
+function resetDownloadObserver() {
+  downloadObserver.disconnect();
+  visibleDownloads.clear();
+}
+$('model-picker').addEventListener('close', resetDownloadObserver);
+
+function loadVisibleDownloads() {
+  if (!$('model-picker').open) return;
+  for (const card of visibleDownloads) {
+    if (loadingDownloads.size >= 2) break;
+    const model = downloadModels.get(card);
+    if (!card.isConnected || !card.closest('details')?.open || loadingDownloads.has(model)
+        || model.download_size_bytes || model.retrySizeAfter > Date.now()) continue;
+    loadingDownloads.add(model);
+    fetchDownloadSize(model);
+  }
+}
+
+async function fetchDownloadSize(model) {
+  try {
+    const result = await api('api/models/' + encodeURIComponent(model.model_type) + '/download-size');
+    if (result.download_size_bytes > 0) {
+      model.download_size_bytes = result.download_size_bytes;
+      for (const card of $('model-list').querySelectorAll('.model-card')) {
+        if (downloadModels.get(card) === model)
+          card.querySelector('.model-badges .badge').textContent = availabilityLabel(model);
+      }
+      if (state.activeModel === model.model_type)
+        $('active-model-meta').textContent = availabilityLabel(model);
+    }
+  } catch {
+    // A size estimate is optional and must never block selection.
+  } finally {
+    model.retrySizeAfter = Date.now() + 30000;
+    loadingDownloads.delete(model);
+    loadVisibleDownloads();
+  }
 }
 
 function isFastModel(model) {
@@ -2090,6 +2142,7 @@ function openModelPicker() {
 }
 
 function renderModelPickerList() {
+  resetDownloadObserver();
   const query = $('model-search-input').value.trim().toLowerCase();
   const showIncompat = $('show-incompatible-toggle').checked;
   const candidates = modelsForMode(state.mode)
@@ -2241,6 +2294,10 @@ function renderModelPickerList() {
       if (model.accelerated && model.accelerated !== 'none') badges.push('<span class="badge ok">Fast</span>');
       card.disabled = !compatible;
       badges.unshift(`<span class="badge ${available ? 'ok' : 'warn'}">${availabilityLabel(model)}</span>`);
+      if (['missing', 'partial'].includes(model.availability?.status) && !model.download_size_bytes) {
+        downloadModels.set(card, model);
+        downloadObserver.observe(card);
+      }
       if (!compatible) badges.push(`<span class="badge warn">${escapeHtml(missing.join(', '))}</span>`);
       card.innerHTML = `
         <div class="media-title">${escapeHtml(model.name || model.model_type)}</div>

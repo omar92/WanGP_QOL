@@ -4,6 +4,16 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.50.2 (2026-12-16)
+
+- Fixed module startup and limited size checks to two visible models at once. Update badges in place.
+- Estimate missing WanGP variants and dependencies using HEAD only. Cache successful metadata and allow retries.
+- Added backend and browser regressions for size estimates and picker startup.
+
+## v0.50.1 (2026-12-16)
+
+- Download-needed model tags now show the required download size (computed from model file URLs, cached; loaded lazily so the catalog stays fast).
+
 ## v0.50.0 (2026-12-16)
 
 - Added Audio → Create audio for video and video Enhance → Generate audio, including the lightbox and History. MMAudio and PrismAudio use native remuxing, source timing, editable prompts and download confirmation.

@@ -935,6 +935,7 @@ class StudioService:
                     "accelerated": meta.get("accelerated") or "none",
                     "specialities": meta.get("specialities") or [],
                     "availability": meta.get("availability") or {},
+                    "download_size_bytes": None,
                     "capabilities": caps,
                     "video_edit_modes": _video_edit_choices(model_def),
                     "image_edit_modes": _image_edit_choices(model_def),
@@ -957,6 +958,16 @@ class StudioService:
             )
         models.extend(_soundtrack_models())
         return {"models": models}
+
+    def download_size(self, model_type: str) -> dict[str, Any]:
+        from .download_size import remaining_bytes
+
+        size = None
+        try:
+            size = remaining_bytes(self._session()._ensure_runtime().module, model_type)
+        except Exception:
+            logging.getLogger(__name__).debug("Download estimate unavailable for %s", model_type, exc_info=True)
+        return {"model_type": model_type, "download_size_bytes": size}
 
     def model_schema(self, model_type: str) -> dict[str, Any]:
         session = self._session()
