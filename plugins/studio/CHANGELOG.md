@@ -4,6 +4,10 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.50.4 (2026-12-16)
+
+- README: selling-page opening highlighting best features and why Studio over the main WanGP UI.
+
 ## v0.50.3 (2026-12-16)
 
 - README: updated stale menu names (Tools/Recreate this/Full size) to Enhance/Load settings/Details.

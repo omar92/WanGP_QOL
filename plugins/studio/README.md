@@ -1,10 +1,23 @@
 # WanGP Studio
 
-Choose what you want to make, attach your media and select a compatible model. Studio brings generation, editing, post-processing and history into one workspace for [WanGP](https://github.com/deepbeepmeep/Wan2GP). It uses WanGP’s native sessions, models and processors.
-
-[Setup](#setup) · [Quick start](#quick-start) · [Inputs](#adding-media) · [Tasks](#media-modes--tasks) · [Gallery tools](#preview--lightbox-action-bars) · [Presets](#models-and-presets) · [Shortcuts](#shortcuts) · [Troubleshooting](#troubleshooting) · [API](#api-reference) · [Tests](#running-tests) | [Roadmap](ROADMAP.md#development-tracker)
+**The task-first workspace for WanGP.** Stop hunting through model lists and settings pages: choose what you want to make, drop your media, and Studio shows only the models and controls that actually fit. Generation, editing, post-processing and history live in one fast workspace, powered by WanGP's native models and processors.
 
 ![Studio workspace with composer, preview, history and inspector](screenshot.png)
+
+## Why Studio over the main WanGP UI?
+
+- **Start from the task, not the model.** Video, Image, Audio, Speech or 3D, then a plain-language task like *Animate an image*, *Edit with references* or *Create audio for video*. The model picker filters to compatible models, recommends picks for the task, and tells you what is installed, partially installed, or **Download needed — with the download size** before you commit.
+- **Everything continues from your result.** Every preview and History item has the same honest action bars: **Animate / Extend, Edit, Enhance, Frames, Load settings, More, Details**. Upscale, interpolate, crop, outpaint, generate audio for a video, or turn a frame into a new shot without re-uploading anything.
+- **References that just work.** Drag from History, disk or clipboard; drop media on the wrong task and Studio switches to the right one. Use `@Image1`, `@Image2` mentions in your prompt to point at exact references, with Enhance that understands them.
+- **Music for non-musicians.** Pick a recipe card (Calm piano, Egyptian pop, Game boss battle…), tap mood/tempo/vocal chips, or describe the song in one sentence and let Enhance write structured lyrics and style. Lyrics section buttons, duration shortcuts and model-correct controls included.
+- **Sound for your videos.** **Create audio for video** (or Enhance → Generate audio on any clip) uses MMAudio for synchronized sound effects and ambience, or PrismAudio for a soundtrack, matched to your video's timing, with mix/replace, volume, preview and save as video or audio.
+- **A real editor, not a form.** Unified image/video crop, resize and trim with aspect presets, frame stepping, shortcuts and live rotate/flip; aligned A/B comparison with linked playback, wipe slider, difference overlay and inspection lens; export verified shareable copies.
+- **Never lose work.** Queue with progress, cancel, retry and edit-settings recovery; History with search, favorites, lineage and **Load settings / Load with new seed / Load prompt + seed**; details that show LoRAs, negative prompt, steps, guidance and reference thumbnails.
+- **Honest controls.** Names say what actually happens. Model-specific settings follow WanGP's own declarations, fixed values are shown as readouts, and Studio warns before any model download. No silent downloads, no silent truncation.
+
+> If you already use WanGP, Studio is the same engine with a workflow built around finishing a shot: make it, fix it, enhance it, compare it, export it — without leaving the workspace.
+
+[Setup](#setup) · [Quick start](#quick-start) · [Inputs](#adding-media) · [Tasks](#media-modes--tasks) · [Gallery tools](#preview--lightbox-action-bars) · [Presets](#models-and-presets) · [Shortcuts](#shortcuts) · [Troubleshooting](#troubleshooting) · [API](#api-reference) · [Tests](#running-tests) | [Roadmap](ROADMAP.md#development-tracker)
 
 ## Setup
 
