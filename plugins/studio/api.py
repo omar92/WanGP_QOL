@@ -21,6 +21,10 @@ ASSET = re.compile(r"(?:js|css)/[\w.-]+\.(?:js|css)|[\w.-]+\.(?:svg|png|webp|ico
 
 
 class GenerateRequest(BaseModel):
+    soundtrack_mode: str = Field(default="auto", pattern="^(auto|mix|replace)$")
+    soundtrack_volume: int = Field(default=35, ge=0, le=100)
+    soundtrack_download: bool = False
+    video_source_revision: str | None = Field(default=None, max_length=32)
     song_draft: bool = False
     audio_prompt_type: str | None = None
     model_mode: str | int | None = None
@@ -237,6 +241,20 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
             return service.cancel_job(job_id)
         except KeyError as error:
             raise HTTPException(404, error.args[0]) from None
+
+    @app.get("/api/soundtracks/{job_id}/{kind}")
+    def preview_soundtrack(job_id: str, kind: str):
+        try:
+            return FileResponse(service.soundtrack_preview(job_id, kind), headers={"Cache-Control": "no-store"})
+        except (KeyError, ValueError):
+            raise HTTPException(404, "Soundtrack preview is no longer available.") from None
+
+    @app.post("/api/soundtracks/{job_id}/{action}")
+    def finish_soundtrack(job_id: str, action: str):
+        try:
+            return service.finish_soundtrack(job_id, action)
+        except (KeyError, ValueError, OSError) as exc:
+            raise HTTPException(400, str(exc)) from None
 
     @app.get("/api/gallery")
     async def gallery(limit: int = 60, q: str = "", kind: str = "all"):

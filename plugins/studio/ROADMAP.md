@@ -45,7 +45,7 @@ Update the relevant row when work starts, pauses or finishes. Use **Planned**, *
 | 8 | [Export a shareable copy](#phase-8) | In review | 0.42.0 | [Checks and scope](CHANGELOG.md#v0420-2026-12-16) |
 | 9 | [Make music and sound effects](#phase-9) | In review | 0.43.0 | [Music task](CHANGELOG.md#v0430-2026-12-16) - Verify a real music generation |
 | 10 | [Reuse voices and preserve scripts](#phase-10) | Planned | - | - |
-| 11 | [Put sound on a video](#phase-11) | Planned | - | - |
+| 11 | [Put sound on a video](#phase-11) | In progress | 0.50.0 | [Video-conditioned sound, mix, preview and export](CHANGELOG.md#v0500-2026-12-16) · Verify GPU sync and add imported tracks and narration timing |
 | 12 | [Join clips in order](#phase-12) | Planned | - | - |
 | 13 | [Change speed and create loops](#phase-13) | Planned | - | - |
 | 14 | [Process several files at once](#phase-14) | Planned | - | - |

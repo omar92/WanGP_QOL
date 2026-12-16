@@ -4,6 +4,12 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.50.0 (2026-12-16)
+
+- Added Audio → Create audio for video and video Enhance → Generate audio, including the lightbox and History. MMAudio and PrismAudio use native remuxing, source timing, editable prompts and download confirmation.
+- Added four sound presets, automatic mix or replace, adjustable generated volume, temporary playback, Queue review, MP4 or generated WAV saving, discard and local settings recovery.
+- Added API validation and browser coverage using simulated processor output with real FFmpeg mixing, preview and save. No model downloads or GPU inference.
+
 ## v0.49.2 (2026-12-16)
 
 - Clear stale model searches on task changes. Show the hidden compatible count and a Clear filters button when a filter empties the picker.

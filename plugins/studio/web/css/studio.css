@@ -2390,3 +2390,15 @@ kbd {
 #music-style-field, #audio-strength-field { display: grid; gap: 4px; }
 #music-style, #audio-strength { box-sizing: border-box; width: 100%; }
 #audio-help:empty { display: none; }
+
+#soundtrack-note { display:grid; gap:7px; min-width:0; }
+#sound-presets, #sound-actions { display:flex; gap:5px; flex-wrap:wrap; }
+#soundtrack-note label { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+#soundtrack-note select, #sound-volume { flex:1; min-width:100px; max-width:100%; }
+#sound-percent { font-variant-numeric:tabular-nums; }
+#sound-review { width:min(720px,95vw); }
+#sound-review .studio-dialog-body { overflow:auto; min-height:0; grid-template-columns:minmax(0,1fr); }
+#sound-video { width:100%; max-height:45vh; background:#101114; border-radius:8px; }
+#sound-audio { display:block; width:100%; margin-top:6px; }
+#sound-actions { justify-content:flex-end; }
+#sound-actions .primary-btn { width:auto; padding:8px 14px; }

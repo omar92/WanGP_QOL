@@ -57,6 +57,14 @@ class StudioBrowserTests(TestCase):
                                          duration_slider=dict(min=5, max=240, default=20, increment=1),
                                          audio_prompt_type_sources={"selection":["","A","B","AB"]}, audio_scale_name="Source strength",
                                          model_modes=dict(choices=[("Compose",0),("Instrumental",3)], default=0))
+        if self._testMethodName == "test_video_soundtrack":
+            processors = patch("plugins.studio.service._soundtrack_models", return_value=[
+                dict(model_type="studio_" + name.lower(), name=name, media_type="audio",
+                     availability={"status":"missing"}, capabilities=dict(soundtrack=True,
+                     source_video=True, negative=name=="MMAudio", fixed_steps=True))
+                for name in ("MMAudio", "PrismAudio")])
+            processors.start()
+            self.addCleanup(processors.stop)
         if self._testMethodName == "test_music":
             song["media_inputs"] = {"custom_file": {"required": True, "audio_prompt_type": "1"}}
             definitions["music_demo"]["custom_guide"] = dict(file_types=[".abc"], audio_prompt_type="1")
@@ -664,6 +672,81 @@ class StudioBrowserTests(TestCase):
         self.assertEqual(page.evaluate("generationPayload().negative_prompt"), "")
         page.click("#reset-negative")
         self.assertNotIn("negative_prompt", page.evaluate("generationPayload()"))
+
+    def test_video_soundtrack(self):
+        import subprocess
+        page = self.page
+        root = self.service.outputs_dir()
+        exe = self.service._ffmpeg_bin()
+        source = root / "street.mp4"
+        subprocess.run([exe, "-v", "error", "-f", "lavfi", "-i", "color=blue:s=128x80:r=12:d=2",
+                        "-f", "lavfi", "-i", "sine=frequency=220:duration=2", "-c:v", "libx264",
+                        "-c:a", "aac", str(source)], check=True)
+        original = source.read_bytes()
+
+        def submit(path, **args):
+            # Simulate only the native processor. Preview, mix and publication use real FFmpeg.
+            target = root / (Path(path).stem + "_post.mp4")
+            subprocess.run([exe, "-v", "error", "-i", path, "-f", "lavfi", "-i",
+                            "sine=frequency=880:duration=2", "-map", "0:v", "-map", "1:a",
+                            "-c:v", "copy", "-c:a", "aac", str(target)], check=True)
+            return SimpleNamespace(cancel_requested=False, result=lambda: SimpleNamespace(
+                success=True, errors=[], generated_files=[str(target)]))
+        self.session.submit_audio_remux.side_effect = submit
+        page.reload()
+        page.click(".mode-tab[data-mode=audio]")
+        page.select_option("#task", "Create audio for video")
+        self.assertTrue(page.is_disabled("#generate-btn"))
+        with page.expect_file_chooser() as picker:
+            page.locator('[data-attach-slot="video_source"]').click()
+        picker.value.set_files({"name":"silent.mp4", "mimeType":"video/mp4", "buffer":self.clip.video})
+        page.wait_for_function("!!state.attachments.video_source?.path")
+        self.assertEqual(page.input_value("#sound-mode"), "replace")
+        self.assertTrue(page.is_disabled("#sound-mode"))
+        self.assertTrue(page.is_disabled("#generate-btn"))
+        page.locator(".media-card", has_text="street.mp4").click()
+        if page.is_visible("#lightbox"):
+            page.keyboard.press("Escape")
+        page.click("#video-enhance-menu .menu-trigger")
+        page.click('#video-enhance-menu [data-video-action="soundtrack"]')
+        page.wait_for_function("state.attachments.video_source?.path === 'street.mp4' && !state.loadingProfiles")
+        self.assertEqual(page.input_value("#sound-mode"), "mix")
+        self.assertEqual(page.input_value("#sound-volume"), "35")
+        page.get_by_role("button", name="Footsteps", exact=True).click()
+        page.click("#generate-btn")
+        page.click("#studio-dialog-cancel")
+        self.session.submit_audio_remux.assert_not_called()
+        for action in ("video", "audio"):
+            if action == "audio":
+                page.select_option("#sound-mode", "replace")
+                page.click("#model-picker-btn")
+                page.locator(".model-card", has_text="PrismAudio").click()
+                page.wait_for_function("!state.loadingProfiles")
+                self.assertTrue(page.is_disabled("#neg-toggle-btn"))
+            page.click("#generate-btn")
+            with page.expect_response("**/api/generate") as response:
+                page.click("#studio-dialog-ok")
+            self.assertTrue(response.value.ok, response.value.text())
+            request = response.value.request.post_data_json
+            self.assertEqual(request["attachments"]["video_source"], source.name)
+            self.assertTrue(request["soundtrack_download"])
+            args = self.session.submit_audio_remux.call_args.kwargs
+            self.assertEqual(args["postprocess_audio"], "mmaudio" if action == "video" else "prismaudio")
+            self.assertIn("Footsteps", args["postprocess_audio_prompt"])
+            page.wait_for_function("$('sound-video').readyState >= 1 && $('sound-audio').readyState >= 1", timeout=15000)
+            self.assertAlmostEqual(page.evaluate("$('sound-video').duration"), 2, delta=.1)
+            self.assertEqual(len(list(root.glob("Soundtrack-*"))), int(action == "audio"))
+            with page.expect_response("**/api/soundtracks/*/" + action) as saved:
+                page.click('[data-sound-save="' + action + '"]')
+            self.assertTrue(saved.value.ok, saved.value.text())
+            file = Path(saved.value.json()["job"]["outputs"][0])
+            self.assertEqual(file.suffix, ".mp4" if action == "video" else ".wav")
+            recipe = self.service.image_settings(file.name, str(file.stat().st_mtime_ns))
+            self.assertEqual(recipe["soundtrack_mode"], request["soundtrack_mode"] if request["soundtrack_mode"] != "auto" else "mix")
+            self.assertEqual(recipe["attachments"]["video_source"]["path"], source.name)
+            page.wait_for_function("!$('sound-review').open")
+        self.assertEqual(source.read_bytes(), original)
+        self.assertFalse(self.errors)
 
     def test_video_export(self):
         page = self.page

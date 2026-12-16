@@ -12,6 +12,7 @@ const STANDARD_RES = {
   '2.39:1': { '480p': '1152x480', '720p': '1280x544', '1080p': '1920x832' },
 };
 
+const soundtrackTask = 'Create audio for video';
 const CAP_REQUIREMENTS = [
   ['image_guide', 'inpaint', 'Source image'],
   ['image_mask', 'inpaint', 'Mask'],
@@ -251,7 +252,7 @@ const tasks = {
     ['Inpaint', ['image_guide', 'image_mask'], []],
     ['Outpaint image', ['image_guide'], []],
   ],
-  audio: [['Music', [], []], ['Sound effects', [], []], ['Audio variation', ['audio_guide'], []]],
+  audio: [['Music', [], []], ['Sound effects', [], []], ['Audio variation', ['audio_guide'], []], [soundtrackTask, ['video_source'], []]],
   speech: [['Text to speech', [], []], ['Voice reference', ['audio_guide'], []]],
   '3d': [['Image to 3D', ['image_refs'], []], ['Text to 3D', [], []]],
 };
@@ -735,6 +736,7 @@ function addReference(item, replace = null) {
 function modelCompatibility(model) {
   const caps = model.capabilities;
   const missing = [];
+  if (!!caps.soundtrack !== (task[0] === soundtrackTask)) missing.push(caps.soundtrack ? 'Use ' + soundtrackTask : 'Requires a video soundtrack processor');
   if (task[0] === 'Text to speech' && model.audio_controls?.sources.every(s => Object.keys(s.slots).length))
     missing.push('Use Voice reference');
   if (task[0] === 'Music' && !caps.music_text) missing.push('Choose a music composer');
@@ -902,7 +904,7 @@ function setMode(mode, name, restoredDraft) {
   task = tasks[mode].find(t => t[0] === name) || tasks[mode][0];
   const options = tasks[mode].filter(t => {
     if (t[0] === 'Music') return modelsForMode(mode).some(m => m.capabilities.music_text);
-    if (t[0] === 'Sound effects') return modelsForMode(mode).some(m => !m.capabilities.music);
+    if (t[0] === 'Sound effects') return modelsForMode(mode).some(m => !m.capabilities.music && !m.capabilities.soundtrack);
     return true;
   }).filter((t) => t[1].every(slot => {
     const capability = slotCapKey(slot, t);
@@ -1008,7 +1010,8 @@ function renderActiveModelBar() {
     state.overridesByModel[tuningKey()]?.num_inference_steps != null);
   $('quality-select').title = $('quality-select').disabled ? 'Step count set by the model, preset or advanced controls' : '';
   $('neg-toggle-btn').disabled = !negative;
-  $('neg-toggle-btn').classList.toggle('hidden', !!m?.audio_controls && !negative);
+  $('neg-toggle-btn').classList.toggle('hidden', (!!m?.audio_controls || !!m?.capabilities.soundtrack) && !negative);
+  if (!negative) $('neg-prompt-input').classList.add('hidden');
   $('neg-prompt-input').disabled = !negative;
   const missing = CAP_REQUIREMENTS.filter(([slot]) => task[1].includes(slot) && !hasInput(slot))
     .map(row => audioSource?.slots[row[0]] ? [row[0],row[1],audioSource.slots[row[0]]] : row);
@@ -1021,7 +1024,9 @@ function renderActiveModelBar() {
   const needsPrompt = task && (!task[1].length || (editKind() === 'ai_edit' && !state.attachments.image_refs.slice(1).some(ref => ref.role))) && !$('prompt-input').value.trim() && !patch.prompts.prompt?.trim();
   const editIssue = editKind() && hasInput('image_refs') && state.attachments.image_refs.length < 2
     ? ({character_swap:'Add a character sheet.',style_transfer:'Add a style reference.'}[editKind()] || '') : '';
-  const message = issue || editIssue || (missingMask ? 'Missing video mask · Replace or remove it.' : lost ? 'Missing reference · Select a replacement or remove the missing slot.' :
+  const seconds = state.attachments.video_source?.duration_s;
+  const tooShort = task[0] === soundtrackTask && seconds != null && seconds < 1;
+  const message = issue || editIssue || (tooShort ? 'Choose a video at least one second long.' : '') || (missingMask ? 'Missing video mask · Replace or remove it.' : lost ? 'Missing reference · Select a replacement or remove the missing slot.' :
     !m ? 'No matching model' : conflict || (missing.length
     ? 'Add ' + missing.map(row => row[2].toLowerCase()).join(' and ')
     : needsPrompt ? 'Write a prompt first' : ''));
@@ -1031,7 +1036,7 @@ function renderActiveModelBar() {
   $('instruction-mode').checked = customInstructions;
   $('instruction-label').textContent = customInstructions ? 'Custom instructions · roles are labels only' : 'Automatic instructions';
   syncSongTools();
-  $('enhance-btn').disabled = !!editIssue || (editKind() && (!hasInput('image_refs') || !!conflict)) ||
+  $('enhance-btn').disabled = task[0] === soundtrackTask || !!editIssue || (editKind() && (!hasInput('image_refs') || !!conflict)) ||
     enhancing || uploading > 0 || !!issue || lost || !state.schemas.has(state.activeModel) || !!composePrompt().errors.length;
   $('enhance-btn').title = 'Expand your description. Check image relationships after enhancement.';
   updateMentionBadgesAndHighlight();
@@ -1100,6 +1105,13 @@ function outputRequest() {
     ...audioRequest(),
     duration_mode: durMode,
   };
+  if (taskName === soundtrackTask) {
+    const clip = state.attachments.video_source;
+    payload.video_source_revision = clip?.revision;
+    payload.soundtrack_mode = clip?.soundMode || 'auto';
+    payload.soundtrack_volume = clip?.soundVolume ?? 35;
+    payload.attachments = {video_source:state.attachments.video_source?.path};
+  }
   if (sourceFraming() || matchSourceDurationTask()) {
     if (sourceFraming()) payload.image_framing = $('image-framing').value;
     payload.attachments = {
@@ -1196,6 +1208,14 @@ function renderReadout() {
   const readout = $('computed-readout');
   readout.classList.remove('warn');
   readout.textContent = '';
+  if (task?.[0] === soundtrackTask) {
+    const clip = state.attachments.video_source;
+    renderSoundtrack(clip);
+    readout.textContent = clip?.path
+      ? [clip.dimensions, clip.duration_s && clip.duration_s + ' s', 'Preview before saving'].filter(Boolean).join(' · ')
+      : 'Add a video of at least 1 second. The original stays unchanged.';
+    return;
+  }
   if (model && ['audio','speech'].includes(state.mode)) {
     const slider = model.duration_slider;
     const seconds = $('audio-duration').value;
@@ -2618,6 +2638,7 @@ function openCardContextMenu(item, x, y) {
       { label: 'Crop, resize & trim', fn: () => openCut(item) },
       { head: 'Enhance' },
       { label: 'Upscale resolution', fn: () => openUpscaleDialog(item) },
+      { label: 'Generate audio', fn: () => sendVideoToTask(item, soundtrackTask, 'video_source') },
       { label: 'Interpolate frames', fn: () => openUpscaleDialog(item, null, 'interpolate') },
       { head: 'Frames' },
       { label: 'Choose frame\u2026', fn: () => chooseFrame(item) },
@@ -3133,6 +3154,8 @@ async function recoverGeneration(id, retry, adjustment) {
   submitting = true;
   try {
     if (retry) {
+      if (payload.soundtrack_download && !await studioConfirm('Download needed',
+          'Retrying may download ' + (state.models.find(m => m.model_type === payload.model_type)?.name || 'soundtrack files') + ' and its dependencies. Continue?')) return;
       const paths = Object.values(payload.attachments).flat().filter(Boolean);
       await Promise.all(paths.map(path => api('api/media-meta?path=' + encodeURIComponent(path))));
       await queueRequest(saved);
@@ -3170,7 +3193,7 @@ async function recoverGeneration(id, retry, adjustment) {
 }
 
 $('clear-finished').onclick = () => {
-  for (const job of state.jobs.filter(j => !isActiveJob(j))) {
+  for (const job of state.jobs.filter(j => !isActiveJob(j) && !j.soundtrack_ready)) {
     clearedJobs.add(job.id);
     recovery.delete(job.id);
   }
@@ -3192,12 +3215,13 @@ function renderJobs() {
   const list = $('job-list');
   list.innerHTML = '';
   const finished = state.jobs.filter(j => !isActiveJob(j) && !clearedJobs.has(j.id));
-  $('clear-finished').disabled = !finished.length;
+  $('clear-finished').disabled = !finished.some(j => !j.soundtrack_ready);
+  $('sound-last').classList.toggle('hidden', !finished.some(j => j.soundtrack_ready));
   if (!active.length && !finished.length) {
     list.innerHTML = '<div class="muted">No jobs submitted yet.</div>';
     return;
   }
-  const recent = finished.slice(0, 8);
+  const recent = finished.filter((j,i) => i < 8 || j.soundtrack_ready);
   const retained = new Set([...active, ...recent].map(job => job.id));
   for (const id of recovery.keys()) if (!retained.has(id)) recovery.delete(id);
   for (const job of [...active, ...recent]) {
@@ -3216,7 +3240,14 @@ function renderJobs() {
       ${(elapsed || canOpen) ? `<div class="job-meta"><span>${escapeHtml(elapsed)}</span>${canOpen ? '<span class="job-open">View result →</span>' : ''}</div>` : ''}
       ${isActive ? `<div class="progress-bar"><div class="progress-fill" style="width:${Number(job.progress || 0)}%"></div></div>` : ''}
     `;
-    if (!isActive) {
+    if (job.soundtrack_ready) {
+      const review = document.createElement('button');
+      review.type = 'button';
+      review.className = 'small-btn';
+      review.textContent = 'Review soundtrack';
+      review.onclick = () => reviewSoundtrack(job);
+      card.append(review);
+    } else if (!isActive) {
       const dismissBtn = document.createElement('button');
       dismissBtn.type = 'button';
       dismissBtn.className = 'job-dismiss';
@@ -3674,12 +3705,17 @@ async function submitGeneration() {
   }
   const btn = $('generate-btn');
   if (btn.disabled || submitting) return;
-  if ((!isModelAvailable(getActiveModelRecord()) || activeProfile()?.files.some(f => f.status === 'download')) &&
-      !(await studioConfirm('Download needed', 'The model or preset may need downloads. Continue with generation?', 'Continue'))) return;
+  const selected = getActiveModelRecord();
+  if ((!isModelAvailable(selected) || activeProfile()?.files.some(f => f.status === 'download')) &&
+      !(await studioConfirm('Download needed', task[0] === soundtrackTask
+        ? 'WanGP needs to download ' + selected.name + ' or its dependencies before generating a preview. Continue?'
+        : 'The model or preset may need downloads. Continue with generation?', 'Continue'))) return;
+  if (selected !== getActiveModelRecord()) return;
   submitting = true;
   btn.disabled = true;
   try {
     const payload = generationPayload();
+    if (payload.task_name === soundtrackTask) payload.soundtrack_download = !isModelAvailable(getActiveModelRecord());
     const historyEntry = {text:$('prompt-input').value.trim(), refs:structuredClone(state.attachments.image_refs), task:task[0]};
     if (composePrompt().errors.length) return toast('Repair broken mentions before generating.', 'error');
     if (!audioSource && !$('neg-prompt-input').disabled)
@@ -3698,7 +3734,8 @@ async function submitGeneration() {
 
 function upsertJob(job) {
   const idx = state.jobs.findIndex((j) => j.id === job.id);
-  if (idx >= 0 && ['done', 'error', 'cancelled'].includes(state.jobs[idx].status)) return;
+  if (idx >= 0 && ['done', 'error', 'cancelled'].includes(state.jobs[idx].status) &&
+      !(state.jobs[idx].soundtrack_ready && job.soundtrack_ready === false)) return;
   if (idx >= 0 && (job.status === 'queued' ||
       (state.jobs[idx].status === 'cancelling' && job.status === 'running'))) return;
   if (idx >= 0 && ['running', 'cancelling'].includes(job.status)) job.preview = state.jobs[idx].preview;
@@ -3711,6 +3748,10 @@ function upsertJob(job) {
   if (idx >= 0) state.jobs[idx] = job;
   else state.jobs.unshift(job);
   renderJobs();
+  if (job.soundtrack_ready) {
+    if ($('follow').checked && task?.[0] === soundtrackTask && !document.querySelector('dialog[open]')) reviewSoundtrack(job);
+    else toast('Soundtrack preview ready', 'info', [{label:'Review', onClick:()=>reviewSoundtrack(job)}]);
+  }
 }
 
 async function refreshGallery(outputName) {
@@ -3867,6 +3908,10 @@ function removeGalleryImage(path) {
 }
 
 async function restoreSettings(saved, item) {
+  if (saved.task === soundtrackTask && saved.attachments.video_source) {
+    saved.attachments.video_source.soundMode = saved.soundtrack_mode;
+    saved.attachments.video_source.soundVolume = saved.soundtrack_volume;
+  }
   const model = state.models.find(m => m.model_type === saved.model_type);
   if (!model) throw new Error('The saved model is unavailable.');
   const targetMode = saved.media_type || model.media_type;
@@ -5558,7 +5603,7 @@ async function receiveMedia(file, item, slot, replacement) {
 
   let attached = null;
   if (item) {
-    attached = { path: item.path, name: item.name };
+    attached = { path: item.path, name: item.name, revision:item.revision, has_audio:item.has_audio, duration_s:item.duration_s, dimensions:item.dimensions };
     if (slot === 'image_refs') addReference(attached, replacement);
     else setAttachment(state.attachments, slot, attached);
     inputsChanged();
@@ -6214,6 +6259,9 @@ async function loadSchema(model, refresh = false) {
     pendingAudio = null;
     renderInspectorModel(schema);
     document.querySelectorAll('.inspector-section').forEach(el => el.classList.remove('hidden'));
+    if (schema.capabilities?.soundtrack) {
+      $('lora-add-btn').closest('.inspector-section')?.classList.add('hidden');
+    }
     if (!p) toast('The selected preset is unavailable. Choose another preset.', 'error');
   } catch (error) {
     if (request !== schemaRequest) return;
@@ -6521,6 +6569,7 @@ function setupActionMenus() {
       if (action === 'edit') sendVideoToTask(item, 'Edit a video', 'video_guide');
       else if (action === 'outpaint') sendVideoToTask(item, 'Outpaint a video', 'video_guide');
       else if (action === 'remake') sendVideoToTask(item, 'Remake a video', 'video_guide');
+      else if (action === 'soundtrack') sendVideoToTask(item, soundtrackTask, 'video_source');
       else if (action === 'export') openExport(item);
       else if (action === 'cut') openCut(item);
       else if (action === 'frames') chooseFrame(item, inLightbox);
@@ -6887,7 +6936,11 @@ function renderTaskControls() {
   if (!model?.audio_controls || !['audio','speech'].includes(state.mode)) {
     for (const id of audioPanels) $(id).classList.add('hidden');
   }
-  document.querySelector('label[for="prompt-input"]').textContent = music ? 'Lyrics or [Instrumental]' : 'Prompt';
+  const soundtrack = name === soundtrackTask;
+  $('soundtrack-note').classList.toggle('hidden', !soundtrack);
+  $('generate-btn').textContent = soundtrack ? 'Generate preview' : 'Generate';
+  if (soundtrack) $('prompt-input').placeholder = 'Footsteps on gravel, birds in the trees, light wind…';
+  document.querySelector('label[for="prompt-input"]').textContent = soundtrack ? 'Sound description (optional)' : music ? 'Lyrics or [Instrumental]' : 'Prompt';
   if (music) $('prompt-input').placeholder = 'Enter lyrics or [Instrumental]';
   const fps = model?.fps || 16;
   const minF = model?.frames_minimum || 17;
@@ -7597,18 +7650,105 @@ async function finishImageCrop(item,cropped,next) {
   toast('Saved cropped image.');
 }
 
+const soundPresets = {
+  'Rain ambience':'Steady rainfall on nearby surfaces, soft wind and distant thunder. Natural outdoor ambience.',
+  'Footsteps':'Footsteps in sync with each visible step, subtle fabric movement and quiet surroundings.',
+  'City street':'Passing traffic, distant voices and crosswalk sounds, matching the movement on screen.',
+  'Epic soundtrack':'Cinematic orchestral score with rising strings and deep percussion following the action, no vocals.',
+};
+for (const [name, prompt] of Object.entries(soundPresets)) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'small-btn';
+  button.textContent = name;
+  button.onclick = () => {
+    $('prompt-input').value = prompt;
+    $('prompt-input').dispatchEvent(new Event('input', {bubbles:true}));
+    $('prompt-input').focus();
+    saveDraft();
+  };
+  $('sound-presets').append(button);
+}
+
+function renderSoundtrack(clip) {
+  const canMix = !!clip?.has_audio;
+  const mode = $('sound-mode');
+  mode.disabled = !canMix;
+  mode.value = canMix ? clip.soundMode || 'mix' : 'replace';
+  $('sound-level').classList.toggle('hidden', mode.value !== 'mix');
+  $('sound-volume').value = clip?.soundVolume ?? 35;
+  $('sound-percent').textContent = $('sound-volume').value + '%';
+  $('sound-info').textContent = !clip?.path ? 'Duration follows the video. Pick a starting prompt or describe your own sound.'
+    : !canMix ? 'No original audio track. Generate a new one.'
+    : mode.value === 'mix' ? 'Mix with the first audio track. Audio-only saves the generated track by itself.'
+    : 'Replace the soundtrack in a new copy. The original is unchanged.';
+}
+$('sound-mode').onchange = $('sound-volume').oninput = () => {
+  const clip = state.attachments.video_source;
+  if (!clip) return;
+  clip.soundMode = $('sound-mode').value;
+  clip.soundVolume = Number($('sound-volume').value);
+  renderSoundtrack(clip);
+  saveDraft();
+};
+
+const soundReview = $('sound-review');
+function reviewSoundtrack(job) {
+  if (!job?.soundtrack_ready) return;
+  soundReview.dataset.job = job.id;
+  $('sound-summary').textContent = job.model_name + ' · ' + (job.soundtrack_mode === 'mix'
+    ? 'Mix · generated volume ' + job.soundtrack_volume + '%' : 'Replace audio');
+  $('sound-message').textContent = 'Save one version or return to this preview from Queue before restarting WanGP.';
+  for (const kind of ['video','audio']) $('sound-' + kind).src = 'api/soundtracks/' + job.id + '/' + kind;
+  soundReview.showModal();
+}
+$('sound-last').onclick = () => reviewSoundtrack(state.jobs.find(j => j.soundtrack_ready));
+$('sound-video').onplay = () => $('sound-audio').pause();
+$('sound-audio').onplay = () => $('sound-video').pause();
+function releaseSoundPreview() {
+  for (const media of [$('sound-video'), $('sound-audio')]) {
+    media.pause();
+    media.removeAttribute('src');
+    media.load();
+  }
+}
+soundReview.addEventListener('close', releaseSoundPreview);
+$('sound-actions').onclick = async event => {
+  const action = event.target.dataset.soundSave;
+  if (!action) return;
+  const id = soundReview.dataset.job;
+  if (action === 'discard' && !await studioConfirm('Discard soundtrack preview?', 'The original video stays unchanged.', 'Discard', true)) return;
+  const buttons = soundReview.querySelectorAll('button');
+  buttons.forEach(b => b.disabled = true);
+  releaseSoundPreview();
+  try {
+    const result = await api('api/soundtracks/' + id + '/' + action, {method:'POST'});
+    soundReview.close();
+    upsertJob(result.job);
+    if (action !== 'discard') await openJobResult(result.job);
+    toast(action === 'discard' ? 'Preview discarded' : 'Saved to History');
+  } catch (err) {
+    $('sound-message').textContent = err.message;
+    for (const kind of ['video','audio']) $('sound-' + kind).src = 'api/soundtracks/' + id + '/' + kind;
+  } finally {
+    buttons.forEach(b => b.disabled = false);
+  }
+};
+
 async function sendVideoToTask(item, taskName, slot, clearOthers = true) {
   if (!item || item.kind !== 'video') return;
+  const mode = taskName === soundtrackTask ? 'audio' : 'video';
   const capKey = slotCapKey(slot, [taskName]);
-  if (!modelsForMode('video').some(m => m.capabilities[capKey])) {
+  if (!modelsForMode(mode).some(m => m.capabilities[capKey])) {
+    if (mode === 'audio') return toast('Restart WanGP to load the soundtrack processors.', 'error');
     return toast(`No video model supports "${taskName}".`, 'error');
   }
   setFocus(false);
   showComposer(true);
-  await setMode('video', taskName);
+  await setMode(mode, taskName);
   if (task?.[0] !== taskName) return;
   resetComposerForSource(taskName, slot, item.path, clearOthers);
-  const file = { path: item.path, name: item.name };
+  const file = { path: item.path, name: item.name, revision:item.revision, has_audio:item.has_audio };
   if (item.dimensions) file.dimensions = item.dimensions;
   if (item.duration_s != null) file.duration_s = item.duration_s;
   setAttachment(state.attachments, slot, file);

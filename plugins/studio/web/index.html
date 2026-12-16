@@ -86,6 +86,20 @@
       <output id="fixed-prompt" class="muted" hidden></output>
       <div class="prompt-row">
         <div class="prompt-inputs">
+          <div id="soundtrack-note" class="hidden">
+            <div id="sound-presets" aria-label="Sound prompt presets"></div>
+            <label>Video soundtrack
+              <select id="sound-mode">
+                <option value="mix">Mix with original audio</option>
+                <option value="replace">Replace audio</option>
+              </select>
+            </label>
+            <label id="sound-level">Generated volume <output id="sound-percent">35%</output>
+              <input type="range" min="0" max="100" step="1" id="sound-volume" value="35">
+            </label>
+            <small class="muted" id="sound-info"></small>
+            <button type="button" class="small-btn hidden" id="sound-last">Review soundtrack</button>
+          </div>
           <div id="audio-options" class="hidden">
             <label><span id="source-label"></span><select id="audio-source"></select></label>
             <label><span id="mode-label"></span><select id="audio-mode"></select></label>
@@ -441,9 +455,10 @@
             </div>
           </div>
           <div class="action-menu video-only hidden" id="video-enhance-menu">
-            <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Enhance &#9662;</button>
+            <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Tools &#9662;</button>
             <div class="menu-popover hidden" role="menu">
               <button type="button" role="menuitem" data-video-action="upscale">Upscale resolution</button>
+              <button type="button" role="menuitem" data-video-action="soundtrack" data-mode-required="audio" data-cap-required="soundtrack">Generate audio</button>
               <button type="button" role="menuitem" data-video-action="interpolate">Interpolate frames</button>
             </div>
           </div>
@@ -588,6 +603,26 @@
 
 
   </div>
+
+  <dialog id="sound-review" class="studio-dialog" aria-labelledby="sound-title">
+    <div class="dialog-head">
+      <h3 id="sound-title">Review soundtrack</h3>
+      <button type="button" class="small-btn" data-close-dialog="sound-review">Later</button>
+    </div>
+    <div class="studio-dialog-body">
+      <strong id="sound-summary"></strong>
+      <video controls playsinline id="sound-video" aria-label="Video with new soundtrack"></video>
+      <label>Generated audio only (WAV)
+        <audio controls id="sound-audio"></audio>
+      </label>
+      <small id="sound-message" class="muted" role="status"></small>
+      <div id="sound-actions">
+        <button type="button" class="small-btn" data-sound-save="discard">Discard</button>
+        <button type="button" class="small-btn" data-sound-save="audio">Save audio only</button>
+        <button type="button" class="primary-btn" data-sound-save="video">Save new video</button>
+      </div>
+    </div>
+  </dialog>
 
   <dialog id="ref-view" class="studio-dialog" closedby="any" aria-label="Attachment preview">
     <div class="dialog-head">
@@ -745,6 +780,7 @@
             <div class="menu-popover hidden" role="menu">
               <button type="button" role="menuitem" data-video-action="variation">Load with new seed</button>
               <button type="button" role="menuitem" data-video-action="upscale">Upscale resolution</button>
+              <button type="button" role="menuitem" data-video-action="soundtrack" data-mode-required="audio" data-cap-required="soundtrack">Generate audio</button>
               <button type="button" role="menuitem" data-video-action="interpolate">Interpolate frames</button>
               <button type="button" role="menuitem" data-video-action="export">Export copy&hellip;</button>
             </div>

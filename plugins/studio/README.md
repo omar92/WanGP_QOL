@@ -186,10 +186,15 @@ Select **Edit → AI Edit** in the preview or lightbox to start from the display
 | Audio | **Music** | Write lyrics or insert **[Instrumental]**. Describe genre, BPM, key and vocal style separately. |
 | Audio | **Sound effects** | Describe the sound you want to generate. |
 | Audio | **Audio variation** | Attach an audio guide and describe the desired variation. |
+| Audio | **Create audio for video** | Attach a video of at least one second or use **Tools → Generate audio** on a video. |
 | Speech | **Text to speech** | Enter the words to speak and choose a speech model. |
 | Speech | **Voice reference** | Attach reference audio and enter the text to speak. |
 | 3D | **Image to 3D** | Supply a clear reference image or choose **Edit → Turn into 3D** from a picture. |
 | 3D | **Text to 3D** | Describe the object and select a text-capable 3D model. |
+
+**Create audio for video** uses MMAudio or PrismAudio to follow the source video’s timing. Start in Audio or choose **Generate audio** from the video preview, lightbox or History menu. Choose Rain ambience, Footsteps, City street or Epic soundtrack to fill the editable prompt, or leave it blank. MMAudio also accepts a negative prompt. Studio asks before downloading missing processor files.
+
+With an audio track, Studio defaults to **Mix** with generated volume at 35%. Change the level or choose **Replace**. A video without an audio track uses Replace. Mix uses the first original track. **Generate preview** prepares a temporary video and a separate generated audio track. **Later** keeps the preview in Queue until you save, discard, restart WanGP or the job expires. **Save new video** publishes the reviewed MP4. **Save audio only** publishes just the generated WAV at full level. Choose one per preview. The source stays unchanged. H.264 video is copied, other video is converted to H.264. The MP4 contains one AAC track. Requires FFmpeg, ffprobe and local hard-link support.
 
 The model picker clears its search when you switch tasks. If Installed, Favorites or a search hides all compatible models, choose **Clear filters** to see them again. Music includes HeartMuLa models with a separate Keywords / Tags field.
 
@@ -224,7 +229,7 @@ Quick workflows are grouped under consistent action bars in both the main Previe
   - **Edit ▾**: *Edit / Restyle video*, *Outpaint canvas*, *Remake a video*, *Grab current frame → Animate* (extracts the exact frame at the player's current timestamp as `Start Frame`), *Grab current frame → AI Edit*, *Use last frame → Animate* (decodes the true terminal frame via FFmpeg).
   - **Tools ▾**: *Variations* (restores settings with `-1` seed), *Reuse prompt & seed* (copies only prompt and seed without changing task/attachments), *Upscale / Interpolate* (grouped upscaler cards with output-quality stars, speed tags, best-for guidance, and Installed/Download-needed badges).
 - **Images** — Use **Animate** to send a picture to video. **Edit → Crop & Resize** opens the [shared editor](#crop-resize--trim). In the Lightbox, find it under **Tools**. **Enhance** offers AI Upscale and Upscale & Post-Process. **Use in** sends images to other tasks. **More** includes load, compare and source actions.
-- **Video** — Open **Enhance** in Preview, **Tools** in Full size, or right-click a History card. **Upscale resolution** offers spatial processors, including a separate Face refinement group. **Interpolate frames** creates intermediate frames for smoother motion at the same playback speed. Complex motion can warp. Run one tool or enable the other in the same job.
+- **Video** — Open **Tools** in Preview or Full size, or right-click a History card. **Upscale resolution** offers spatial processors, including a separate Face refinement group. **Interpolate frames** creates intermediate frames for smoother motion at the same playback speed. Complex motion can warp. Run one tool or enable the other in the same job.
   - Check the estimates before running. Resolution, FPS, frame count and duration can vary with alignment, timing and endpoint handling. Preview and Full size show available output dimensions, frame rate, duration, video codec, first audio codec or absence of audio, and file size. **Hide known downloads** keeps processors with **Unknown** installation status visible. Video tools remember their last submitted options independently. Recreate uses the saved processor’s catalog type.
   - For images, **Upscale & Post-Process** supports search, **Installed only**, remembers your last-used processor and parameters per media kind, and reports catalog load failures separately from empty processor lists. Image and video spatial multipliers default to 2× when available and no native default is specified. The displayed dimensions are estimates. **Download & run** indicates missing checkpoints. **Recreate this** on a postprocessed output reopens the dialog with the recorded processor and parameters. Follow generation compares completed image/video edits, outpaints (native, masked, and editor), crops, extends, and processor results against their source.
 ### Reuse, lineage and recovery
@@ -346,6 +351,7 @@ Use **Tools → Export copy** or the History menu. Compatible, High quality and 
 | [`api.py`](api.py) | FastAPI routes, Pydantic request schemas, WebSocket `/api/events` |
 | [`outpaint.py`](outpaint.py) | Canvas placement, experimental reference jobs, preview and final image blending |
 | [`upscale.py`](upscale.py) | Cancellable native tile jobs, overlap planning, blending and temporary file cleanup |
+| [`soundtrack.py`](soundtrack.py) | Native soundtrack staging, local mix, video and audio preview, and publication |
 | [`video.py`](video.py) | Stream inspection, encoder checks and verified temporary renders |
 | [`service.py`](service.py) | Catalog/capability discovery, settings resolution, mask/outpaint/crop/frame helpers, generation queue, trash/restore |
 | [`web/index.html`](web/index.html) | Workspace shell, composer panels, preview/lightbox bars, Crop & Mask Painter & Upscale/Preset dialogs |
@@ -363,6 +369,8 @@ Use **Tools → Export copy** or the History menu. Compatible, High quality and 
 Paths below are relative to the plugin mount. For example, the development catalog is at `/studio-dev/api/catalog`. Use the `path` returned by an upload or gallery listing for an attachment. Gallery changes and post-processing require the current `path` and `revision` so an outdated selection cannot silently act on a replaced file.
 
 For **Outpaint image**, send `attachments.image_guide`, `model_type`, `task_name` and `video_outpaint_mode` to the size and generation endpoints. Use `ratio` with `video_outpaint_ratio` and anchor weights, or `margins` with `video_outpaint_margins` in top, bottom, left, right order. For example, `0 0 0 50` in margins mode extends the right side by 50%. The catalog reports `image_outpaint`, `image_outpaint_native` and `image_outpaint_editor` under capabilities. The preview can include `source`, `warnings` and the editor’s `placement` rectangle in output pixels.
+
+For **Create audio for video**, send `task_name`, `model_type` (`studio_mmaudio` or `studio_prismaudio`), `attachments.video_source` and the gallery `video_source_revision` to **POST /api/output-size** or **POST /api/generate**. Generation accepts `prompt`, MMAudio’s `negative_prompt`, `seed`, `soundtrack_mode` (auto, mix or replace), and `soundtrack_volume` (0–100). Set `soundtrack_download=true` only after confirming a required download. When the job has `soundtrack_ready=true`, **GET /api/soundtracks/{job_id}/video** or **/audio** to review. **POST** to the same video or audio route to save one output, or to **/api/soundtracks/{job_id}/discard** to remove the preview. Studio retains the original source revision and recipe in local source links.
 
 For Inpaint, Image to image and Edit with references, **POST /api/output-size** and **POST /api/generate** accept `image_framing` of `source`, `model`, or `manual` (API default). Automatic modes require `attachments.image_guide` or the first `attachments.image_refs` entry. **GET /api/gallery** includes EXIF-oriented image `dimensions` when readable.
 

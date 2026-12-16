@@ -2011,6 +2011,27 @@ class StudioTests(TestCase):
                 render_copy(ffmpeg, args, Path(folder) / "cancel.mp4", stop)
             self.assertEqual(list(Path(folder).iterdir()), [clip])
 
+    def test_soundtrack_validation(self):
+        from shared.tinyvae.media import encode_video
+        with TemporaryDirectory() as root, patch("plugins.studio.service._soundtrack_models", return_value=[
+                dict(model_type="studio_prismaudio", name="PrismAudio", availability={"status": "missing"},
+                     capabilities={"negative": False})]):
+            service = StudioService(session_override=self.session, outputs_dir_override=root)
+            client = TestClient(create_app(service))
+            video = Path(root, "scene.mp4")
+            video.write_bytes(encode_video([Image.new("RGB", (96, 64), "red")] * 12, 6, lambda: False).video)
+            data = dict(model_type="studio_prismaudio", task_name="Create audio for video",
+                        attachments={"video_source": video.name})
+            self.assertEqual(client.post("/api/output-size", json=data).json()["duration_s"], 2)
+            for changes, message in [({}, "download"), (dict(video_source_revision="1"), "changed"),
+                                     (dict(soundtrack_download=True, soundtrack_mode="mix"), "Mix"),
+                                     (dict(soundtrack_download=True, negative_prompt="buzz"), "negative"),
+                                     (dict(attachments={}), "reference video")]:
+                response = client.post("/api/generate", json=dict(data, **changes))
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(message, response.json()["detail"])
+            self.session.submit_audio_remux.assert_not_called()
+
     def test_video_gallery_metadata_media_meta_and_edit_source(self):
         from shared.tinyvae.media import encode_video
 
