@@ -735,12 +735,16 @@ function addReference(item, replace = null) {
 function modelCompatibility(model) {
   const caps = model.capabilities;
   const missing = [];
+  if (task[0] === 'Text to speech' && model.audio_controls?.sources.every(s => Object.keys(s.slots).length))
+    missing.push('Use Voice reference');
   if (task[0] === 'Music' && !caps.music_text) missing.push('Choose a music composer');
   if (task[0] === 'Sound effects' && caps.music) missing.push('Use Music');
   if (editKind() && !caps[editKind()]) missing.push('Does not support ' + task[0]);
   if (task[0] === 'Text to image' && caps.character_swap) missing.push('Use Character Swap');
   if (task[0] === 'Text to 3D' && caps.ref_images) missing.push('Image reconstruction model');
-  if (caps.required_file) missing.push('Requires a specialized input file');
+  // ABC is required only for source modes that expose the score slot.
+  if (caps.required_file && !model.audio_controls?.sources.some(s => s.slots.custom_guide))
+    missing.push('Requires a specialized input file');
   if (caps.remake && !task[1].includes('video_guide')) missing.push('Requires original video');
   if (!task[1].length && caps.text === false) missing.push('Requires media');
   for (const [slot, , label] of CAP_REQUIREMENTS) {
@@ -893,6 +897,7 @@ const TASK_GROUPS = {
 
 function setMode(mode, name, restoredDraft) {
   saveDraft();
+  const previousTask = task?.[0];
   if (name === 'Text to audio') name = 'Sound effects';
   task = tasks[mode].find(t => t[0] === name) || tasks[mode][0];
   const options = tasks[mode].filter(t => {
@@ -927,6 +932,7 @@ function setMode(mode, name, restoredDraft) {
   } else {
     $('task').replaceChildren(...visible.map(([label]) => new Option(label, label)));
   }
+  if (previousTask !== task[0] || state.mode !== mode) $('model-search-input').value = '';
   $('task').value = task[0];
   undoEnhancement = null;
   $('undo-enhance').classList.add('hidden');
@@ -1002,6 +1008,7 @@ function renderActiveModelBar() {
     state.overridesByModel[tuningKey()]?.num_inference_steps != null);
   $('quality-select').title = $('quality-select').disabled ? 'Step count set by the model, preset or advanced controls' : '';
   $('neg-toggle-btn').disabled = !negative;
+  $('neg-toggle-btn').classList.toggle('hidden', !!m?.audio_controls && !negative);
   $('neg-prompt-input').disabled = !negative;
   const missing = CAP_REQUIREMENTS.filter(([slot]) => task[1].includes(slot) && !hasInput(slot))
     .map(row => audioSource?.slots[row[0]] ? [row[0],row[1],audioSource.slots[row[0]]] : row);
@@ -1023,6 +1030,7 @@ function renderActiveModelBar() {
   $('instruction-row').hidden = !mentionsEnabledForTask() || !editKind();
   $('instruction-mode').checked = customInstructions;
   $('instruction-label').textContent = customInstructions ? 'Custom instructions · roles are labels only' : 'Automatic instructions';
+  syncSongTools();
   $('enhance-btn').disabled = !!editIssue || (editKind() && (!hasInput('image_refs') || !!conflict)) ||
     enhancing || uploading > 0 || !!issue || lost || !state.schemas.has(state.activeModel) || !!composePrompt().errors.length;
   $('enhance-btn').title = 'Expand your description. Check image relationships after enhancement.';
@@ -1808,13 +1816,22 @@ function renderAttachmentChips() {
   if (typeof updateMentionBadgesAndHighlight === 'function') updateMentionBadgesAndHighlight();
 }
 
+function inactiveAudioSetting(key) {
+  if (state.mode === 'audio' && ['inpaint_start_seconds','inpaint_end_seconds'].includes(key))
+    return audioSource?.code !== 'AI';
+  if (!getActiveModelRecord()?.audio_controls) return false;
+  const cache = $('t3-skip_steps_cache_type')?.value;
+  return (key === 'skip_steps_multiplier' && cache !== 'first_block') ||
+    (key === 'skip_steps_start_step_perc' && !cache);
+}
+
 function filterSettings() {
   const query = $('settings-search').value.trim().toLowerCase();
   const changed = $('settings-modified').checked;
   const box = $('tier3-fields');
   let count = 0;
   for (const field of box.querySelectorAll('.tier3-field')) {
-    const show = (!changed || field.classList.contains('modified')) && field.dataset.search.includes(query);
+    const show = !inactiveAudioSetting(field.dataset.key) && (!changed || field.classList.contains('modified')) && field.dataset.search.includes(query);
     field.classList.toggle('hidden', !show);
     if (show) count++;
   }
@@ -1877,6 +1894,7 @@ function renderInspectorModel(schema) {
     const base = Object.hasOwn(profile.values,field.key) ? profile.values[field.key] : field.default;
     const val = hasOverride ? overrides[field.key] : base;
     const wrap = document.createElement('div');
+    wrap.dataset.key = field.key;
     wrap.dataset.search = [field.key, field.label, field.description].join(' ').toLowerCase();
     wrap.className = `tier3-field ${hasOverride ? 'modified' : ''}`;
     const head = document.createElement('div');
@@ -2054,8 +2072,9 @@ function openModelPicker() {
 function renderModelPickerList() {
   const query = $('model-search-input').value.trim().toLowerCase();
   const showIncompat = $('show-incompatible-toggle').checked;
-  const items = modelsForMode(state.mode)
-    .map((m) => ({ model: m, ...modelCompatibility(m), available: isModelAvailable(m) }))
+  const candidates = modelsForMode(state.mode)
+    .map((m) => ({ model: m, ...modelCompatibility(m), available: isModelAvailable(m) }));
+  const items = candidates
     .filter(({ model, compatible }) => {
       if ($('installed').checked && !isModelAvailable(model)) return false;
       if ($('favorites').checked && !favorites.has(model.model_type)) return false;
@@ -2232,6 +2251,22 @@ function renderModelPickerList() {
     list.appendChild(details);
   }
   if (!groups.length) {
+    const compatible = candidates.filter(item => item.compatible);
+    if (compatible.length) {
+      const count = compatible.length;
+      const reset = document.createElement('button');
+      reset.type = 'button';
+      reset.className = 'small-btn';
+      reset.textContent = 'Clear filters';
+      reset.onclick = () => {
+        $('model-search-input').value = '';
+        $('installed').checked = $('favorites').checked = $('show-incompatible-toggle').checked = false;
+        renderModelPickerList();
+        $('model-search-input').focus();
+      };
+      list.append(`Filters hide ${count} compatible model${count === 1 ? '' : 's'} for ${task[0]}. `, reset);
+      return;
+    }
     const anyForMode = modelsForMode(state.mode).length;
     const anyInstalled = modelsForMode(state.mode).some(isModelAvailable);
     list.textContent = !anyForMode
@@ -2592,7 +2627,7 @@ function openCardContextMenu(item, x, y) {
   } else if (item.kind === 'audio') {
     rows.push(
       { head: 'Use in' },
-      { label: 'Use as audio reference', fn: () => receiveMedia(null, item, 'audio_guide', null) },
+      { label: 'Use as audio reference', fn: () => receiveMedia(null, item, null, null) },
     );
   }
   rows.push(
@@ -3376,7 +3411,7 @@ function generationPayload() {
     loras: state.loras,
     preset_lora_edits: patch.edits,
     advanced_overrides: Object.fromEntries(state.schemas.get(state.activeModel).fields
-      .filter(field => !sliderOwns(field.key) && Object.hasOwn(changes, field.key))
+      .filter(field => !field.readonly && !inactiveAudioSetting(field.key) && !sliderOwns(field.key) && Object.hasOwn(changes, field.key))
       .map(field => [field.key, changes[field.key]])),
   };
   if (editKind() && getActiveModelRecord()?.editor?.route?.includes('G')) delete payload.advanced_overrides.denoising_strength;
@@ -3430,6 +3465,88 @@ function recoverMentions(original, result, size) {
   return {enhanced, missing, review:[...review], changed, count:parseMentions(enhanced).length};
 }
 
+const songStyles = {
+  'Calm piano':'felt piano, gentle arpeggios, soft cello, calm, 68 BPM, instrumental',
+  'Epic trailer':'orchestral trailer, rising strings, huge brass, thunderous drums, epic, 132 BPM',
+  'Egyptian pop':'Egyptian dance pop, oud riffs, darbuka groove, bright synths, Egyptian Arabic hook, 108 BPM',
+  'Lo-fi chill':'lo-fi hip hop, jazzy electric piano, dusty drums, vinyl crackle, calm, 76 BPM',
+  'Kids happy':'children’s singalong, ukulele, bells, handclaps, happy, 118 BPM',
+  'Wedding romantic':'romantic ballad, grand piano, sweeping strings, soft guitar, 78 BPM',
+  'Game boss battle':'symphonic metal, distorted guitars, rapid strings, double kick drums, epic, 160 BPM',
+  'Instrumental cinematic':'cinematic score, layered strings, French horns, rolling timpani, 96 BPM, instrumental',
+};
+const songGroups = {
+  Mood:{Happy:'happy', Sad:'sad', Calm:'calm', Epic:'epic'},
+  Tempo:{Slow:'70 BPM', Medium:'105 BPM', Fast:'145 BPM'},
+  Vocals:{Male:'male vocals', Female:'female vocals', Instrumental:'instrumental'},
+};
+function syncSongTools() {
+  const tokens = $('music-style').value.toLowerCase().split(',').map(t => t.trim());
+  for (const button of $('song-chips').querySelectorAll('button'))
+    button.setAttribute('aria-pressed', tokens.includes(button.value.toLowerCase()));
+  $('song-write').disabled = enhancing || !$('song-idea').value.trim();
+}
+function initSongTools() {
+  const style = $('music-style'), lyrics = $('prompt-input'), idea = $('song-idea');
+  const set = (field, text) => {
+    field.value = text;
+    field.dispatchEvent(new Event('input', {bubbles:true}));
+  };
+  function button(parent, label, value, click) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.value = b.title = value;
+    b.onclick = click;
+    parent.append(b);
+  }
+  function applyStyle(value) {
+    set(style, value);
+    if (/\binstrumental\b/i.test(value) && !lyrics.value.trim()) set(lyrics, '[Instrumental]');
+    else if (!/\binstrumental\b/i.test(value) && lyrics.value.trim() === '[Instrumental]') set(lyrics, '');
+  }
+  for (const [name, recipe] of Object.entries(songStyles))
+    button($('song-cards'), name, recipe, () => applyStyle(recipe));
+  for (const [group, choices] of Object.entries(songGroups)) {
+    const row = document.createElement('div');
+    row.append(group);
+    $('song-chips').append(row);
+    for (const [name, value] of Object.entries(choices))
+      button(row, name, value, () => {
+        const parts = style.value.split(',').map(t => t.trim()).filter(Boolean);
+        const keep = parts.filter(t => !Object.values(choices).some(v => v.toLowerCase() === t.toLowerCase())
+          && !(group === 'Tempo' && /^\d+\s*bpm$/i.test(t)));
+        if (!parts.some(t => t.toLowerCase() === value.toLowerCase())) keep.push(value);
+        applyStyle(keep.join(', '));
+      });
+  }
+  style.addEventListener('input', syncSongTools);
+  idea.oninput = syncSongTools;
+  $('song-write').onclick = async () => {
+    const original = idea.value, revision = draftRevision;
+    const signature = JSON.stringify(generationPayload());
+    const {prompt_parts, prompt_raw, ...request} = JSON.parse(signature);
+    enhancing = true;
+    syncSongTools();
+    renderActiveModelBar();
+    $('song-write').textContent = 'Writing…';
+    try {
+      const song = await api('api/enhance', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({...request, prompt:original.trim(), song_draft:true})});
+      if (original !== idea.value || revision !== draftRevision || signature !== JSON.stringify(generationPayload()))
+        return toast('Draft changed. Try writing again.');
+      set(style, song.alt_prompt);
+      set(lyrics, song.prompt);
+      saveDraft();
+    } catch (error) { toast(error.message); }
+    finally {
+      enhancing = false;
+      $('song-write').textContent = 'Write lyrics & style';
+      syncSongTools();
+      renderActiveModelBar();
+    }
+  };
+}
 async function enhancePrompt() {
   const input = $('prompt-input');
   const button = $('enhance-btn');
@@ -4053,6 +4170,7 @@ function bindEvents() {
   $('gallery-filter').addEventListener('change', () => refreshGallery());
   $('neg-toggle-btn').addEventListener('click', () => $('neg-prompt-input').classList.toggle('hidden'));
   $('enhance-btn').onclick = enhancePrompt;
+  initSongTools();
   $('undo-enhance').onclick = async () => {
     const snapshot = undoEnhancement;
     if (!snapshot) return;
@@ -5691,7 +5809,11 @@ function fileStatus(p) {
 }
 
 function profileSummary(values, count) {
-  return [values.num_inference_steps && values.num_inference_steps + ' steps', values.sample_solver,
+  const schema = currentSchema();
+  const audio = getActiveModelRecord()?.audio_controls;
+  const steps = audio && !schema?.fields.some(f => f.key === 'num_inference_steps')
+    ? schema?.locked_audio_steps : values.num_inference_steps;
+  return [steps && steps + ' steps', values.sample_solver,
     values.guidance_scale != null && 'CFG ' + values.guidance_scale, count && count + ' LoRA' + (count > 1 ? 's' : '')]
     .filter(Boolean).join(' · ') || 'Use model settings';
 }
@@ -6603,7 +6725,7 @@ function renderImageWorkflow() {
   $('image-frame-row').classList.toggle('hidden', !sourceFraming());
 }
 
-const audioPanels = ['audio-options','music-style-field','lyrics-buttons','duration-chips',
+const audioPanels = ['song-tools','audio-options','music-style-field','lyrics-buttons','duration-chips',
   'audio-duration-field','audio-strength-field','reset-negative'];
 const audioSlots = ['audio_guide','audio_guide2','audio_guide3','custom_guide'];
 let audioSource, pendingAudio, negativeEdited;
@@ -6631,6 +6753,7 @@ function audioSnapshot() {
 
 function audioDurationLabel(model) {
   if (audioSource?.code === 'AC') return 'Total including source (seconds)';
+  if (model.base_model_type === 'minimax_h3_tts_ref2va_pruned') return 'Duration (seconds, frame-aligned)';
   const slider = model.duration_slider;
   return slider.label || slider.name || (state.mode === 'speech' ? 'Maximum duration (seconds)' : 'Target duration (seconds)');
 }
@@ -6646,7 +6769,9 @@ function initAudio(schema, profile, snapshot) {
   const sources = c.sources.filter(s => !guided || Object.keys(s.slots).length);
   if (!sources.length) return;
   const flags = String(snapshot?.flags ?? profile.values?.audio_prompt_type ??
-    (!guided && c.default == null && c.sources[0].code === '' && schema.defaults.audio_prompt_type === 'A'
+    (task[0] === 'Text to speech' && c.sources.some(s => s.code === '') && values.audio_prompt_type?.includes('A')
+      ? (c.option.flag && values.audio_prompt_type.includes(c.option.flag) ? c.option.flag : '')
+      : !guided && c.default == null && c.sources[0].code === '' && schema.defaults.audio_prompt_type === 'A'
       ? '' : values.audio_prompt_type ?? c.default ?? ''));
   const code = c.option.flag ? flags.replace(c.option.flag,'') : flags;
   function choices(id,label,items,value) {
@@ -6713,13 +6838,19 @@ function initAudio(schema, profile, snapshot) {
   function changeSource() {
     audioSource = sources.find(s => s.code === $('audio-source').value) || sources[0];
     task = [task[0],Object.keys(audioSource.slots),[]];
+    filterSettings();
     for (const key of audioSlots) if (!task[1].includes(key)) delete state.attachments[key];
     $('audio-source').title = audioSource.label;
-    $('audio-help').textContent = audioSource.code === 'AI' ? 'Set inpaint start and end in Advanced settings.' :
+    $('audio-help').textContent = model.base_model_type === 'minimax_h3_tts_ref2va_pruned'
+      ? 'For speech, start each turn with Speaker 1: or Speaker 2: and put directions in brackets. Plain descriptions can produce music or sounds. Each reference needs at least 2 seconds.'
+      : audioSource.code === 'AI' ? 'Set inpaint start and end in Advanced settings.' :
       audioSource.code === 'AC' ? 'Total duration must exceed the recording.' :
       audioSource.label.length > 35 ? audioSource.label : c.modes.description || c.alt.description || '';
     $('music-style-field').classList.toggle('hidden',!(music || Object.keys(c.alt).length) ||
       !!(c.alt.audio_prompt_type && !audioSource.code.includes(c.alt.audio_prompt_type)));
+    $('song-tools').classList.toggle('hidden', task[0] !== 'Music' || !music ||
+      $('music-style-field').classList.contains('hidden'));
+    syncSongTools();
     $('audio-strength-field').classList.toggle('hidden',!audioSource.strength);
     if (slider) $('audio-duration-label').textContent = audioDurationLabel(model);
     strength();

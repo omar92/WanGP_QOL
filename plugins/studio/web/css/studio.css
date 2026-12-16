@@ -614,6 +614,18 @@ textarea {
   font-weight: 700;
 }
 
+#song-tools { max-height:38vh; overflow:auto; min-width:0; font-size:13px; }
+#song-tools summary { cursor:pointer; color:var(--accent); padding:5px 0; }
+#song-tools input { width:100%; min-width:0; }
+#song-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(116px,100%),1fr)); gap:5px; margin:8px 0; }
+#song-tools label { display:grid; margin:6px 0; }
+#song-tools button, #song-tools input { font:inherit; color:inherit; background:transparent; border:1px solid color-mix(in srgb,currentColor 25%,transparent); border-radius:7px; padding:7px; }
+#song-tools button:disabled { opacity:.55; }
+#song-tools button:hover:enabled { border-color:var(--accent); cursor:pointer; }
+#song-tools button { white-space:normal; padding:6px 9px; }
+#song-chips div { display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin:4px 0; }
+#song-chips button { border-radius:20px; }
+#song-chips [aria-pressed=true] { color:var(--accent); border-color:currentColor; }
 .prompt-row {
   display: grid;
   grid-template-columns: 1fr auto;

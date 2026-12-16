@@ -191,9 +191,19 @@ Select **Edit → AI Edit** in the preview or lightbox to start from the display
 | 3D | **Image to 3D** | Supply a clear reference image or choose **Edit → Turn into 3D** from a picture. |
 | 3D | **Text to 3D** | Describe the object and select a text-capable 3D model. |
 
+The model picker clears its search when you switch tasks. If Installed, Favorites or a search hides all compatible models, choose **Clear filters** to see them again. Music includes HeartMuLa models with a separate Keywords / Tags field.
+
+In **Audio → Music**, open **Make a song**. Choose Calm piano, Epic trailer, Egyptian pop, Lo-fi chill, Kids happy, Wedding romantic, Game boss battle or Instrumental cinematic to replace the style. Edit it freely. Mood, tempo and vocal chips replace their own tags. Click again to remove one. Instrumental fills empty lyrics with [Instrumental]. Clear existing words yourself for a wordless track.
+
+In **Describe it simply**, try “A happy Egyptian Arabic song about coming home to Cairo.” **Write lyrics & style** uses the Wan2GP Prompt Enhancer (enable it in Configuration) and current style hints to replace both fields. Review them before Generate. POST `/api/enhance` with `song_draft: true` on Music takes the idea in `prompt` and returns lyrics in `prompt` and style in `alt_prompt`.
+
 Use **[Verse]**, **[Chorus]** and **[Instrumental]** to insert sections at the cursor. Music shortcuts set 30, 60, 120 or 240 seconds within the model range. Blank duration uses the preset or model default. DramaBox accepts zero for automatic timing and half-second increments. A maximum duration can end early.
 
 Select a source mode to reveal the required recordings. Switching modes removes unused inputs. ACE-Step cover uses the original lyrics and source audio. Timbre transfer uses the second recording, alone or alongside the cover. Stable Audio **Edit Noise Level** changes more at higher values. Set inpaint start and end in Advanced settings, or enter a continuation total longer than the source. ACE Music Flash and YuE2 expose planning choices and accept a UTF-8 **.abc** score (up to 1 MB) in score modes. Choose **Audio variation** for YuE2 Hum.
+
+**Speech model selection.** Text to speech starts without a recording. Choose Voice reference for reference-only models such as IndexTTS and Qwen3 Base. For MiniMax H3 speech, write `Speaker 1: [English] Welcome to the studio.` Plain descriptions can generate music or sound effects. MiniMax H3 needs at least two seconds per recording. Its frame alignment can change the actual length. Recreate retains your requested duration locally and aligns older durations to the input slider. Transcription engines are excluded from generation. In History, **Use as audio reference** fills an available recording slot or switches to a compatible task.
+
+**Model settings.** Studio follows WanGP sampling limits, including model-specific temperature bounds. Fish Drama3 exposes Top P. For H3, Advanced settings offers Spectrum or First Block Cache step skipping. Choose the warmup percentage and, for First Block Cache, a threshold. Skipping steps may reduce quality. Stable Audio inpaint times appear only in Inpaint mode. ACE Music and YuE2 require a score only in ABC input modes. Score export choices retain their numeric values. Recreate uses local source links for sampling and guidance overrides omitted by native metadata. Older or moved files may lack those values. See the [Audio and Speech audit](AUDIO-AUDIT.md).
 
 For speech, keep the words separate from the voice description or delivery instruction. Choose a speaker or language where available. VoiceDesign requires a description. DramaBox and Scenema can use up to three ordered speakers. DramaBox **Remove Unexpected Words** is independent of speaker count.
 
@@ -341,6 +351,7 @@ Use **Tools → Export copy** or the History menu. Compatible, High quality and 
 | [`web/index.html`](web/index.html) | Workspace shell, composer panels, preview/lightbox bars, Crop & Mask Painter & Upscale/Preset dialogs |
 | [`web/js/app.js`](web/js/app.js) | Client state, draft persistence, task compatibility, live framing previews, cropper, mask painter |
 | [`web/css/studio.css`](web/css/studio.css) | Responsive light/dark studio styling |
+| [`AUDIO-AUDIT.md`](AUDIO-AUDIT.md) | Phase 0 model coverage, checks and limitations |
 | [`tests/test_studio.py`](tests/test_studio.py) | Unit and API regression suite |
 | [`tests/test_studio_ui.py`](tests/test_studio_ui.py) | Optional browser checks against an isolated Studio server and simulated model session |
 | `AGENTS.md` (development checkout) | Contributor guidance on model compatibility, documentation, testing and Git scope |

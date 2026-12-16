@@ -92,6 +92,15 @@
             <label><input type="checkbox" id="audio-option"><span id="option-label"></span></label>
             <span id="audio-help" class="muted"></span>
           </div>
+          <details id="song-tools" class="hidden">
+            <summary>Make a song · Styles &amp; ideas</summary>
+            <label>Describe it simply
+              <input id="song-idea" placeholder="A happy song about my first day in Cairo">
+            </label>
+            <button type="button" id="song-write" disabled>Write lyrics &amp; style</button>
+            <div id="song-cards"></div>
+            <div id="song-chips"></div>
+          </details>
           <label class="hidden" id="music-style-field"><span id="alt-label">Music style</span>
             <textarea id="music-style" rows="2" placeholder="Genre, instruments, mood and vocal style"></textarea>
           </label>

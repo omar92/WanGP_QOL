@@ -4,6 +4,22 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.49.2 (2026-12-16)
+
+- Clear stale model searches on task changes. Show the hidden compatible count and a Clear filters button when a filter empties the picker.
+- Recognize HeartMuLa song models under Music. Added catalog and picker regressions.
+
+## v0.49.1 (2026-12-16)
+
+- Audited Audio and Speech against the native catalog. Excluded transcription engines from generation, routed reference-only speech models to Voice reference, clarified H3 script syntax, checked recording length and corrected History audio routing.
+- Fixed conditional ABC score requirements in the picker, numeric score export, ACE-Step planning and solver defaults, Fish Drama3 Top P, H3 step-skipping controls, sampling bounds and local recovery of omitted sampling and guidance overrides. Removed unrelated controls and placeholder step counts, limited inpaint timings to Inpaint and restored requested duration when native output lengths differ.
+- Added API and browser regressions for audio controls, source switching, History and queued settings. See the [model checklist](AUDIO-AUDIT.md) for verification limits.
+
+## v0.49.0 (2026-12-16)
+
+- Added eight editable Music recipes, mood, tempo and vocal chips, and one-sentence lyrics and style drafting through Enhance.
+- Added backend song response checks and browser coverage for editing and submitting drafts.
+
 ## v0.48.0 (2026-12-16)
 
 - Added model-specific speech instructions, language and speaker selection, music planning, source modes, up to three recording roles, ABC upload and independent dialogue cleanup. Presets and Recreate this retain the selected settings.

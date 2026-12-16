@@ -1090,6 +1090,25 @@ class StudioTests(TestCase):
             self.assertEqual(inputs["image_end"], [("end.png",None)])
             self.assertEqual(inputs["image_refs"], [("a.png",None),("b.png",None)])
 
+    def test_song_draft(self):
+        host = Mock(server_config={"enhancer_enabled": 1})
+        host.get_model_def.return_value = {"alt_prompt": {"label": "Music Caption"}}
+        host.get_prompt_enhancer_choices.return_value = ([("Text", "T")], "T", None)
+        session = Mock(_state={})
+        session.merge_settings_with_defaults.side_effect = dict
+        service = StudioService(plugin=host, session_override=session)
+        settings = dict(model_type="song", image_mode=0, video_prompt_type="", alt_prompt="oud")
+        payload = dict(song_draft=True, task_name="Music", prompt="Home in Cairo")
+        lyrics = "[Verse]\nHome again\n[Chorus]\nCairo"
+        with patch.object(service, "_prepare_settings", return_value=(settings, {}, "audio")):
+            host.exec_prompt_enhancer_engine.return_value = [["Style: oud pop\n" + lyrics]]
+            self.assertEqual(service.enhance(payload), dict(prompt=lyrics, alt_prompt="oud pop"))
+            self.assertIn("oud", host.exec_prompt_enhancer_engine.call_args.args[4][0])
+            self.assertNotIn("text_prompt_enhancer_instructions", host.get_model_def.return_value)
+            host.exec_prompt_enhancer_engine.return_value = [["Style: oud pop\n[Verse]"]]
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                service.enhance(payload)
+
     def test_enhance_rejects_concurrent_before_prepare(self):
         self.assertTrue(self.service._enhance_lock.acquire(blocking=False))
         try:
@@ -1776,6 +1795,52 @@ class StudioTests(TestCase):
             self.assertEqual(locked["video_length"], 49)
             self.assertEqual(locked["video_length_locked"], 49)
 
+    def test_audio_recreate_duration_and_sampling(self):
+        md = dict(metadata=dict(main_output=["audio"], name="Speech"), architecture="zonos3_mini",
+                  duration_slider=dict(min=4, max=300, increment=1))
+        self.session.get_model_def.return_value = md
+        self.session.get_default_settings.return_value = dict(top_k=80, top_p=.69)
+        raw = dict(type="WanGP", model_type="voice", prompt="Hello", duration_seconds=5.167, top_k=78)
+        with TemporaryDirectory() as folder, patch("plugins.studio.service.read_media_settings", return_value=raw):
+            service = StudioService(session_override=self.session, outputs_dir_override=folder)
+            path = Path(folder, "voice.wav")
+            path.touch()
+            revision = str(path.stat().st_mtime_ns)
+            self.assertEqual(service.image_settings(path.name, revision)["duration_s"], 5)
+            service._save_sources(path, dict(audio_duration=9, audio_fields=dict(top_p=.66, top_k=71)))
+            saved = service.image_settings(path.name, revision)
+            self.assertEqual(saved["duration_s"], 9)
+            self.assertEqual(saved["fields"], dict(top_k=78, top_p=.66))
+
+    def test_audio_catalog_parity(self):
+        from plugins.studio.api import GenerateRequest
+        md = dict(metadata=dict(main_output=["audio"], name="Speech"), architecture="fish_drama3",
+                  no_lora=True, temperature=True, temperature_slider={"end": 2},
+                  model_modes={"choices": [("Auto", 0)], "default": 0},
+                  custom_settings=[dict(id="save_score", type="dropdown", choices=[("Off", 0), ("ABC", 1)])])
+        self.session.get_model_def.return_value = md
+        self.session.get_default_settings.return_value = dict(model_mode=None, temperature=1.7, top_p=.95,
+            flow_shift=1, denoising_strength=1, cfg_star_switch=0, custom_settings={"save_score": 0})
+        def prepare(**changes):
+            request = GenerateRequest(model_type="test", task_name="Text to speech", prompt="Hello",
+                                      advanced_overrides=changes)
+            return self.service._prepare_settings(self.session, request.model_dump())[0]
+        settings = prepare(save_score=1, top_p=.8, temperature=2)
+        self.assertEqual(settings["custom_settings"]["save_score"], 1)
+        self.assertEqual((settings["model_mode"], settings["top_p"]), (0, .8))
+        for change in (dict(save_score=2), dict(temperature=.09), dict(temperature=2.1),
+                       dict(flow_shift=1), dict(denoising_strength=.5), dict(cfg_star_switch=1)):
+            with self.assertRaises(ValueError):
+                prepare(**change)
+        md.update(first_block_cache=True, spectrum_cache=True, skip_steps_multiplier_choices=[("Balanced", .08)])
+        self.assertEqual(prepare(skip_steps_cache_type="first_block", skip_steps_multiplier=.08)["skip_steps_multiplier"], .08)
+        for change in (dict(skip_steps_cache_type="tea"), dict(skip_steps_multiplier=.2), dict(skip_steps_start_step_perc=101)):
+            with self.assertRaises(ValueError):
+                prepare(**change)
+        md["architecture"] = "nemotron_transcribe"
+        with self.assertRaisesRegex(ValueError, "Transcription"):
+            prepare()
+
     def test_audio_voice_and_defaults(self):
         from plugins.studio.api import GenerateRequest
         md = dict(metadata=dict(main_output=["audio"], name="Speech"), no_lora=True,
@@ -1845,8 +1910,11 @@ class StudioTests(TestCase):
                 prepare("A0", files, advanced_overrides=dict(guidance_scale=0))
 
     def test_music_parameters(self):
-        from plugins.studio.service import _classify_media_type
+        from plugins.studio.service import _classify_media_type, _capabilities_for
         meta = dict(main_output=["audio"], name="Voice in song")
+        tags = dict(group="music", alt_prompt={"label": "Keywords / Tags"})
+        self.assertTrue(_capabilities_for(tags, meta)["music_text"])
+        self.assertFalse(_capabilities_for(dict(group="music"), meta)["music_text"])
         md = dict(metadata=meta, alt_prompt={"label":"Music Style"}, no_lora=True,
                   audio_prompt_type_sources={"selection":["0","A"]}, duration_slider={"min":5,"max":60})
         self.assertEqual(_classify_media_type(md, meta), "audio")

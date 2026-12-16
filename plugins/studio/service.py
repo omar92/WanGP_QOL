@@ -24,6 +24,7 @@ from zipfile import BadZipFile
 from .video import LocalRender, crop_args, frame_times, inspect_video, render_copy, supports_encoder
 from .outpaint import EditorOutpaintJob, placement
 from .upscale import TileJob, positions
+from shared import extra_settings
 from shared.api import _declared_choice_values, apply_media_flag_defaults
 from shared.utils.media_settings import has_wangp_settings, media_settings_stamp, read_media_settings
 from shared.utils.loras_mutipliers import preparse_loras_multipliers
@@ -202,6 +203,7 @@ def _music_model(md, meta):
     arch = str((md.get("model") or {}).get("architecture") or md.get("architecture") or "")
     name = str((md.get("model") or {}).get("name") or "")
     return bool((meta.get("capabilities") or {}).get("text_to_music")
+                or (md.get("group") == "music" and label == "Keywords / Tags")
                 or re.search(r"music (caption|style)|genres / tags", label, re.I)
                 or "music" in arch.lower() or "music" in name.lower())
 
@@ -651,6 +653,10 @@ def _infer_field(key: str, default: Any, *, custom: bool = False) -> dict[str, A
     return {"key": key, "label": label, "type": "string", "default": "" if default is None else str(default), "custom": custom}
 
 
+def _transcription_only(md):
+    return md.get("architecture") == "nemotron_transcribe"
+
+
 def _audio_controls(md):
     sources = md.get("audio_prompt_type_sources") or {}
     modes = md.get("model_modes") or {}
@@ -871,6 +877,8 @@ class StudioService:
             if not model_type:
                 continue
             model_def = session.get_model_def(model_type) or {}
+            if _transcription_only(model_def):
+                continue
             media_type = _classify_media_type(model_def, meta)
             caps = _capabilities_for(model_def, meta)
             editor = _editor(model_def, meta)
@@ -918,7 +926,7 @@ class StudioService:
     def model_schema(self, model_type: str) -> dict[str, Any]:
         session = self._session()
         model_def = session.get_model_def(model_type)
-        if model_def is None:
+        if model_def is None or _transcription_only(model_def):
             raise KeyError(f"Unknown model_type: {model_type}")
         defaults = session.get_default_settings(model_type)
         loras = [] if model_def.get("no_lora") else list(session.list_loras(model_type).get("loras") or [])
@@ -987,6 +995,10 @@ class StudioService:
         audio = _classify_media_type(model_def, model_def.get("metadata") or {}) in ("audio", "speech")
         drama = audio and (model_def.get("audio_prompt_type_custom_option") or {}).get("label") == "Remove Unexpected Words"
         if audio:
+            for field in fields:
+                choices = field.get("choices") or []
+                if choices and all(isinstance(x, (tuple, list)) and len(x) == 2 and type(x[1]) is int for x in choices):
+                    field["type"] = "integer"
             # ZONOS3 Mini passes top_k and top_p to Sampling without declaring sliders.
             zonos = "zonos3_mini" in (model_def.get("architecture"), defaults.get("model_type"),
                                       (model_def.get("metadata") or {}).get("base_model_type"))
@@ -1000,7 +1012,8 @@ class StudioService:
                 ("alt_scale", "Guidance rescale", 1, .01),
             ):
                 enabled = (model_def.get(switches[key]) or (drama and key == "alt_scale")
-                           or (zonos and key in ("top_k", "top_p")))
+                           or (zonos and key in ("top_k", "top_p"))
+                           or (key == "top_p" and model_def.get("architecture") == "fish_drama3"))
                 if enabled and key in defaults and key not in seen_custom:
                     fields.append(dict(key=key, label=label, min=0, max=maximum, step=step,
                                        type="integer" if step == 1 else "number", default=defaults[key], custom=False))
@@ -1021,6 +1034,10 @@ class StudioService:
             if key not in defaults or not supported.get(key, True):
                 continue
             field = dict(spec)
+            if audio and (key == "denoising_strength" or
+                          (key == "flow_shift" and not model_def.get("flow_shift")) or
+                          (key == "cfg_star_switch" and not model_def.get("cfg_star"))):
+                continue
             if audio and key == "guidance_scale" and model_def.get("guidance_max_phases") == 0 and not drama:
                 field["readonly"] = True
             if audio and key in seen_custom:
@@ -1045,6 +1062,37 @@ class StudioService:
             field["custom"] = False
             fields.append(field)
 
+        if audio:
+            cache_choices = [("None", "")]
+            if model_def.get("spectrum_cache"):
+                cache_choices.append(("Spectrum Feature Forecasting", "spectrum"))
+            thresholds = model_def.get("skip_steps_multiplier_choices")
+            if model_def.get("first_block_cache") and thresholds:
+                cache_choices.append(("First Block Cache", "first_block"))
+                fields.append(dict(key="skip_steps_multiplier", label=model_def.get("skip_steps_multiplier_label") or "First Block Cache threshold",
+                                   type="number", choices=thresholds, custom=False, default=defaults.get("skip_steps_multiplier")))
+            if len(cache_choices) > 1:
+                fields.extend([
+                    dict(key="skip_steps_cache_type", label="Step skipping", type="string", choices=cache_choices,
+                         description="Skipping steps can reduce quality. Keep an initial warmup.",
+                         custom=False, default=defaults.get("skip_steps_cache_type") or ""),
+                    dict(key="skip_steps_start_step_perc", label="Start skipping at (%)", type="integer",
+                         min=0, max=100, step=1, custom=False, default=defaults.get("skip_steps_start_step_perc")),
+                ])
+            native = extra_settings.iter_defs(model_def)
+            for field in fields:
+                if field["custom"] or field.get("readonly"):
+                    continue
+                key = field["key"]
+                if key in native:
+                    spec = native[key]
+                    field.update(min=spec.min, max=spec.max, step=spec.step)
+                if key == "pause_seconds":
+                    field.update(max=2, step=.05)
+                if key == "sample_solver" and not field["default"] and model_def.get("architecture") == "ace_step_v1":
+                    field["default"] = "euler"
+                if key == "num_inference_steps" and model_def.get("architecture") == "ace_music_v1_flash":
+                    field["min"] = 2
         return fields
 
     # Universal Adaptation ---------------------------------------------------------------------------------------------------
@@ -1600,6 +1648,8 @@ class StudioService:
         model_def = session.get_model_def(model_type)
         if model_def is None:
             raise ValueError(f"Unknown model_type: {model_type}")
+        if _transcription_only(model_def):
+            raise ValueError("Transcription models cannot generate speech.")
         defaults = session.get_default_settings(model_type)
         meta = model_def.get("metadata") or {}
         media_type = _classify_media_type(model_def, meta)
@@ -1955,12 +2005,22 @@ class StudioService:
         if not is_audio:
             apply_media_flag_defaults(settings, model_def)
         else:
+            if task_name == "Sound effects" and caps["music"]:
+                raise ValueError("Use Music or Audio variation for this model.")
+            if task_name in ("Music", "Audio variation", "Sound effects") and media_type != "audio":
+                raise ValueError("Choose an audio model.")
+            if task_name in ("Text to speech", "Voice reference") and media_type != "speech":
+                raise ValueError("Choose a speech model.")
             controls = _audio_controls(model_def)
             flag = controls["option"].get("flag")
             raw = payload.get("audio_prompt_type")
             implied = settings.get("audio_prompt_type", defaults.get("audio_prompt_type", controls["default"])) or ""
             if raw is None:
                 raw = str(implied)
+                if task_name == "Text to speech" and not attachments.get("audio_guide"):
+                    plain = next((c for c in controls["sources"] if not c["slots"]), None)
+                    if plain:
+                        raw = plain["code"] + (flag if flag and flag in raw else "")
                 if attachments.get("audio_guide") and "A" not in raw:
                     raw = next((c["code"] for c in controls["sources"] if "A" in c["code"]), raw)
                     if flag and flag in implied:
@@ -1978,10 +2038,16 @@ class StudioService:
                 if not attachments.get(slot):
                     raise ValueError(f"Add {label}.")
                 settings[slot] = attachment_path(slot, attachments[slot])
+                if model_def.get("architecture") == "minimax_h3_tts_ref2va_pruned":
+                    duration = self._probe_media_meta(Path(settings[slot])).get("duration_s")
+                    if duration is None or duration < 2:
+                        raise ValueError(f"{label} must be at least 2 seconds long.")
             modes = controls["modes"]
             mode = payload.get("model_mode")
             if mode is None:
-                mode = settings.get("model_mode", defaults.get("model_mode", modes.get("default")))
+                mode = settings.get("model_mode", defaults.get("model_mode"))
+                if mode is None:
+                    mode = modes.get("default")
             if modes or payload.get("model_mode") is not None:
                 allowed = [c[1] if isinstance(c, (list, tuple)) else c for c in modes.get("choices", [])]
                 if str(mode) not in map(str, allowed):
@@ -2117,6 +2183,31 @@ class StudioService:
             # Share WanGP's GPU coordination while keeping Studio's form isolated.
             # Deep-copy: nested dicts must not be shared with the live WanGP form.
             state = dict(copy.deepcopy(session._state), active_form="add", model_type=model_type, all_settings={model_type: inputs})
+            if payload.get("song_draft"):
+                if payload.get("task_name") != "Music" or not _music_model(model_def, model_def):
+                    raise ValueError("Choose a Music model to draft a song.")
+                # Music handlers normally instruct Enhance to return lyrics only.
+                # Keep the shared model definition intact for ordinary Enhance.
+                song = dict(model_def, text_prompt_enhancer_max_tokens=1024,
+                            text_prompt_enhancer_instructions=(
+                                "Write an original song matching the idea and any style hints. "
+                                "First line: Style: followed by genre, mood, BPM, instruments and vocal sound in English. "
+                                "Then write [Verse] and [Chorus] on separate lines each followed by short singable "
+                                "lines in the requested language or the language of the idea. For instrumental "
+                                "requests write only [Instrumental] after the style line. No commentary or markdown."))
+                brief = f"Idea: {prompt}\nStyle hints: {inputs.get('alt_prompt') or ''}"
+                outputs = host.exec_prompt_enhancer_engine(
+                    state, model_type, song, "T", [brief], [None], None, False, True,
+                    inputs.get("seed", -1), WangpProgress(), -1,
+                    enhancer_kwargs={"duration_seconds": inputs.get("duration_seconds")})
+                raw = outputs[0][0] if outputs and outputs[0] else ""
+                first, _, lyrics = (raw or "").strip().partition("\n")
+                style = re.sub(r"^style\s*:\s*", "", first, flags=re.I).strip()
+                lyrics = lyrics.strip()
+                if not style or style == first or not (lyrics.lower() == "[instrumental]" or all(
+                        re.search(rf"(?im)^\[{tag}(?: \d+)?\]\s*[^\s\[]", lyrics) for tag in ("Verse", "Chorus"))):
+                    raise ValueError("Enhance returned an incomplete song. Try a simpler idea or retry.")
+                return {"prompt": lyrics, "alt_prompt": style}
             result, _, _ = host.enhance_prompt(
                 state, prompt, inputs.get("alt_prompt", ""), mode,
                 inputs["multi_images_gen_type"], inputs["multi_prompts_gen_type"], inputs.get("overrides", ""),
@@ -2234,6 +2325,12 @@ class StudioService:
             if media_type in ("audio", "speech"):
                 sources = {key: value for key, value in sources.items() if settings.get(key)}
                 sources["audio_task"] = payload.get("task_name")
+                if settings.get("duration_seconds") is not None:
+                    sources["audio_duration"] = settings["duration_seconds"]
+                # Native export strips undeclared sampling sliders and DramaBox guidance.
+                sources["audio_fields"] = {k: settings[k] for k in (
+                    "top_k", "top_p", "guidance_scale", "audio_guidance_scale", "alt_scale"
+                ) if k in settings}
             if payload.get("task_name") in EDIT_TASKS:
                 sources = {"edit_task": payload["task_name"], "image_refs": payload["attachments"]["image_refs"],
                            "edit_size": payload.get("edit_size", "source")}
@@ -2873,10 +2970,23 @@ class StudioService:
                 attachments[slot] = self._restore_source(path, sources.get(slot) or raw.get(slot), expected)
         duration_s = None
         if media_type in ("audio", "speech"):
-            fields = {field["key"]: raw[field["key"]] for field in self._model_fields(model_def, saved)
-                      if not field["custom"] and not field.get("readonly") and field["key"] in raw}
+            local = sources.get("audio_fields")
+            recorded = {**(local if isinstance(local, dict) else {}), **raw}
+            fields = {field["key"]: recorded[field["key"]] for field in self._model_fields(model_def, saved)
+                      if not field["custom"] and not field.get("readonly") and field["key"] in recorded}
             fields.update(raw.get("custom_settings") or {})
-            duration_s = saved.get("duration_seconds")
+            # H3 exports the frame-aligned result, which can be off the input slider grid.
+            duration_s = sources.get("audio_duration", saved.get("duration_seconds"))
+            slider = model_def.get("duration_slider")
+            if slider and duration_s is not None:
+                try:
+                    low, high = float(slider["min"]), float(slider["max"])
+                    duration_s = min(high, max(low, float(duration_s)))
+                    if slider.get("increment"):
+                        step = float(slider["increment"])
+                        duration_s = round(low + step * round((duration_s - low) / step), 8)
+                except (TypeError, ValueError, OverflowError):
+                    duration_s = slider.get("default")
             values.update(audio_prompt_type=audio_flags, model_mode=saved.get("model_mode"),
                           alt_prompt=saved.get("alt_prompt"), audio_scale=saved.get("audio_scale"))
         if media_type == "video" and saved.get("video_length"):

@@ -21,6 +21,7 @@ ASSET = re.compile(r"(?:js|css)/[\w.-]+\.(?:js|css)|[\w.-]+\.(?:svg|png|webp|ico
 
 
 class GenerateRequest(BaseModel):
+    song_draft: bool = False
     audio_prompt_type: str | None = None
     model_mode: str | int | None = None
     alt_prompt: str | None = Field(default=None, max_length=20000)

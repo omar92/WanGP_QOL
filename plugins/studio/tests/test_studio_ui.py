@@ -57,6 +57,12 @@ class StudioBrowserTests(TestCase):
                                          duration_slider=dict(min=5, max=240, default=20, increment=1),
                                          audio_prompt_type_sources={"selection":["","A","B","AB"]}, audio_scale_name="Source strength",
                                          model_modes=dict(choices=[("Compose",0),("Instrumental",3)], default=0))
+        if self._testMethodName == "test_music":
+            song["media_inputs"] = {"custom_file": {"required": True, "audio_prompt_type": "1"}}
+            definitions["music_demo"]["custom_guide"] = dict(file_types=[".abc"], audio_prompt_type="1")
+            definitions["music_demo"]["audio_prompt_type_sources"]["selection"].append("1")
+            definitions["music_demo"]["custom_settings"] = [
+                dict(id="save_score", type="dropdown", label="Save score", default=0, choices=[("Off", 0), ("ABC", 1)])]
         if self._testMethodName == "test_audio_switch":
             for key, seconds, strength in (("stable_demo", 60, .9), ("voice_demo", 0, .5)):
                 meta = dict(song, model_type=key, name="Speech" if key == "voice_demo" else "Effects")
@@ -65,7 +71,12 @@ class StudioBrowserTests(TestCase):
                     duration_slider=dict(min=0, max=120, increment=.5, default=seconds),
                     audio_prompt_type_sources=dict(selection=["", "AE", "AI", "AC"]),
                     audio_scale_name="Edit Noise Level")
-            definitions["voice_demo"].update(alt_prompt=dict(label="Voice instruction"),
+            definitions["stable_demo"]["custom_settings"] = [
+                dict(id="inpaint_start_seconds", type="float", default=0.0),
+                dict(id="inpaint_end_seconds", type="float", default=10.0)]
+            definitions["voice_demo"]["metadata"]["base_model_type"] = "minimax_h3_tts_ref2va_pruned"
+            definitions["voice_demo"].update(inference_steps=False, spectrum_cache=True, first_block_cache=True,
+                skip_steps_multiplier_choices=[("Balanced", .08), ("High", .1)], alt_prompt=dict(label="Voice instruction"),
                 model_modes=dict(label="Language", choices=[("Auto","auto"),("English","en")], default="auto"))
             session.get_default_settings.side_effect = lambda key: dict(
                 audio_scale=.9 if key == "stable_demo" else .5, negative_prompt="noise",
@@ -507,12 +518,36 @@ class StudioBrowserTests(TestCase):
             page.evaluate("key => selectModel(key)", key)
             self.assertEqual(page.input_value("#audio-duration"), duration)
             self.assertEqual(page.input_value("#audio-strength"), strength)
+            if key == "stable_demo":
+                if page.locator(".workspace.inspector-collapsed").count():
+                    page.click("#inspector-toggle")
+                timing = page.locator('[data-key="inpaint_end_seconds"] input')
+                self.assertTrue(timing.is_hidden())
+                page.select_option("#audio-source", "AI")
+                page.click("#tier3-fields details:not([open]) summary")
+                timing.fill("6")
+                timing.press("Tab")
+                self.assertEqual(page.evaluate("generationPayload().advanced_overrides.inpaint_end_seconds"), 6)
+                page.select_option("#audio-source", "AE")
+                self.assertTrue(timing.is_hidden())
+                self.assertNotIn("inpaint_end_seconds", page.evaluate("generationPayload().advanced_overrides"))
             page.locator("#audio-strength").press("Home")
             self.assertEqual(page.evaluate("generationPayload().audio_scale"), 0)
             page.fill("#audio-duration", "")
             self.assertNotIn("audio_duration", page.evaluate("generationPayload()"))
         page.click(".mode-tab[data-mode=speech]")
         page.wait_for_function("!state.loadingProfiles && state.activeModel === 'voice_demo'")
+        self.assertIn("Speaker 1:", page.inner_text("#audio-help"))
+        page.click("#tier3-fields details:not([open]) summary")
+        self.assertTrue(page.is_hidden("#t3-skip_steps_multiplier"))
+        page.select_option("#t3-skip_steps_cache_type", "first_block")
+        page.select_option("#t3-skip_steps_multiplier", "0.1")
+        page.fill("#t3-skip_steps_start_step_perc", "30")
+        page.locator("#t3-skip_steps_start_step_perc").press("Tab")
+        page.select_option("#t3-skip_steps_cache_type", "spectrum")
+        self.assertNotIn("skip_steps_multiplier", page.evaluate("generationPayload().advanced_overrides"))
+        page.select_option("#t3-skip_steps_cache_type", "first_block")
+        self.assertNotIn("steps", page.inner_text("#profile-summary"))
         page.fill("#prompt-input", "Hello")
         self.assertTrue(page.is_disabled("#generate-btn"))
         page.fill("#music-style", "Warm and slow")
@@ -521,9 +556,67 @@ class StudioBrowserTests(TestCase):
         page.fill("#neg-prompt-input", "")
         request, settings = self.submit_image()
         self.assertEqual(request["audio_duration"], 0)
+        self.assertEqual(settings["skip_steps_multiplier"], .1)
+        self.assertEqual(settings["skip_steps_start_step_perc"], 30)
         self.assertEqual(settings["negative_prompt"], "")
         self.assertEqual(settings["model_mode"], "en")
         self.assertEqual(settings["alt_prompt"], "Warm and slow")
+        import wave
+        with wave.open(str(self.service.outputs_dir() / "voice.wav"), "wb") as wav:
+            wav.setparams((1, 2, 16000, 0, "NONE", "NONE"))
+            wav.writeframes(bytes(64000))
+        page.reload()
+        page.click(".mode-tab[data-mode=speech]")
+        page.locator(".media-card", has_text="voice.wav").click(button="right")
+        self.history_action("Use as audio reference")
+        page.wait_for_function("state.attachments.audio_guide?.path === 'voice.wav'")
+        self.assertEqual(page.input_value("#task"), "Voice reference")
+        self.assertFalse(self.errors)
+
+    def test_song_tools(self):
+        page = self.page
+        self.service._watch_job = Mock()
+        page.click(".mode-tab[data-mode=audio]")
+        page.click("#song-tools summary", timeout=5000)
+        self.assertTrue(page.is_disabled("#song-write"))
+        self.assertEqual(page.locator("#song-cards button").count(), 8)
+        page.click("#song-cards button:text-is('Egyptian pop')")
+        page.fill("#music-style", page.input_value("#music-style") + ", flute")
+        for label in ("Happy", "Fast", "Slow", "Female"):
+            page.click(f"#song-chips button:text-is('{label}')")
+        style = page.input_value("#music-style")
+        self.assertIn("oud", style)
+        self.assertIn("flute, happy, 70 BPM, female vocals", style)
+        self.assertNotIn("145 BPM", style)
+        page.fill("#song-idea", "Coming home")
+        draft = dict(prompt="[Verse]\nHome\n[Chorus]\nHere", alt_prompt="pop, flute")
+        self.service.enhance = Mock(return_value=draft)
+        page.click("#song-write")
+        page.wait_for_function("$('music-style').value === 'pop, flute'", timeout=5000)
+        sent = self.service.enhance.call_args.args[0]
+        self.assertTrue(sent["song_draft"])
+        self.assertEqual(sent["prompt"], "Coming home")
+        self.assertEqual(sent["task_name"], "Music")
+        page.click("#song-tools summary")
+        request, settings = self.submit_image()
+        for key, value in draft.items():
+            self.assertEqual(request[key], value)
+            self.assertEqual(settings[key], value)
+
+    def test_music_picker_filters(self):
+        page = self.page
+        page.click("#model-picker-btn")
+        page.fill("#model-search-input", "demo")
+        page.click('[data-close-dialog="model-picker"]')
+        page.click(".mode-tab[data-mode=audio]")
+        page.wait_for_function("state.activeModel === 'music_demo'")
+        page.click("#model-picker-btn")
+        self.assertEqual(page.input_value("#model-search-input"), "")
+        page.check("#favorites")
+        page.get_by_role("button", name="Clear filters", exact=True).click()
+        self.assertFalse(page.is_checked("#favorites"))
+        page.locator("#model-list .model-card", has_text="Music with voice").click()
+        self.assertFalse(self.errors)
 
     def test_music(self):
         page = self.page
@@ -531,7 +624,13 @@ class StudioBrowserTests(TestCase):
         page.click(".mode-tab[data-mode=audio]")
         page.wait_for_function("state.activeModel === 'music_demo'")
         self.assertEqual(page.input_value("#task"), "Music")
+        if page.locator(".workspace.inspector-collapsed").count():
+            page.click("#inspector-toggle")
+        page.locator('#tier3-fields select').select_option("1", timeout=5000)
         page.select_option("#audio-mode", "3")
+        page.select_option("#audio-source", "1")
+        self.assertTrue(page.is_visible('[data-attach-slot="custom_guide"]'))
+        self.assertTrue(page.is_disabled("#generate-btn"))
         page.select_option("#audio-source", "B")
         self.assertTrue(page.is_visible('[data-attach-slot="audio_guide2"]'))
         self.assertFalse(page.is_visible("#audio-strength"))
@@ -547,6 +646,8 @@ class StudioBrowserTests(TestCase):
         page.fill("#audio-duration", "31")
         request, settings = self.submit_image()
         self.assertNotIn("negative_prompt", request)
+        self.assertEqual(request["advanced_overrides"]["save_score"], 1)
+        self.assertEqual(settings["custom_settings"]["save_score"], 1)
         self.assertEqual(settings["model_mode"], 3)
         self.assertEqual(request["audio_duration"], 31)
         self.assertEqual(settings["duration_seconds"], 31)
