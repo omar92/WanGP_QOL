@@ -1749,6 +1749,21 @@ class StudioTests(TestCase):
             self.assertEqual(locked["video_length"], 49)
             self.assertEqual(locked["video_length_locked"], 49)
 
+    def test_music_parameters(self):
+        from plugins.studio.service import _classify_media_type
+        meta = dict(main_output=["audio"], name="Voice in song")
+        md = dict(metadata=meta, alt_prompt={"label":"Music Style"}, no_lora=True,
+                  audio_prompt_type_sources={"selection":["0","A"]}, duration_slider={"min":5,"max":60})
+        self.assertEqual(_classify_media_type(md, meta), "audio")
+        self.assertEqual(_classify_media_type({}, dict(main_output=["audio"], name="media sounds")), "audio")
+        self.session.get_model_def.return_value = md
+        payload = dict(model_type="song", task_name="Music", prompt="Lyrics", alt_prompt="Jazz", audio_duration=20)
+        with patch("plugins.studio.service.threading.Thread"):
+            self.service.generate(payload)
+            self.assertEqual(self.session.submit_task.call_args.args[0]["audio_prompt_type"], "0")
+            with self.assertRaises(ValueError):
+                self.service.generate(dict(payload, audio_duration=90))
+
     def test_video_cut(self):
         import time
         from shared.utils.media_settings import has_wangp_settings, read_media_settings

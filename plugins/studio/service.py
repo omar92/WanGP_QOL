@@ -196,6 +196,13 @@ def _snap16(value: float) -> int:
     return max(64, int(round(value / 16.0)) * 16)
 
 
+def _music_model(md, meta):
+    alt = md.get("alt_prompt")
+    label = alt.get("label", "") if isinstance(alt, dict) else ""
+    return bool((meta.get("capabilities") or {}).get("text_to_music")
+                or re.search(r"music (caption|style)|genres / tags", label, re.I))
+
+
 def _classify_media_type(model_def: dict[str, Any], metadata: dict[str, Any]) -> str:
     main_output = [str(x).lower() for x in (metadata.get("main_output") or ())]
     if any(kind in ("3d", "mesh") for kind in main_output):
@@ -211,7 +218,10 @@ def _classify_media_type(model_def: dict[str, Any], metadata: dict[str, Any]) ->
                 model_def.get("description"),
             )
         )
-        if any(tok in text for tok in ("tts", "speech", "voice", "chatterbox", "kokoro", "dia", "cosyvoice", "f5", "orpheus")):
+        if _music_model(model_def, metadata):
+            return "audio"
+        if (metadata.get("capabilities") or {}).get("text_to_speech") or re.search(
+                r"(?<![a-z0-9])(tts|speech|voice|chatterbox|kokoro|dia|cosyvoice|f5|orpheus)(?![a-z])", text):
             return "speech"
         return "audio"
     if "image" in main_output and "video" not in main_output:
@@ -600,6 +610,10 @@ def _capabilities_for(model_def: dict[str, Any], metadata: dict[str, Any]) -> di
         "source_video": video.get("continue", "V" in flags),
         "ref_images": image.get("reference", False),
         "single_reference": image.get("single_reference", False),
+        "music": media_type == "audio" and _music_model(model_def, metadata),
+        "music_text": media_type == "audio" and _music_model(model_def, metadata) and
+                      (not audio or "" in audio or "0" in audio),
+        "audio_scale": bool(model_def.get("audio_scale_name")),
         "audio_drive": any("A" in choice for choice in audio),
         "loras": not model_def.get("no_lora"),
     }
@@ -696,7 +710,7 @@ def _preset_catalog(session, model, defaults, loras):
                 status = "installed" if local in installed else (
                     "download" if file.startswith(("http:", "https:")) else "missing")
                 files.append(dict(file=local, multiplier=weight, status=status))
-            prompts = {key: content[key] for key in ("prompt", "negative_prompt")
+            prompts = {key: content[key] for key in ("prompt", "negative_prompt", "alt_prompt")
                        if isinstance(content.get(key), str) and content[key].strip()}
             values = {k: v for k, v in content.items()
                       if (k in defaults or k in {"merge_loras", "custom_sigmas", "num_inference_steps2",
@@ -813,6 +827,7 @@ class StudioService:
                     "model_type": model_type,
                     "name": meta.get("name") or model_type,
                     "media_type": media_type,
+                    "duration_slider": model_def.get("duration_slider") if media_type in ("audio", "speech") else None,
                     "family": meta.get("family") or "",
                     "family_label": meta.get("family_label") or meta.get("family") or "",
                     "base_model_type": meta.get("base_model_type") or "",
@@ -1847,6 +1862,30 @@ class StudioService:
             settings["custom_settings"] = {**custom_defaults, **custom_overrides}
 
         apply_media_flag_defaults(settings, model_def)
+        if media_type in ("audio", "speech"):
+            slider = model_def.get("duration_slider")
+            if slider and payload.get("audio_duration") is not None:
+                duration = float(payload["audio_duration"])
+                if not float(slider["min"]) <= duration <= float(slider["max"]):
+                    raise ValueError("Audio duration outside the selected model range.")
+                settings["duration_seconds"] = duration
+            if media_type == "audio":
+                choices = _declared_choice_values(model_def.get("audio_prompt_type_sources"))
+                guided = bool(settings.get("audio_guide"))
+                if payload.get("task_name") == "Audio variation" and not guided:
+                    raise ValueError("Choose a source recording.")
+                if payload.get("task_name") == "Music" and not caps["music_text"]:
+                    raise ValueError("This model cannot compose music from text.")
+                if caps["music"]:
+                    settings["alt_prompt"] = payload.get("alt_prompt") or settings.get("alt_prompt", "")
+                    if not settings["prompt"]:
+                        raise ValueError("Enter lyrics or [Instrumental].")
+                if guided and "A" in choices:
+                    settings["audio_prompt_type"] = "A"
+                elif not guided:
+                    settings["audio_prompt_type"] = "0" if "0" in choices else ""
+                if guided and caps["audio_scale"] and payload.get("audio_scale") is not None:
+                    settings["audio_scale"] = payload["audio_scale"]
         settings["seed"] = int(payload.get("seed") if payload.get("seed") is not None else -1)
         if payload.get("task_name") in {
             "AI Edit", "Character Swap", "Style Transfer", "Edit with references", "Image to image",
@@ -2588,7 +2627,8 @@ class StudioService:
             else:
                 task = "Text to video"
         elif media_type == "audio":
-            task = "Audio variation" if (has_src("audio_guide") or "A" in audio_flags) else "Text to audio"
+            task = "Audio variation" if (has_src("audio_guide") or "A" in audio_flags) else (
+                "Music" if caps["music"] else "Sound effects")
         elif media_type == "speech":
             task = "Voice reference" if (has_src("audio_guide") or "A" in audio_flags) else "Text to speech"
         else:
@@ -2622,6 +2662,9 @@ class StudioService:
             if task != "AI Upscale" and task not in EDIT_TASKS and (has_src(slot) or (task == "Inpaint" and slot in ("image_guide", "image_mask"))):
                 attachments[slot] = self._restore_source(path, sources.get(slot) or raw.get(slot), expected)
         duration_s = None
+        if media_type in ("audio", "speech"):
+            duration_s = saved.get("duration_seconds")
+            values.update(alt_prompt=saved.get("alt_prompt"), audio_scale=saved.get("audio_scale"))
         if media_type == "video" and saved.get("video_length"):
             fps = float(model_def.get("fps") or 16)
             values["video_length"] = int(saved["video_length"])

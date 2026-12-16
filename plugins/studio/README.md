@@ -65,7 +65,7 @@ When you drop a file without targeting a slot, Studio first looks for an input o
 |---|---|
 | Image | A guide, reference or frame slot takes priority. In Inpaint, a second image can supply the mask. With no matching slot, Studio opens **Animate an image** in Video, **Image to 3D** in 3D when supported, or **AI Edit** / **Edit with references**. |
 | Video | Uses the guide or continuation slot. Otherwise Studio tries **Edit a video**, then **Extend a video**. |
-| Audio | Uses the current audio slot. Otherwise Studio selects **Voice reference**, **Audio variation** or **Audio-driven video** according to mode and support. |
+| Audio | **Music** (lyrics or [Instrumental] plus a Music style field, duration where the model allows), **Sound effects** and **Audio variation** (source-audio strength) are separate tasks. Uses the current audio slot. Otherwise Studio selects **Voice reference**, **Audio variation** or **Audio-driven video** according to mode and support. |
 
 After an automatic switch, hover over the notification to keep it open. Depending on the input and available tasks, choose **Edit with refs**, **Inpaint**, **AI Upscale**, **Animate**, **Ref to video**, **Extend instead** or **Edit instead** to reuse that file immediately.
 

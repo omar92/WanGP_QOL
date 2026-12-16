@@ -4,6 +4,12 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.43.0 (2026-12-16)
+
+- Music is now a first-class Audio task: music models are detected by declared capability or music-style prompt, with separate Music, Sound effects and Audio variation routing instead of falling into Speech.
+- Added lyrics plus Music style fields, model-range duration control and source-audio strength for variations, with backend validation and Recreate restoring duration, style and strength.
+- Added backend and browser regressions for music classification, parameters and queued settings. Finished and committed by Syl after Codex hit its usage limit mid-phase; no real music generation run yet.
+
 ## v0.42.0 (2026-12-16)
 
 - Added export presets, optional CRF, encoder checks and Recreate. Original download remains unchanged.

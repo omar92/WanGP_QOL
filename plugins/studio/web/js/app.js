@@ -248,11 +248,11 @@ const tasks = {
     ['Inpaint', ['image_guide', 'image_mask'], []],
     ['Outpaint image', ['image_guide'], []],
   ],
-  audio: [['Text to audio', [], []], ['Audio variation', ['audio_guide'], []]],
+  audio: [['Music', [], []], ['Sound effects', [], []], ['Audio variation', ['audio_guide'], []]],
   speech: [['Text to speech', [], []], ['Voice reference', ['audio_guide'], []]],
   '3d': [['Image to 3D', ['image_refs'], []], ['Text to 3D', [], []]],
 };
-const draftFields = ['image-framing','editor-size','editor-strength','prompt-input', 'neg-prompt-input', 'aspect-select', 'res-tier-select',
+const draftFields = ['music-style','audio-duration','audio-strength','image-framing','editor-size','editor-strength','prompt-input', 'neg-prompt-input', 'aspect-select', 'res-tier-select',
   'duration-select', 'duration-custom', 'quality-select', 'seed-input', 'batch-select',
   'extend-keep-frames', 'video-edit-mode', 'video-edit-strength',
   'outpaint-ratio', 'outpaint-anchor', 'outpaint-top', 'outpaint-bottom', 'outpaint-left', 'outpaint-right'];
@@ -731,6 +731,8 @@ function addReference(item, replace = null) {
 function modelCompatibility(model) {
   const caps = model.capabilities;
   const missing = [];
+  if (task[0] === 'Music' && !caps.music_text) missing.push('Choose a music composer');
+  if (task[0] === 'Sound effects' && caps.music) missing.push('Use Music');
   if (editKind() && !caps[editKind()]) missing.push('Does not support ' + task[0]);
   if (task[0] === 'Text to image' && caps.character_swap) missing.push('Use Character Swap');
   if (task[0] === 'Text to 3D' && caps.ref_images) missing.push('Image reconstruction model');
@@ -883,8 +885,13 @@ const TASK_GROUPS = {
 
 function setMode(mode, name, restoredDraft) {
   saveDraft();
+  if (name === 'Text to audio') name = 'Sound effects';
   task = tasks[mode].find(t => t[0] === name) || tasks[mode][0];
-  const options = tasks[mode].filter((t) => t[1].every(slot => {
+  const options = tasks[mode].filter(t => {
+    if (t[0] === 'Music') return modelsForMode(mode).some(m => m.capabilities.music_text);
+    if (t[0] === 'Sound effects') return modelsForMode(mode).some(m => !m.capabilities.music);
+    return true;
+  }).filter((t) => t[1].every(slot => {
     const capability = slotCapKey(slot, t);
     return modelsForMode(mode).some(model => model.capabilities[capability]);
   }));
@@ -915,7 +922,7 @@ function setMode(mode, name, restoredDraft) {
   $('task').value = task[0];
   undoEnhancement = null;
   $('undo-enhance').classList.add('hidden');
-  const draft = restoredDraft || drafts[task[0]];
+  const draft = restoredDraft || drafts[task[0]] || (task[0] === 'Sound effects' && drafts['Text to audio']);
   state.restored = draft?.restored;
   if (isUpscale()) restoreUpscale(draft?.upscale);
   state.referenceMode = draft?.referenceMode || '';
@@ -1070,6 +1077,9 @@ function outputRequest() {
     resolution_tier: $('res-tier-select').value,
     video_length: restoredFrames(),
     duration_s: effectiveDurationSeconds(),
+    ...(getActiveModelRecord()?.duration_slider && {audio_duration:Number($('audio-duration').value)}),
+    ...(getActiveModelRecord()?.capabilities.music && {alt_prompt:$('music-style').value}),
+    ...(taskName === 'Audio variation' && getActiveModelRecord()?.capabilities.audio_scale && {audio_scale:Number($('audio-strength').value)}),
     duration_mode: durMode,
   };
   if (sourceFraming() || matchSourceDurationTask()) {
@@ -1168,6 +1178,11 @@ function renderReadout() {
   const readout = $('computed-readout');
   readout.classList.remove('warn');
   readout.textContent = '';
+  if (model && ['audio','speech'].includes(state.mode)) {
+    const slider = model.duration_slider;
+    readout.textContent = slider ? (slider.name || 'Duration') + ' · ' + $('audio-duration').value + ' s (approx.)' : 'Length set by model';
+    return;
+  }
   if (!model || !['image','video'].includes(state.mode)) return;
   if (editKind() && !hasInput('image_refs')) return;
   if (sourceFraming() && $('image-framing').value !== 'manual' && !hasInput(task[1][0])) {
@@ -3615,6 +3630,9 @@ async function restoreSettings(saved, item) {
     : initial['duration-select'];
   const values = {
     ...initial,
+    'music-style': saved.alt_prompt || '',
+    'audio-duration': saved.duration_s || '',
+    'audio-strength': saved.audio_scale ?? 0.5,
     'image-framing': 'manual',
     'editor-size': saved.edit_size || 'source',
     'prompt-input': saved.prompt_parts?.authored ?? saved.prompt ?? '',
@@ -3839,6 +3857,7 @@ function bindEvents() {
     inputsChanged();
     input.focus();
   };
+  $('audio-duration').oninput = renderReadout;
   $('task').onchange = () => setMode(state.mode, $('task').value);
   for (const id of draftFields) $(id).addEventListener('input', () => {
     saveDraft(); rememberWork(); renderProfileBar();
@@ -5487,6 +5506,10 @@ function applyProfile(p, keepDraft = false, reset = false) {
   const draft = restoreWork(p,reset || keepDraft);
   state.loras = state.loras.filter(l => !(p.inherited || p.files).some(f => f.file === l.file));
   if (!keepDraft) {
+    if (getActiveModelRecord()?.capabilities.music) {
+      $('music-style').value = p.prompts?.alt_prompt || '';
+      if (p.values?.duration_seconds) $('audio-duration').value = p.values.duration_seconds;
+    }
     if (sliderOwns('denoising_strength') && p.values?.denoising_strength != null) {
       $('video-edit-strength').value = p.values.denoising_strength;
       $('video-edit-strength-val').textContent = Number($('video-edit-strength').value).toFixed(2);
@@ -6169,6 +6192,19 @@ function renderTaskControls() {
   $('aspect-select').closest('.chip-control')?.classList.toggle('hidden', automatic || isOutpaintTask || isUpscale() || !!editKind() || !['video','image'].includes(state.mode));
   $('res-tier-select').closest('.chip-control').classList.toggle('hidden', automatic || isUpscale() || !!editKind() || !['video','image'].includes(state.mode));
   const model = getActiveModelRecord();
+  const music = model?.capabilities.music && state.mode === 'audio';
+  $('music-style-field').classList.toggle('hidden', !music);
+  document.querySelector('label[for="prompt-input"]').textContent = music ? 'Lyrics or [Instrumental]' : 'Prompt';
+  if (music) $('prompt-input').placeholder = 'Enter lyrics or [Instrumental]';
+  const slider = model?.duration_slider;
+  $('audio-duration-field').classList.toggle('hidden', !slider);
+  $('audio-strength-field').classList.toggle('hidden', name !== 'Audio variation' || !model?.capabilities.audio_scale);
+  if (slider) {
+    const duration = $('audio-duration');
+    $('audio-duration-label').textContent = slider.label || 'Duration (seconds)';
+    Object.assign(duration,{min:slider.min,max:slider.max,step:slider.increment || 'any'});
+    if (!duration.value || !duration.checkValidity()) duration.value = slider.default ?? slider.min;
+  }
   const fps = model?.fps || 16;
   const minF = model?.frames_minimum || 17;
   const maxF = model?.frames_maximum || 337;

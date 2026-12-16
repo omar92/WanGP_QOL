@@ -51,6 +51,11 @@ class StudioBrowserTests(TestCase):
             definitions[name] = dict(metadata=meta, model_type=name, no_lora=True, matting=name == "cutout",
                                      image_ref_choices={"choices": [["Main", "KI"], ["References", "I"]]},
                                      max_image_refs=2)
+        song = dict(model_type="music_demo", main_output=["audio"], name="Music with voice", availability={"status":"available"})
+        session.list_model_metadata.return_value.append(song)
+        definitions["music_demo"] = dict(metadata=song, no_lora=True, alt_prompt={"label":"Music Caption"},
+                                         duration_slider=dict(min=5, max=240, default=20, increment=1),
+                                         audio_prompt_type_sources={"selection":["","A"]}, audio_scale_name="Source strength")
         session.get_model_def.side_effect = definitions.get
         self.service = StudioService(session_override=session, outputs_dir_override=str(root))
         self.session = session
@@ -397,6 +402,24 @@ class StudioBrowserTests(TestCase):
         self.assertEqual([spec[k] for k in ("x","width","height","output_height")], [16,64,64,48])
         page.locator(".media-card", has_text="-trim-").wait_for()
         self.assertFalse(self.errors)
+
+    def test_music(self):
+        page = self.page
+        self.service._watch_job = Mock()
+        page.click(".mode-tab[data-mode=audio]")
+        page.wait_for_function("state.activeModel === 'music_demo'")
+        self.assertEqual(page.input_value("#task"), "Music")
+        page.fill("#music-style", "Soft piano")
+        page.fill("#prompt-input", "[Instrumental]")
+        page.fill("#audio-duration", "31")
+        request, settings = self.submit_image()
+        self.assertEqual(request["audio_duration"], 31)
+        self.assertEqual(settings["duration_seconds"], 31)
+        self.assertEqual(settings["alt_prompt"], "Soft piano")
+        self.assertEqual(settings["prompt"], "[Instrumental]")
+        page.click(".mode-tab[data-mode=video]")
+        page.click(".mode-tab[data-mode=audio]")
+        self.assertEqual(page.input_value("#music-style"), "Soft piano")
 
     def test_video_export(self):
         page = self.page

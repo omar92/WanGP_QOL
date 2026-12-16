@@ -86,6 +86,9 @@
       <output id="fixed-prompt" class="muted" hidden></output>
       <div class="prompt-row">
         <div class="prompt-inputs">
+          <label class="hidden" id="music-style-field">Music style
+            <textarea id="music-style" rows="2" placeholder="Genre, instruments, mood and vocal style"></textarea>
+          </label>
           <label for="prompt-input">Prompt</label>
           <textarea id="prompt-input" rows="2" aria-autocomplete="list" aria-expanded="false" aria-controls="mention-picker" placeholder="Describe what you want to create… (Ctrl+Enter to generate)"></textarea>
           <div id="mention-picker" class="menu-popover mention-picker hidden" role="listbox" aria-label="Insert image reference"></div>
@@ -95,6 +98,10 @@
           <div id="mention-status" class="mention-status hidden" role="status"></div>
           <details id="submitted"><summary>Submitted prompt</summary><div id="submitted-text"></div></details>
           <div id="preset-prompts"></div>
+          <label id="audio-duration-field" class="hidden"><span id="audio-duration-label">Duration (seconds)</span>
+            <input type="number" id="audio-duration"></label>
+          <label id="audio-strength-field" class="hidden">Source audio strength
+            <input type="range" min="0" max="1" step="0.01" value="0.5" id="audio-strength"></label>
           <input type="text" id="neg-prompt-input" class="neg-input hidden" placeholder="Negative prompt (things to avoid)…">
         </div>
         <div class="prompt-actions">

@@ -42,7 +42,7 @@ Update the relevant row when work starts, pauses or finishes. Use **Planned**, *
 | 6 | [Enhance picture and motion together](#phase-6) | In review | 0.40.0 | [Checks and scope](CHANGELOG.md#v0400-2026-12-16) |
 | 7 | [Compare the same moment](#phase-7) | In review | 0.41.0 | [Checks and scope](CHANGELOG.md#v0410-2026-12-16) |
 | 8 | [Export a shareable copy](#phase-8) | In review | 0.42.0 | [Checks and scope](CHANGELOG.md#v0420-2026-12-16) |
-| 9 | [Make music and sound effects](#phase-9) | Planned | - | - |
+| 9 | [Make music and sound effects](#phase-9) | In review | 0.43.0 | [Music task](CHANGELOG.md#v0430-2026-12-16) - Verify a real music generation |
 | 10 | [Reuse voices and preserve scripts](#phase-10) | Planned | - | - |
 | 11 | [Put sound on a video](#phase-11) | Planned | - | - |
 | 12 | [Join clips in order](#phase-12) | Planned | - | - |
