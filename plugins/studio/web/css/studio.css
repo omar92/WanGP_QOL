@@ -1484,6 +1484,8 @@ dialog.crop-dialog { width: min(880px, 95vw); }
 #image-frame-row select { max-width: 100%; }
 #outpaint-preview-inner { background-size: 100% 100%; }
 #mask-opacity { width: 76px; }
+#pair-options { min-width:0; margin:8px 0; border:1px solid var(--border); border-radius:10px; }
+#pair-select { width:100%; margin-bottom:8px; }
 #processor-search { flex: 1; min-width: 120px; padding: 8px; }
 #upscale-form .upscale-row { align-items: center; font-size: 12px; }
 #upscale-form .field-stack:has(#upscale-cards) { min-height: 150px; }

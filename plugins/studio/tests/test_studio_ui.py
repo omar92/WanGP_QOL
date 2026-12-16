@@ -506,6 +506,19 @@ class StudioBrowserTests(TestCase):
         self.assertIn("source.mp4", page.inner_text("#upscale-target-name"))
         self.assertEqual(field.input_value(), "4")
         page.click("#upscale-dialog .icon-btn")
+        open_tool("#video-tools-menu", "Upscale resolution")
+        page.check("#pair-toggle")
+        self.assertEqual(page.input_value("#pair-select"), "rife")
+        self.assertIn("12 fps", page.inner_text("#processor-output"))
+        before = self.session.submit_media_postprocessing.call_count
+        with page.expect_response("**/api/postprocess") as both:
+            page.click("#upscale-run-btn")
+        self.assertTrue(both.value.ok, both.value.text())
+        self.assertEqual(both.value.request.post_data_json["secondary"]["process_id"], "rife")
+        self.assertEqual(self.session.submit_media_postprocessing.call_count, before + 1)
+        kwargs = self.session.submit_media_postprocessing.call_args.kwargs
+        self.assertEqual((kwargs[spatial], kwargs[temporal]), ("large4", "rife2"))
+        page.locator("#upscale-dialog").wait_for(state="hidden")
         video.clear()
         page.click("#video-tools-menu .menu-trigger")
         page.click('#video-tools-menu [data-video-action="interpolate"]')

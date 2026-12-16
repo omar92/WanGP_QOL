@@ -744,6 +744,15 @@
       <strong id="processor-output" aria-live="polite"></strong>
       <p class="muted" id="upscale-desc"></p>
       <div id="upscale-params" class="tier3-fields"></div>
+      <div id="pair-row" class="hidden">
+        <label><input type="checkbox" id="pair-toggle"> <span id="pair-label"></span></label>
+        <small id="pair-note" class="muted"></small>
+        <fieldset id="pair-options" class="hidden" disabled>
+          <legend>Second processor</legend>
+          <select id="pair-select" aria-label="Second processor"></select>
+          <div id="pair-params" class="tier3-fields"></div>
+        </fieldset>
+      </div>
       <div class="section-head">
         <button type="button" class="small-btn" data-close-dialog="upscale-dialog">Cancel</button>
         <button type="submit" id="upscale-run-btn" class="primary-btn">Run</button>

@@ -4,6 +4,11 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.40.0 (2026-12-16)
+
+- Added optional combined video upscaling and interpolation, separate parameter sets and a combined estimate. Preserve the single-tool request and save both processors for Recreate.
+- Browser tests assert one queue submission. Backend tests reject duplicate types and verify both processors are recorded.
+
 ## v0.39.0 (2026-12-16)
 
 - Added a shared video crop, resize and trim editor with aspect presets, range preview, output transforms, audio handling, cancellation and optional next tasks.

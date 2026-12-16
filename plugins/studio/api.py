@@ -101,7 +101,13 @@ class DeleteBatchRequest(BaseModel):
     items: list[GalleryImage] = Field(min_length=1, max_length=200)
 
 
+class SecondaryProcessor(BaseModel):
+    process_id: str
+    parameters: dict[str, Any] = Field(default_factory=dict)
+
+
 class PostprocessRequest(BaseModel):
+    secondary: SecondaryProcessor | None = None
     path: str
     revision: str
     process_id: str

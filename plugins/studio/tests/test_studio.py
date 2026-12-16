@@ -1859,6 +1859,17 @@ class StudioTests(TestCase):
                  patch("plugins.studio.service.threading.Thread"):
                 pp = service.postprocess({"path": "vid_out.mp4", "revision": items[0]["revision"], "process_id": "lanczos"})
             self.assertEqual(pp["jobs"][0]["edit_source"], "vid_out.mp4")
+            temporal = dict(proc, id="rife", type=pp_catalog.PROCESS_TYPE_TEMPORAL_UPSAMPLING)
+            payload = dict(path=out.name, revision=items[0]["revision"], process_id="rife",
+                           secondary={"process_id":"lanczos", "parameters":{}})
+            with patch.object(pp_catalog, "find_processes", side_effect=lambda kind, key, **kw: [temporal if key == "rife" else proc]), patch.object(
+                    pp_catalog, "build_process_value", side_effect=lambda p, params: p["id"]), patch(
+                    "plugins.studio.service.threading.Thread") as thread:
+                self.assertEqual(client.post("/api/postprocess", json=payload).status_code, 200)
+                links = thread.call_args.kwargs["args"][2]
+                self.assertEqual(links["postprocess"]["secondary"]["process_id"], "lanczos")
+                payload["secondary"]["process_id"] = "rife"
+                self.assertEqual(client.post("/api/postprocess", json=payload).status_code, 400)
 
     def test_lineage_gallery_pagination_postprocess_restore_and_batch_trash(self):
         import os

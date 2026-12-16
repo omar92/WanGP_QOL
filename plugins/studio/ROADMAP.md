@@ -39,7 +39,7 @@ Update the relevant row when work starts, pauses or finishes. Use **Planned**, *
 | 3 | [Reliable video details and saving](#phase-3) | In review | 0.37.0 | [Checks and scope](CHANGELOG.md#v0370-2026-12-16) |
 | 4 | [Find and reuse the right frame](#phase-4) | In review | 0.38.0 | [Checks and scope](CHANGELOG.md#v0380-2026-12-16) |
 | 5 | [Crop, resize and trim together](#phase-5) | In review | 0.39.0 | [Checks and scope](CHANGELOG.md#v0390-2026-12-16) |
-| 6 | [Enhance picture and motion together](#phase-6) | Planned | - | - |
+| 6 | [Enhance picture and motion together](#phase-6) | In review | 0.40.0 | [Checks and scope](CHANGELOG.md#v0400-2026-12-16) |
 | 7 | [Compare the same moment](#phase-7) | Planned | - | - |
 | 8 | [Export a shareable copy](#phase-8) | Planned | - | - |
 | 9 | [Make music and sound effects](#phase-9) | Planned | - | - |

@@ -2512,6 +2512,7 @@ class StudioService:
                 "process_id": pp["process_id"],
                 "label": pp.get("label") or pp["process_id"],
                 "parameters": dict(pp.get("parameters") or {}),
+                **({"secondary": pp["secondary"]} if pp.get("secondary") else {}),
                 "source": source,
             }
         raw = read_media_settings(str(path), kind)
@@ -2891,18 +2892,11 @@ class StudioService:
         except Exception as error:
             return {"image": [], "video": [], "error": f"Could not load post-processing catalog: {error}"}
 
-    def postprocess(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def _processor_settings(self, path, kind, payload):
         from postprocessing import catalog as pp_catalog
-
-        name = str(payload.get("path") or "")
-        revision = str(payload.get("revision") or "")
-        process_id = str(payload.get("process_id") or "").strip()
-        if not process_id:
-            raise ValueError("process_id is required.")
-        path, kind = self._gallery_media(name, revision, allowed_kinds=("image", "video"))
-        session = self._session()
+        process_id = payload["process_id"]
         matches = pp_catalog.find_processes(kind, process_id, enabled_only=True)
-        if not matches or matches[0].get("type") not in (
+        if not matches or matches[0].get("status") == "disabled" or matches[0].get("type") not in (
             pp_catalog.PROCESS_TYPE_SPATIAL_UPSAMPLING, pp_catalog.PROCESS_TYPE_TEMPORAL_UPSAMPLING
         ):
             raise KeyError(f"Unknown or disabled post-process for {kind}: {process_id}")
@@ -2935,21 +2929,47 @@ class StudioService:
         if not value:
             raise ValueError(f"Invalid parameters for {process.get('label') or process_id}.")
         extra = pp_catalog.task_parameters(process, normalized)
-        is_spatial = process.get("type") == pp_catalog.PROCESS_TYPE_SPATIAL_UPSAMPLING
-        kwargs: dict[str, Any] = {
-            "spatial_upsampling": value if is_spatial else "",
-            "temporal_upsampling": value if not is_spatial else "",
-            "seed": normalized.get("seed", -1),
-            **extra,
-        }
+        return process, saved_params, value, extra, normalized.get("seed", -1)
+
+    def postprocess(self, payload: dict[str, Any]) -> dict[str, Any]:
+        from postprocessing import catalog as pp_catalog
+
+        name = str(payload.get("path") or "")
+        revision = str(payload.get("revision") or "")
+        process_id = str(payload.get("process_id") or "").strip()
+        if not process_id:
+            raise ValueError("process_id is required.")
+        path, kind = self._gallery_media(name, revision, allowed_kinds=("image", "video"))
+        session = self._session()
+        process, saved_params, value, extra, seed = self._processor_settings(path, kind, payload)
+        is_spatial = process["type"] == pp_catalog.PROCESS_TYPE_SPATIAL_UPSAMPLING
+        kwargs = {"spatial_upsampling": value if is_spatial else "",
+                  "temporal_upsampling": "" if is_spatial else value, "seed": seed, **extra}
+        secondary = payload.get("secondary")
+        pair = None
+        if secondary:
+            if kind != "video":
+                raise ValueError("Combined processing requires a video.")
+            other, params, value2, extra2, seed2 = self._processor_settings(path, kind, secondary)
+            if other["type"] == process["type"] or any(p.get("category") == "refiner" for p in (other, process)):
+                raise ValueError("Choose one upscaler and one interpolator. Run refinement separately.")
+            if extra.keys() & extra2.keys() or (seed >= 0 and seed2 >= 0 and seed != seed2):
+                raise ValueError("These processors require conflicting settings. Run them in separate passes.")
+            kwargs[other["type"]] = value2
+            kwargs.update(extra2)
+            kwargs["seed"] = seed if seed >= 0 else seed2
+            pair = {"process_id": other["id"], "parameters": params, "label": other.get("label") or other["id"]}
+        label = process.get("label") or process_id
+        if pair:
+            label += " + " + pair["label"]
         job_id = uuid.uuid4().hex
         record = {
             "id": job_id,
             "model_type": process_id,
             "edit_source": name if kind in ("image", "video") else None,
-            "model_name": process.get("label") or process_id,
+            "model_name": label,
             "media_type": kind,
-            "prompt": f"{process.get('label') or process_id}: {path.name}"[:160],
+            "prompt": f"{label}: {path.name}"[:160],
             "status": "queued",
             "phase": "queued",
             "status_text": "Queued",
@@ -2962,10 +2982,11 @@ class StudioService:
             "task": "Post-process",
             "postprocess": {
                 "process_id": process_id,
-                "label": process.get("label") or process_id,
+                "label": label,
                 "kind": kind,
                 "source": name,
                 "parameters": saved_params,
+                **({"secondary": pair} if pair else {}),
             },
         }
         with self._lock:
