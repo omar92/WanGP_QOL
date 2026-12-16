@@ -4,6 +4,10 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.50.3 (2026-12-16)
+
+- README: updated stale menu names (Tools/Recreate this/Full size) to Enhance/Load settings/Details.
+
 ## v0.50.2 (2026-12-16)
 
 - Fixed module startup and limited size checks to two visible models at once. Update badges in place.
