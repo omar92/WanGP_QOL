@@ -2213,3 +2213,6 @@ kbd {
 .ref-card-head .ref-badge { white-space:normal; overflow-wrap:anywhere; }
 
 #studio-dialog-message { white-space:pre-line; overflow-wrap:anywhere; max-height:50vh; overflow:auto; }
+
+.job-dismiss { margin-left: auto; background: none; border: none; color: inherit; opacity: .55; cursor: pointer; font-size: 15px; line-height: 1; padding: 2px 4px; }
+.job-dismiss:hover { opacity: 1; }

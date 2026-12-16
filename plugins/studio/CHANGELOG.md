@@ -4,6 +4,10 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.43.1 (2026-12-16)
+
+- Finished and failed queue cards now have a dismiss button, so individual cards can be cleared without using Clear finished. Requested by Omar during the phase 2 review.
+
 ## v0.43.0 (2026-12-16)
 
 - Music is now a first-class Audio task: music models are detected by declared capability or music-style prompt, with separate Music, Sound effects and Audio variation routing instead of falling into Speech.

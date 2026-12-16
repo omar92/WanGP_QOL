@@ -3059,6 +3059,21 @@ function renderJobs() {
       ${(elapsed || canOpen) ? `<div class="job-meta"><span>${escapeHtml(elapsed)}</span>${canOpen ? '<span class="job-open">View result →</span>' : ''}</div>` : ''}
       ${isActive ? `<div class="progress-bar"><div class="progress-fill" style="width:${Number(job.progress || 0)}%"></div></div>` : ''}
     `;
+    if (!isActive) {
+      const dismissBtn = document.createElement('button');
+      dismissBtn.type = 'button';
+      dismissBtn.className = 'job-dismiss';
+      dismissBtn.textContent = '\u00d7';
+      dismissBtn.title = 'Dismiss';
+      dismissBtn.setAttribute('aria-label', 'Dismiss this job card');
+      dismissBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        clearedJobs.add(job.id);
+        recovery.delete(job.id);
+        renderJobs();
+      });
+      card.querySelector('.job-head').appendChild(dismissBtn);
+    }
     if (canOpen) {
       card.classList.add('clickable');
       card.tabIndex = 0;
