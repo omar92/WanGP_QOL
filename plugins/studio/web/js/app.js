@@ -2533,8 +2533,6 @@ function openCardContextMenu(item, x, y) {
     const canInpaint = modelsForMode('image').some(m => m.capabilities.inpaint);
     const canOutpaint = modelsForMode('image').some(m => m.capabilities.image_outpaint);
     rows.push(
-      { head: 'Use' },
-      { label: 'Add as reference', disabled: !canAppendRef, fn: () => receiveMedia(null, item, 'image_refs', null) },
       { label: 'Animate', disabled: !canAnimate, fn: () => sendImageToTask(item, 'video', 'Animate an image', 'image_start') },
       { head: 'Edit' },
       { label: 'AI Edit', disabled: !canAiEdit, fn: () => openEditor(item, 'AI Edit') },
@@ -2544,38 +2542,51 @@ function openCardContextMenu(item, x, y) {
       { label: 'Crop & Resize', fn: () => openCropDialog(item) },
       { head: 'Enhance' },
       { label: 'Upscale & Post-Process', fn: () => openUpscaleDialog(item) },
+      { label: 'AI Upscale', fn: () => openAiUpscale(item) },
+      { head: 'Use in' },
+      { label: 'Add as reference', disabled: !canAppendRef, fn: () => receiveMedia(null, item, 'image_refs', null) },
+      { label: 'Use as end frame', fn: () => sendImageToTask(item, 'video', 'First and last frame', 'image_end', false, false) },
+      { label: 'Reference to video', fn: () => sendImageToTask(item, 'video', 'Reference to video', 'image_refs', false, true) },
+      { label: 'Turn into 3D', fn: () => sendImageToTask(item, '3d', 'Image to 3D', 'image_refs') },
     );
   } else if (item.kind === 'video') {
     rows.push(
-      { head: 'Continue' },
       { label: 'Extend', disabled: !modelsForMode('video').some(m => m.capabilities.source_video), fn: () => sendVideoToTask(item, 'Extend a video', 'video_source') },
-      { label: 'Use last frame \u2192 Animate', disabled: !modelsForMode('video').some(m => m.capabilities.start_frame), fn: () => useLastFrame(item) },
       { head: 'Edit' },
       { label: 'Edit / Restyle video', disabled: !modelsForMode('video').some(m => m.capabilities.video_edit), fn: () => sendVideoToTask(item, 'Edit a video', 'video_guide') },
+      { label: 'Remake a video', fn: () => sendVideoToTask(item, 'Remake a video', 'video_guide') },
       { label: 'Outpaint canvas', disabled: !modelsForMode('video').some(m => m.capabilities.video_outpaint), fn: () => sendVideoToTask(item, 'Outpaint a video', 'video_guide') },
       { label: 'Crop, resize & trim', fn: () => openCut(item) },
-      { label: 'Choose frame\u2026', fn: () => chooseFrame(item) },
       { head: 'Enhance' },
       { label: 'Upscale resolution', fn: () => openUpscaleDialog(item) },
       { label: 'Interpolate frames', fn: () => openUpscaleDialog(item, null, 'interpolate') },
+      { head: 'Frames' },
+      { label: 'Choose frame\u2026', fn: () => chooseFrame(item) },
+      { label: 'Animate last frame', disabled: !modelsForMode('video').some(m => m.capabilities.start_frame), fn: () => useLastFrame(item) },
+      { label: 'AI Edit last frame', fn: () => useLastFrame(item, 'ai-edit') },
     );
   } else if (item.kind === 'audio') {
     rows.push(
-      { head: 'Use' },
+      { head: 'Use in' },
       { label: 'Use as audio reference', fn: () => receiveMedia(null, item, 'audio_guide', null) },
     );
   }
   rows.push(
-    { head: 'Make again' },
+    { head: 'Load' },
     { label: 'Load settings', disabled: !canRestore, fn: () => imageAction(null, false, item) },
+    { label: 'Load with new seed', disabled: !item.settings?.model_type, fn: () => imageAction(null, true, item) },
     { label: 'Load prompt + seed', disabled: !canRemix, fn: () => reusePromptAndSeed(item) },
+    { head: 'Compare' },
+    { label: 'Compare with another\u2026', fn: () => {
+      if (compareItem?.path === item.path) { compareItem = null; preview(previewItem || item); }
+      else if (!previewItem || previewItem.path === item.path) { compareItem = item; preview(item); }
+      else { compareItem = item; preview(previewItem); }
+    }},
   );
   if (hasSource) rows.push(
-    { head: 'Source' },
-    { label: 'Show source', fn: () => showSource(item) },
     { label: 'Compare with original', disabled: !canCompareSrc, fn: () => compareWithOriginal(item) },
+    { label: 'Show source', fn: () => showSource(item) },
   );
-  rows.push({ head: 'Share' });
   if (item.kind === 'video') rows.push(
     { label: 'Export copy\u2026', fn: () => openExport(item) },
   );
@@ -3928,24 +3939,10 @@ function bindEvents() {
   });
   document.querySelectorAll('.image-actions > button[data-image-action="variation"], .image-actions > button[data-video-action="variation"]')
     .forEach(btn => btn.onclick = () => imageAction(btn, true));
-  $('preview-favorite').onclick = () => {
-    if (!previewItem) return;
-    if (!starred.delete(previewItem.path)) starred.add(previewItem.path);
-    saveJson('studio.starred', [...starred]);
-    $('preview-favorite').textContent = starred.has(previewItem.path) ? 'Remove favorite' : 'Favorite';
-    renderGallery();
-  };
   $('preview-copy-prompt').onclick = () => {
     if (previewItem?.settings?.prompt)
       navigator.clipboard.writeText(previewItem.settings.prompt).then(() => toast('Prompt copied.'));
     else toast('No prompt saved for this result.', 'error');
-  };
-  $('preview-download').onclick = () => {
-    if (!previewItem) return;
-    const a = document.createElement('a');
-    a.href = `api/file?path=${encodeURIComponent(previewItem.path)}&download=1`;
-    a.download = previewItem.name;
-    a.click();
   };
   $('compare').onclick = () => {
     closeActionMenus();
@@ -6134,6 +6131,7 @@ function setupActionMenus() {
       else if (action === 'last-frame') useLastFrame(item);
       else if (action === 'last-frame-edit') useLastFrame(item, 'ai-edit');
       else if (action === 'continue-current') continueFromHere(item, inLightbox, false);
+      else if (action === 'save-frame') saveCurrentFrame(item, inLightbox);
       else if (action === 'continue-last') continueFromHere(item, inLightbox, true);
       else if (action === 'variation') imageAction(videoBtn, true);
       else if (action === 'interpolate') openUpscaleDialog(item, null, action);
@@ -7273,6 +7271,25 @@ async function grabVideoFrame(item, fromLightbox, mode = 'animate') {
       await sendImageToTask(frame, 'video', 'Animate an image', 'image_start', false, true);
       toast(`Grabbed frame (${timestamp.toFixed(1)}s) as Start Frame.`);
     }
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+async function saveCurrentFrame(item, fromLightbox) {
+  if (!item || item.kind !== 'video') return;
+  try {
+    const videoEl = fromLightbox
+      ? $('lightbox-media').querySelector('video')
+      : [...$('preview').querySelectorAll('video')].at(-1);
+    const timestamp = videoEl && Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : 0;
+    await api('api/gallery/frame', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: item.path, revision: item.revision, timestamp }),
+    });
+    await refreshGallery();
+    toast(`Saved frame (${timestamp.toFixed(1)}s) as PNG in History.`);
   } catch (err) {
     toast(err.message, 'error');
   }

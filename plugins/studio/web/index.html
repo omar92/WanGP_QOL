@@ -372,46 +372,30 @@
               <button type="button" role="menuitem" data-image-action="viggle-turbo">Quick Edit (Viggle Turbo)</button>
               <button type="button" role="menuitem" data-image-action="Style Transfer" data-mode-required="image" data-cap-required="style_transfer">Style Transfer</button>
               <div class="menu-group-label" role="presentation">Canvas</div>
-              <button type="button" role="menuitem" data-image-action="inpaint">Inpaint (paint mask)</button>
+              <button type="button" role="menuitem" data-image-action="inpaint">Inpaint</button>
               <button type="button" role="menuitem" data-image-action="outpaint">Outpaint canvas</button>
               <button type="button" role="menuitem" data-image-action="img2img">Image to image / Control</button>
               <button type="button" role="menuitem" data-image-action="crop">Crop &amp; Resize</button>
               <div class="menu-group-label" role="presentation">Utility</div>
               <button type="button" role="menuitem" data-image-action="Remove Background" data-mode-required="image" data-cap-required="matting">Remove Background</button>
               <button type="button" role="menuitem" data-image-action="Layer Decomposition" data-mode-required="image" data-cap-required="layers">Layer Decomposition</button>
-              <div class="menu-group-label" role="presentation">Use</div>
-              <button type="button" role="menuitem" data-image-action="add-ref">Add as reference</button>
-              <button type="button" role="menuitem" data-image-action="end-frame" data-mode-required="video" data-cap-required="end_frame">Use as end frame</button>
-              <button type="button" role="menuitem" data-image-action="ref-video" data-mode-required="video" data-cap-required="ref_images">Reference to video</button>
-              <button type="button" role="menuitem" data-image-action="to-3d">Turn into 3D</button>
             </div>
           </div>
           <div class="action-menu video-only hidden" id="video-edit-menu">
             <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Edit &#9662;</button>
             <div class="menu-popover hidden" role="menu">
-              <div class="menu-group-label" role="presentation">Edit</div>
               <button type="button" role="menuitem" data-video-action="edit" data-mode-required="video" data-cap-required="video_edit">Edit / Restyle video</button>
               <button type="button" role="menuitem" data-video-action="remake" data-mode-required="video" data-cap-required="remake">Remake a video</button>
               <button type="button" role="menuitem" data-video-action="outpaint" data-mode-required="video" data-cap-required="video_outpaint">Outpaint canvas</button>
               <button type="button" role="menuitem" data-video-action="cut">Crop, resize &amp; trim</button>
-              <div class="menu-group-label" role="presentation">Frame</div>
-              <button type="button" role="menuitem" data-video-action="frames">Choose frame&hellip;</button>
-              <div class="menu-sub-wrap">
-                <button type="button" role="menuitem" aria-haspopup="menu">Current frame<span class="menu-sub-arrow">&#8250;</span></button>
-                <div class="menu-popover menu-sub hidden" role="menu">
-                  <button type="button" role="menuitem" data-video-action="grab-frame" data-mode-required="video" data-cap-required="start_frame">Animate</button>
-                  <button type="button" role="menuitem" data-video-action="continue-current">Continue from here</button>
-                  <button type="button" role="menuitem" data-video-action="grab-frame-edit" data-mode-required="image" data-cap-required="ai_edit">AI Edit</button>
-                </div>
-              </div>
-              <div class="menu-sub-wrap">
-                <button type="button" role="menuitem" aria-haspopup="menu">Last frame<span class="menu-sub-arrow">&#8250;</span></button>
-                <div class="menu-popover menu-sub hidden" role="menu">
-                  <button type="button" role="menuitem" data-video-action="last-frame" data-mode-required="video" data-cap-required="start_frame">Animate</button>
-                  <button type="button" role="menuitem" data-video-action="continue-last">Continue from here</button>
-                  <button type="button" role="menuitem" data-video-action="last-frame-edit" data-mode-required="image" data-cap-required="ai_edit">AI Edit</button>
-                </div>
-              </div>
+              <button type="button" role="menuitem" data-video-action="continue-current">Trim here &amp; Extend</button>
+            </div>
+          </div>
+          <div class="action-menu image-only hidden" id="image-enhance-menu">
+            <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Enhance &#9662;</button>
+            <div class="menu-popover hidden" role="menu">
+              <button type="button" role="menuitem" data-image-action="upscale">Upscale &amp; Post-Process</button>
+              <button type="button" role="menuitem" data-image-action="ai-upscale">AI Upscale</button>
             </div>
           </div>
           <div class="action-menu video-only hidden" id="video-enhance-menu">
@@ -421,21 +405,43 @@
               <button type="button" role="menuitem" data-video-action="interpolate">Interpolate frames</button>
             </div>
           </div>
+          <div class="action-menu image-only hidden" id="image-use-menu">
+            <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Use in &#9662;</button>
+            <div class="menu-popover hidden" role="menu">
+              <button type="button" role="menuitem" data-image-action="add-ref">Add as reference</button>
+              <button type="button" role="menuitem" data-image-action="end-frame" data-mode-required="video" data-cap-required="end_frame">Use as end frame</button>
+              <button type="button" role="menuitem" data-image-action="ref-video" data-mode-required="video" data-cap-required="ref_images">Reference to video</button>
+              <button type="button" role="menuitem" data-image-action="to-3d">Turn into 3D</button>
+            </div>
+          </div>
+          <div class="action-menu video-only hidden" id="video-frames-menu">
+            <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Frames &#9662;</button>
+            <div class="menu-popover hidden" role="menu">
+              <button type="button" role="menuitem" data-video-action="frames">Choose frame&hellip;</button>
+              <div class="menu-group-label" role="presentation">Current frame</div>
+              <button type="button" role="menuitem" data-video-action="grab-frame" data-mode-required="video" data-cap-required="start_frame">Animate current frame</button>
+              <button type="button" role="menuitem" data-video-action="grab-frame-edit" data-mode-required="image" data-cap-required="ai_edit">AI Edit current frame</button>
+              <button type="button" role="menuitem" data-video-action="save-frame">Save frame as PNG</button>
+              <div class="menu-group-label" role="presentation">Last frame</div>
+              <button type="button" role="menuitem" data-video-action="last-frame" data-mode-required="video" data-cap-required="start_frame">Animate last frame</button>
+              <button type="button" role="menuitem" data-video-action="last-frame-edit" data-mode-required="image" data-cap-required="ai_edit">AI Edit last frame</button>
+            </div>
+          </div>
           <button type="button" class="small-btn restore-image hidden" title="Load the prompt, model and settings that made this">Load settings</button>
-          <button type="button" class="small-btn remix-btn" title="Copy only prompt and seed without changing your current task">Load prompt + seed</button>
           <div class="action-menu" id="preview-more-menu">
             <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">More &#9662;</button>
             <div class="menu-popover hidden" role="menu">
-              <div class="menu-group-label" role="presentation">Make again</div>
-              <div class="menu-group-label" role="presentation">Compare</div>
+              <div class="menu-group-label" role="presentation">Load</div>
+              <button type="button" role="menuitem" data-image-action="variation" class="image-only hidden">Load with new seed</button>
+              <button type="button" role="menuitem" data-video-action="variation" class="video-only hidden">Load with new seed</button>
+              <button type="button" role="menuitem" class="remix-btn" title="Load only prompt and seed into the composer">Load prompt + seed</button>
+              <button type="button" role="menuitem" id="preview-copy-prompt">Copy prompt</button>
+              <div class="menu-group-label" role="presentation">Compare &amp; Source</div>
               <button type="button" role="menuitem" id="compare">Compare with another&hellip;</button>
               <button type="button" role="menuitem" class="compare-source-btn" title="Compare with original source">Compare with original</button>
               <button type="button" role="menuitem" class="show-source-btn" title="Jump to original source">Show source</button>
               <div class="menu-group-label" role="presentation">Share</div>
-              <button type="button" role="menuitem" id="preview-favorite">Favorite</button>
-              <button type="button" role="menuitem" id="preview-copy-prompt">Copy prompt</button>
               <button type="button" role="menuitem" data-video-action="export" class="video-only hidden">Export copy&hellip;</button>
-              <button type="button" role="menuitem" id="preview-download">Download</button>
             </div>
           </div>
           <button type="button" class="small-btn" id="inspect" disabled title="Open details">Details</button>
@@ -639,9 +645,9 @@
         <small class="video-summary muted" id="lb-video-info"></small>
         <div id="lightbox-details" class="lightbox-details"></div>
         <div class="lightbox-actions">
-          <button type="button" id="lb-remix-btn" class="primary-btn" title="Copy only prompt and seed without changing task/attachments">Reuse prompt and seed</button>
+          <button type="button" id="lb-remix-btn" class="primary-btn" title="Load only prompt and seed into the composer">Load prompt + seed</button>
           <button type="button" id="lb-copy-prompt-btn" class="small-btn">Copy prompt</button>
-          <button type="button" class="small-btn restore-image" title="Load the prompt, model and settings that made this">Recreate this</button>
+          <button type="button" class="small-btn restore-image" title="Load the prompt, model and settings that made this">Load settings</button>
           <button type="button" class="small-btn compare-source-btn" title="Compare with original source">Compare with original</button>
           <button type="button" class="small-btn show-source-btn" title="Open original source">Show source</button>
           <button type="button" class="small-btn delete-image">Delete</button>
@@ -658,7 +664,7 @@
               <button type="button" role="menuitem" data-image-action="Remove Background" data-mode-required="image" data-cap-required="matting">Remove Background</button>
               <button type="button" role="menuitem" data-image-action="edit-refs">Edit with references</button>
               <div class="menu-group-label" role="presentation">Canvas &amp; Mask</div>
-              <button type="button" role="menuitem" data-image-action="inpaint">Inpaint (paint mask)</button>
+              <button type="button" role="menuitem" data-image-action="inpaint">Inpaint</button>
               <button type="button" role="menuitem" data-image-action="outpaint">Outpaint canvas</button>
               <button type="button" role="menuitem" data-image-action="img2img">Image to image / Control</button>
               <div class="menu-group-label" role="presentation">Video &amp; 3D</div>
@@ -670,7 +676,7 @@
           <div class="action-menu image-only hidden" id="lb-image-tools-menu">
             <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Tools â–¾</button>
             <div class="menu-popover hidden" role="menu">
-              <button type="button" role="menuitem" data-image-action="variation">Variations</button>
+              <button type="button" role="menuitem" data-image-action="variation">Load with new seed</button>
               <button type="button" role="menuitem" data-image-action="upscale">Upscale &amp; Post-Process</button>
               <button type="button" role="menuitem" data-image-action="ai-upscale">AI Upscale</button>
               <button type="button" role="menuitem" data-image-action="crop">Crop &amp; Resize</button>
@@ -695,7 +701,7 @@
           <div class="action-menu video-only hidden" id="lb-video-tools-menu">
             <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Tools â–¾</button>
             <div class="menu-popover hidden" role="menu">
-              <button type="button" role="menuitem" data-video-action="variation">Variations</button>
+              <button type="button" role="menuitem" data-video-action="variation">Load with new seed</button>
               <button type="button" role="menuitem" data-video-action="upscale">Upscale resolution</button>
               <button type="button" role="menuitem" data-video-action="interpolate">Interpolate frames</button>
               <button type="button" role="menuitem" data-video-action="export">Export copyâ€¦</button>

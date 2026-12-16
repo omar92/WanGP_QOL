@@ -4,6 +4,10 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.45.0 (2026-12-16)
+
+- Applied Antigravity menu review: image Enhance on preview bar, Use in menu for handoffs, Frames menu for video with Save frame as PNG, Trim here & Extend in video Edit, More menu Load/Compare & Source/Share groups without Favorite/Download duplicates, Load with new seed, honest Load prompt + seed tooltip, History menu mirrors preview structure, Lightbox names unified.
+
 ## v0.44.0 (2026-12-16)
 
 - Reorganised preview bar and History menu with Omar: one-row bar (Animate/Extend, Edit, Enhance, Load settings, Load prompt + seed, More, Details, delete icon), grouped Edit/Enhance/More menus, Current frame and Last frame submenus (Animate, Continue from here, AI Edit), History menu submenus, honest names (Load settings instead of Recreate, Details instead of Full size), Copy prompt/Download/Favorite/Add as reference where missing, duplicates removed.
