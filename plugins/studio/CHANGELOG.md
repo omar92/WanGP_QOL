@@ -4,6 +4,10 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.44.0 (2026-12-16)
+
+- Reorganised preview bar and History menu with Omar: one-row bar (Animate/Extend, Edit, Enhance, Load settings, Load prompt + seed, More, Details, delete icon), grouped Edit/Enhance/More menus, Current frame and Last frame submenus (Animate, Continue from here, AI Edit), History menu submenus, honest names (Load settings instead of Recreate, Details instead of Full size), Copy prompt/Download/Favorite/Add as reference where missing, duplicates removed.
+
 ## v0.43.2 (2026-12-16)
 
 - Full size details now show the LoRAs used with weights, negative prompt, steps and guidance, plus reference thumbnails labelled @ImageN (missing references shown as missing, not broken). Requested by Omar during the phase 3 review.

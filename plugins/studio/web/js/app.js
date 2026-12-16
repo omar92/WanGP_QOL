@@ -2263,7 +2263,7 @@ function renderLivePreview() {
   }
   $('preview-video-info').textContent = job ? '' : videoSummary(previewItem);
   $('preview-title').textContent = job ? `${job.phase === 'tiles' ? job.status_text : 'Generating'} · ${job.progress}%` : 'Preview';
-  $('inspect').disabled = $('compare').disabled = $('compare-menu-trigger').disabled = !!job || !previewItem;
+  $('inspect').disabled = $('compare').disabled = !!job || !previewItem;
   updateView();
   if (!showVideo && liveVideo.hasAttribute('src')) {
     liveVideo.pause();
@@ -2295,9 +2295,8 @@ function preview(item) {
   panel.classList.remove('wiping');
   fitView();
   renderLivePreview();
-  $('compare').disabled = $('compare-menu-trigger').disabled = isLivePreviewVisible() || (!compareItem && !item);
+  $('compare').disabled = isLivePreviewVisible() || (!compareItem && !item);
   $('compare').textContent = compareItem ? 'Exit comparison' : 'Compare with another…';
-  $('compare-menu-trigger').classList.toggle('active', Boolean(compareItem));
   if (!item) {
     panel.textContent = state.gallery.length ? 'No matching media' : 'Your preview will appear here';
     return;
@@ -2511,19 +2510,20 @@ function openCardContextMenu(item, x, y) {
   const canCompareSrc = Boolean(item.lineage?.source && item.lineage?.source_exists && ['image', 'video'].includes(item.kind));
   const hasSource = Boolean(item.lineage?.source || item.lineage?.source_name);
   const rows = [
-    { label: 'Full size', fn: () => { browse(item); openLightbox(item); } },
     { label: starred.has(item.path) ? '★ Remove favorite' : '☆ Favorite', fn: () => {
       if (!starred.delete(item.path)) starred.add(item.path);
       saveJson('studio.starred', [...starred]);
       if (previewItem?.path === item.path) $('star-result').textContent = starred.has(item.path) ? '★' : '☆';
       renderGallery();
     }},
-    { label: compareItem?.path === item.path ? 'Exit comparison' : 'Compare', fn: () => {
+    { label: compareItem?.path === item.path ? 'Exit comparison' : 'Compare with another\u2026', fn: () => {
       if (compareItem?.path === item.path) { compareItem = null; preview(previewItem || item); }
       else if (!previewItem || previewItem.path === item.path) { compareItem = item; preview(item); }
       else { compareItem = item; preview(previewItem); }
     }},
-    { sep: true },
+    { label: 'Copy prompt', disabled: !item.settings?.prompt, fn: () => {
+      navigator.clipboard.writeText(item.settings.prompt).then(() => toast('Prompt copied.'));
+    }},
   ];
   if (item.kind === 'image') {
     const canAiEdit = modelsForMode('image').some(m => m.capabilities.ai_edit);
@@ -2533,45 +2533,115 @@ function openCardContextMenu(item, x, y) {
     const canInpaint = modelsForMode('image').some(m => m.capabilities.inpaint);
     const canOutpaint = modelsForMode('image').some(m => m.capabilities.image_outpaint);
     rows.push(
+      { head: 'Use' },
       { label: 'Add as reference', disabled: !canAppendRef, fn: () => receiveMedia(null, item, 'image_refs', null) },
-      { label: 'AI Edit', disabled: !canAiEdit, fn: () => openEditor(item, 'AI Edit') },
       { label: 'Animate', disabled: !canAnimate, fn: () => sendImageToTask(item, 'video', 'Animate an image', 'image_start') },
+      { head: 'Edit' },
+      { label: 'AI Edit', disabled: !canAiEdit, fn: () => openEditor(item, 'AI Edit') },
       { label: 'Edit with references', disabled: !canRefs, fn: () => sendImageToTask(item, 'image', 'Edit with references', 'image_refs') },
       { label: 'Inpaint', disabled: !canInpaint, fn: () => sendImageToTask(item, 'image', 'Inpaint', 'image_guide', true) },
       { label: 'Outpaint canvas', disabled: !canOutpaint, fn: () => sendImageToTask(item, 'image', 'Outpaint image', 'image_guide') },
-      { label: 'Upscale & Post-Process', fn: () => openUpscaleDialog(item) },
       { label: 'Crop & Resize', fn: () => openCropDialog(item) },
+      { head: 'Enhance' },
+      { label: 'Upscale & Post-Process', fn: () => openUpscaleDialog(item) },
     );
   } else if (item.kind === 'video') {
     rows.push(
+      { head: 'Continue' },
       { label: 'Extend', disabled: !modelsForMode('video').some(m => m.capabilities.source_video), fn: () => sendVideoToTask(item, 'Extend a video', 'video_source') },
+      { label: 'Use last frame \u2192 Animate', disabled: !modelsForMode('video').some(m => m.capabilities.start_frame), fn: () => useLastFrame(item) },
+      { head: 'Edit' },
       { label: 'Edit / Restyle video', disabled: !modelsForMode('video').some(m => m.capabilities.video_edit), fn: () => sendVideoToTask(item, 'Edit a video', 'video_guide') },
       { label: 'Outpaint canvas', disabled: !modelsForMode('video').some(m => m.capabilities.video_outpaint), fn: () => sendVideoToTask(item, 'Outpaint a video', 'video_guide') },
       { label: 'Crop, resize & trim', fn: () => openCut(item) },
-      { label: 'Choose frame…', fn: () => chooseFrame(item) },
-      { label: 'Use last frame → Animate', disabled: !modelsForMode('video').some(m => m.capabilities.start_frame), fn: () => useLastFrame(item) },
+      { label: 'Choose frame\u2026', fn: () => chooseFrame(item) },
+      { head: 'Enhance' },
       { label: 'Upscale resolution', fn: () => openUpscaleDialog(item) },
-      { label: 'Export copy…', fn: () => openExport(item) },
       { label: 'Interpolate frames', fn: () => openUpscaleDialog(item, null, 'interpolate') },
+    );
+  } else if (item.kind === 'audio') {
+    rows.push(
+      { head: 'Use' },
+      { label: 'Use as audio reference', fn: () => receiveMedia(null, item, 'audio_guide', null) },
     );
   }
   rows.push(
-    { sep: true },
-    { label: 'Recreate this', disabled: !canRestore, fn: () => imageAction(null, false, item) },
-    { label: 'Variations', disabled: !item.settings?.model_type, fn: () => imageAction(null, true, item) },
-    { label: 'Reuse prompt and seed', disabled: !canRemix, fn: () => reusePromptAndSeed(item) },
+    { head: 'Make again' },
+    { label: 'Load settings', disabled: !canRestore, fn: () => imageAction(null, false, item) },
+    { label: 'Load prompt + seed', disabled: !canRemix, fn: () => reusePromptAndSeed(item) },
+  );
+  if (hasSource) rows.push(
+    { head: 'Source' },
+    { label: 'Show source', fn: () => showSource(item) },
     { label: 'Compare with original', disabled: !canCompareSrc, fn: () => compareWithOriginal(item) },
-    { label: 'Show source', disabled: !hasSource, fn: () => showSource(item) },
-    { sep: true },
+  );
+  rows.push({ head: 'Share' });
+  if (item.kind === 'video') rows.push(
+    { label: 'Export copy\u2026', fn: () => openExport(item) },
+  );
+  rows.push(
     { label: 'Download', fn: () => {
       const a = document.createElement('a');
       a.href = `api/file?path=${encodeURIComponent(item.path)}&download=1`;
       a.download = item.name;
       a.click();
     }},
+    { sep: true },
     { label: 'Delete', fn: () => imageAction(null, false, item, true) },
   );
+  const grouped = [];
   for (const row of rows) {
+    if (row.head) grouped.push({ label: row.head, sub: [] });
+    else if (row.sep) grouped.push(row);
+    else if (grouped.length && grouped[grouped.length - 1].sub) grouped[grouped.length - 1].sub.push(row);
+    else grouped.push(row);
+  }
+  for (const row of grouped) {
+    if (row.sub) {
+      if (!row.sub.length) continue;
+      const wrap = document.createElement('div');
+      wrap.className = 'menu-sub-wrap';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('role', 'menuitem');
+      btn.setAttribute('aria-haspopup', 'menu');
+      btn.innerHTML = `${escapeHtml(row.label)}<span class="menu-sub-arrow">\u203a</span>`;
+      const sub = document.createElement('div');
+      sub.className = 'menu-popover menu-sub hidden';
+      sub.setAttribute('role', 'menu');
+      for (const child of row.sub) {
+        const cbtn = document.createElement('button');
+        cbtn.type = 'button';
+        cbtn.setAttribute('role', 'menuitem');
+        cbtn.textContent = child.label;
+        cbtn.disabled = Boolean(child.disabled);
+        cbtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          closeCardContextMenu();
+          child.fn();
+        });
+        sub.appendChild(cbtn);
+      }
+      const openSub = () => {
+        menu.querySelectorAll('.menu-sub').forEach(el => { if (el !== sub) el.classList.add('hidden'); });
+        sub.classList.remove('hidden');
+        const r = wrap.getBoundingClientRect();
+        sub.style.left = (r.right + sub.offsetWidth > window.innerWidth ? r.left - sub.offsetWidth : r.right) + 'px';
+        sub.style.top = Math.max(8, Math.min(r.top, window.innerHeight - sub.offsetHeight - 8)) + 'px';
+      };
+      wrap.addEventListener('mouseenter', openSub);
+      btn.addEventListener('click', (ev) => { ev.stopPropagation(); openSub(); });
+      wrap.append(btn, sub);
+      menu.appendChild(wrap);
+      continue;
+    }
+    if (row.head) {
+      const head = document.createElement('div');
+      head.className = 'menu-head';
+      head.textContent = row.head;
+      menu.appendChild(head);
+      continue;
+    }
     if (row.sep) {
       const hr = document.createElement('div');
       hr.className = 'menu-sep';
@@ -3845,7 +3915,38 @@ function bindEvents() {
     };
   });
   $('inspect').onclick = () => openLightbox(previewItem);
-  $('edit-again').onclick = () => openEditor(previewItem, 'AI Edit');
+  document.addEventListener('mouseover', (e) => {
+    const wrap = e.target.closest('.action-menu .menu-sub-wrap');
+    if (!wrap) return;
+    const sub = wrap.querySelector('.menu-sub');
+    if (!sub.classList.contains('hidden')) return;
+    document.querySelectorAll('.action-menu .menu-sub').forEach(el => el.classList.add('hidden'));
+    sub.classList.remove('hidden');
+    const r = wrap.getBoundingClientRect();
+    sub.style.left = (r.right + sub.offsetWidth > window.innerWidth ? r.left - sub.offsetWidth : r.right) + 'px';
+    sub.style.top = Math.max(8, Math.min(r.top, window.innerHeight - sub.offsetHeight - 8)) + 'px';
+  });
+  document.querySelectorAll('.image-actions > button[data-image-action="variation"], .image-actions > button[data-video-action="variation"]')
+    .forEach(btn => btn.onclick = () => imageAction(btn, true));
+  $('preview-favorite').onclick = () => {
+    if (!previewItem) return;
+    if (!starred.delete(previewItem.path)) starred.add(previewItem.path);
+    saveJson('studio.starred', [...starred]);
+    $('preview-favorite').textContent = starred.has(previewItem.path) ? 'Remove favorite' : 'Favorite';
+    renderGallery();
+  };
+  $('preview-copy-prompt').onclick = () => {
+    if (previewItem?.settings?.prompt)
+      navigator.clipboard.writeText(previewItem.settings.prompt).then(() => toast('Prompt copied.'));
+    else toast('No prompt saved for this result.', 'error');
+  };
+  $('preview-download').onclick = () => {
+    if (!previewItem) return;
+    const a = document.createElement('a');
+    a.href = `api/file?path=${encodeURIComponent(previewItem.path)}&download=1`;
+    a.download = previewItem.name;
+    a.click();
+  };
   $('compare').onclick = () => {
     closeActionMenus();
     compareItem = compareItem ? null : previewItem;
@@ -6000,6 +6101,20 @@ function setupActionMenus() {
       }
       return;
     }
+    const subBtn = e.target.closest('.action-menu .menu-sub-wrap > button');
+    if (subBtn) {
+      e.stopPropagation();
+      const sub = subBtn.parentElement.querySelector('.menu-sub');
+      const opening = sub.classList.contains('hidden');
+      document.querySelectorAll('.action-menu .menu-sub').forEach(el => el.classList.add('hidden'));
+      if (opening) {
+        sub.classList.remove('hidden');
+        const r = subBtn.getBoundingClientRect();
+        sub.style.left = (r.right + sub.offsetWidth > window.innerWidth ? r.left - sub.offsetWidth : r.right) + 'px';
+        sub.style.top = Math.max(8, Math.min(r.top, window.innerHeight - sub.offsetHeight - 8)) + 'px';
+      }
+      return;
+    }
     const videoBtn = e.target.closest('.action-menu .menu-popover button[data-video-action]');
     if (videoBtn) {
       e.stopPropagation();
@@ -6017,6 +6132,9 @@ function setupActionMenus() {
       else if (action === 'grab-frame') grabVideoFrame(item, inLightbox, 'animate');
       else if (action === 'grab-frame-edit') grabVideoFrame(item, inLightbox, 'ai-edit');
       else if (action === 'last-frame') useLastFrame(item);
+      else if (action === 'last-frame-edit') useLastFrame(item, 'ai-edit');
+      else if (action === 'continue-current') continueFromHere(item, inLightbox, false);
+      else if (action === 'continue-last') continueFromHere(item, inLightbox, true);
       else if (action === 'variation') imageAction(videoBtn, true);
       else if (action === 'interpolate') openUpscaleDialog(item, null, action);
       else if (action === 'upscale') openUpscaleDialog(item);
@@ -6047,6 +6165,7 @@ function setupActionMenus() {
         $('editor-panel').scrollIntoView({block:'center'});
       }
       else if (Object.hasOwn(editTasks, action)) await openEditor(item, action);
+      else if (action === 'add-ref') receiveMedia(null, item, 'image_refs', null);
       else if (action === 'edit-refs') sendImageToTask(item, 'image', 'Edit with references', 'image_refs');
       else if (action === 'inpaint') sendImageToTask(item, 'image', 'Inpaint', 'image_guide', true);
       else if (action === 'outpaint') sendImageToTask(item, 'image', 'Outpaint image', 'image_guide');
@@ -7159,18 +7278,59 @@ async function grabVideoFrame(item, fromLightbox, mode = 'animate') {
   }
 }
 
-async function useLastFrame(item) {
+async function useLastFrame(item, mode = 'animate') {
   if (!item || item.kind !== 'video') return;
   try {
-    if (!modelsForMode('video').some(m => m.capabilities.start_frame))
+    if (mode === 'ai-edit') {
+      if (!modelsForMode('image').some(m => m.capabilities.ai_edit))
+        throw Error('No image model supports AI Edit.');
+    } else if (!modelsForMode('video').some(m => m.capabilities.start_frame)) {
       throw Error('No video model accepts a start frame.');
+    }
     const frame = await api('api/gallery/last-frame', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: item.path, revision: item.revision }),
     });
-    await sendImageToTask(frame, 'video', 'Animate an image', 'image_start', false, true);
-    toast('Extracted last frame as Start Frame.');
+    if (mode === 'ai-edit') {
+      await openEditor(frame, 'AI Edit');
+      toast('Extracted last frame for AI Edit.');
+    } else {
+      await sendImageToTask(frame, 'video', 'Animate an image', 'image_start', false, true);
+      toast('Extracted last frame as Start Frame.');
+    }
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+async function continueFromHere(item, fromLightbox, atEnd) {
+  if (!item || item.kind !== 'video') return;
+  try {
+    if (!modelsForMode('video').some(m => m.capabilities.source_video))
+      throw Error('No video model supports Extend.');
+    if (atEnd) {
+      await sendVideoToTask(item, 'Extend a video', 'video_source');
+      return;
+    }
+    const videoEl = fromLightbox
+      ? $('lightbox-media').querySelector('video')
+      : [...$('preview').querySelectorAll('video')].at(-1);
+    const end = videoEl && Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : 0;
+    if (end <= 0.05) throw Error('Move to the moment you want to continue from first.');
+    const info = await api('api/video/details?' + new URLSearchParams({path:item.path, revision:item.revision}));
+    const [W, H] = info.display_size;
+    const even = n => Math.max(2, Math.round(n / 2) * 2);
+    const spec = {path:item.path, revision:item.revision, start:0, end,
+      x:0, y:0, width:W, height:H, output_width:even(W), output_height:even(H),
+      rotate:0, flip:false, audio:Boolean(info.audio?.length)};
+    const result = await api('api/video/cut', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(spec)});
+    const job = result.jobs[0];
+    cutDestinations.set(job.id, 'extend');
+    upsertJob(job);
+    const known = state.jobs.find(j => j.id === job.id);
+    if (known && !isActiveJob(known)) await continueCut(known);
+    toast(`Cutting at ${end.toFixed(1)}s, then Extend opens with the trimmed video.`);
   } catch (err) {
     toast(err.message, 'error');
   }
