@@ -22,6 +22,9 @@ const CAP_REQUIREMENTS = [
   ['image_refs', 'ref_images', 'Reference Images'],
   ['video_source', 'source_video', 'Source Video'],
   ['audio_guide', 'audio_drive', 'Audio Drive'],
+  ['audio_guide2', 'audio_drive', 'Reference 2'],
+  ['audio_guide3', 'audio_drive', 'Reference 3'],
+  ['custom_guide', 'audio_drive', 'ABC score'],
 ];
 
 const editTasks = {'AI Edit':'ai_edit','Character Swap':'character_swap','Style Transfer':'style_transfer',
@@ -302,6 +305,7 @@ let uploading = 0;
 function saveDraft() {
   if (!task) return;
   drafts[task[0]] = {
+    audio: audioSnapshot(),
     attachments: state.attachments,
     restored: state.restored,
     referenceMode: state.referenceMode,
@@ -740,6 +744,10 @@ function modelCompatibility(model) {
   if (caps.remake && !task[1].includes('video_guide')) missing.push('Requires original video');
   if (!task[1].length && caps.text === false) missing.push('Requires media');
   for (const [slot, , label] of CAP_REQUIREMENTS) {
+    if (model.audio_controls && audioSlots.includes(slot)) {
+      if (['Audio variation','Voice reference'].includes(task[0]) && !caps.audio_drive && slot === 'audio_guide') missing.push('Requires audio input');
+      continue;
+    }
     const key = slotCapKey(slot);
     if (!(editKind() && slot === 'image_refs') && (task[1].includes(slot) || hasInput(slot)) && !caps[key]) missing.push(key === 'ai_upscale' ? 'No plain control or selected-size reference mode' : 'No ' + label);
   }
@@ -923,6 +931,8 @@ function setMode(mode, name, restoredDraft) {
   undoEnhancement = null;
   $('undo-enhance').classList.add('hidden');
   const draft = restoredDraft || drafts[task[0]] || (task[0] === 'Sound effects' ? drafts['Text to audio'] : undefined);
+  pendingAudio = draft?.audio;
+  audioSource = null;
   state.restored = draft?.restored;
   if (isUpscale()) restoreUpscale(draft?.upscale);
   state.referenceMode = draft?.referenceMode || '';
@@ -988,12 +998,14 @@ function setMode(mode, name, restoredDraft) {
 function renderActiveModelBar() {
   const m = getActiveModelRecord();
   const negative = m?.capabilities.negative !== false;
-  $('quality-select').disabled = Boolean(['character_swap','matting'].includes(editKind()) || m?.capabilities.fixed_steps || state.presetId ||
+  $('quality-select').disabled = Boolean(['character_swap','matting'].includes(editKind()) || m?.capabilities.fixed_steps || (m?.audio_controls && !currentSchema()?.fields.some(f => f.key === 'num_inference_steps')) || state.presetId ||
     state.overridesByModel[tuningKey()]?.num_inference_steps != null);
   $('quality-select').title = $('quality-select').disabled ? 'Step count set by the model, preset or advanced controls' : '';
   $('neg-toggle-btn').disabled = !negative;
   $('neg-prompt-input').disabled = !negative;
-  const missing = CAP_REQUIREMENTS.filter(([slot]) => task[1].includes(slot) && !hasInput(slot));
+  const missing = CAP_REQUIREMENTS.filter(([slot]) => task[1].includes(slot) && !hasInput(slot))
+    .map(row => audioSource?.slots[row[0]] ? [row[0],row[1],audioSource.slots[row[0]]] : row);
+  if (m?.audio_controls?.required && !$('music-style').value.trim()) missing.push(['','','voice description']);
   const conflict = m && modelCompatibility(m).missing.join(' · ');
   const missingMask = state.attachments.video_mask?.missing;
   const lost = missingMask || state.attachments.image_refs.some(item => item.missing);
@@ -1077,9 +1089,7 @@ function outputRequest() {
     resolution_tier: $('res-tier-select').value,
     video_length: restoredFrames(),
     duration_s: effectiveDurationSeconds(),
-    ...(getActiveModelRecord()?.duration_slider && {audio_duration:Number($('audio-duration').value)}),
-    ...(getActiveModelRecord()?.capabilities.music && {alt_prompt:$('music-style').value}),
-    ...(taskName === 'Audio variation' && getActiveModelRecord()?.capabilities.audio_scale && {audio_scale:Number($('audio-strength').value)}),
+    ...audioRequest(),
     duration_mode: durMode,
   };
   if (sourceFraming() || matchSourceDurationTask()) {
@@ -1180,7 +1190,9 @@ function renderReadout() {
   readout.textContent = '';
   if (model && ['audio','speech'].includes(state.mode)) {
     const slider = model.duration_slider;
-    readout.textContent = slider ? (slider.name || 'Duration') + ' · ' + $('audio-duration').value + ' s (approx.)' : 'Length set by model';
+    const seconds = $('audio-duration').value;
+    readout.textContent = !slider ? 'Length set by model' : !seconds ? 'Default duration' :
+      seconds === '0' ? 'Automatic duration' : audioDurationLabel(model) + ' · ' + seconds + ' s';
     return;
   }
   if (!model || !['image','video'].includes(state.mode)) return;
@@ -1328,7 +1340,7 @@ function renderAttachmentChips() {
     usedKeys.add(key);
     const kind = editKind();
     const isRef = slot === 'image_refs';
-    const isMedia = slot.startsWith('video') || slot === 'audio_guide';
+    const isMedia = slot.startsWith('video') || slot.startsWith('audio_guide');
     const signature = [slot, fileObj.path || '', fileObj.missing ? '1' : '0', kind || '', isMedia ? 'm' : 'i'].join('|');
     let card = trayCardCache.get(key);
     if (!card || card._sig !== signature || card.attachment !== fileObj) {
@@ -1338,8 +1350,8 @@ function renderAttachmentChips() {
       card.setAttribute('role', 'listitem');
       card.tabIndex = 0;
       card.className = 'attach-chip visual ref-card';
-      if (fileObj.missing) {
-        card.classList.add('missing');
+      if (fileObj.missing || slot === 'custom_guide') {
+        if (fileObj.missing) card.classList.add('missing');
         const headRow = document.createElement('div');
         headRow.className = 'ref-card-head';
         const badge = document.createElement('span');
@@ -1361,7 +1373,7 @@ function renderAttachmentChips() {
         nameEl.textContent = fileObj.name || '';
         card.append(headRow, rep, nameEl);
         card._els = { badge, rm, rep, nameEl };
-      } else if (slot === 'audio_guide') {
+      } else if (slot.startsWith('audio_guide')) {
         card.classList.add('visual-audio');
         const url = 'api/file?path=' + encodeURIComponent(fileObj.path);
         const headRow = document.createElement('div');
@@ -1614,8 +1626,8 @@ function renderAttachmentChips() {
       els.rm.setAttribute('aria-label', `Remove ${label}`);
       els.rm.onclick = (e) => { e.stopPropagation(); onRemove(); };
     }
-    if (fileObj.missing) {
-      els.rep.textContent = isRef && !kind ? `Missing Image ${idx + 1}` : `Missing ${label}`;
+    if (fileObj.missing || slot === 'custom_guide') {
+      els.rep.textContent = !fileObj.missing ? 'Replace score' : isRef && !kind ? `Missing Image ${idx + 1}` : `Missing ${label}`;
       els.rep.title = 'Choose replacement';
       els.rep.onclick = () => { state.pendingReplacement = fileObj; chooseAttachment(slot); };
       els.nameEl.textContent = fileObj.name || '';
@@ -1703,7 +1715,8 @@ function renderAttachmentChips() {
     return card;
   };
 
-  for (const [slot, , label] of CAP_REQUIREMENTS) {
+  for (const [slot, , fallback] of CAP_REQUIREMENTS) {
+    const label = audioSource?.slots[slot] || fallback;
     if (slot === 'image_refs' || slot === 'image_mask' || slot === 'video_mask') continue;
     const allowed = task && (task[1].includes(slot) || task[2].includes(slot));
     if (!allowed) continue;
@@ -1911,6 +1924,10 @@ function renderInspectorModel(schema) {
       input.value = val == null ? '' : String(val);
     }
     input.id = `t3-${field.key}`;
+    if (field.readonly) {
+      input.disabled = true;
+      input.title = 'Fixed by the model';
+    }
     if (field.type !== 'boolean') input.className = 'tier3-control';
 
     input.addEventListener('change', () => {
@@ -1949,6 +1966,11 @@ function renderInspectorModel(schema) {
     targetParent.appendChild(wrap);
   };
 
+  if (getActiveModelRecord()?.audio_controls && schema.locked_audio_steps) {
+    const fixed = document.createElement('span');
+    fixed.textContent = 'Inference Steps · ' + schema.locked_audio_steps + ' (fixed)';
+    container.appendChild(fixed);
+  }
   for (const field of coreFields) renderField(field, container);
   if (advFields.length) {
     const details = document.createElement('details');
@@ -2291,6 +2313,8 @@ function preview(item) {
     videoCompareController = null;
   }
   const panel = $('preview');
+  resetComparison();
+  $('divider').value = '50';
   panel.replaceChildren();
   panel.classList.remove('wiping');
   fitView();
@@ -3224,6 +3248,7 @@ function renderJobs() {
 // Upload & Generation
 // Keep file picker filters and drop routing aligned with Studio's upload suffixes.
 const uploadExtensions = {
+  custom: ['.abc'],
   image: ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.avif'],
   video: ['.mp4', '.webm', '.mov', '.mkv', '.avi', '.gif'],
   audio: ['.mp3', '.wav', '.ogg', '.flac', '.m4a', '.aac'],
@@ -3326,6 +3351,7 @@ function sliderOwns(key) {
 
 function generationPayload() {
   const changes = {...activeProfile()?.fields, ...state.overridesByModel[tuningKey()]};
+  for (const field of currentSchema()?.fields || []) if (field.readonly) delete changes[field.key];
   const taskName = task?.[0] || '';
   const payload = {
     ...outputRequest(),
@@ -3333,7 +3359,7 @@ function generationPayload() {
     reference_mode: state.referenceMode
       || (state.restored?.model === state.activeModel ? state.restored.referenceMode : ''),
     prompt: $('prompt-input').value,
-    negative_prompt: $('neg-prompt-input').disabled ? '' : $('neg-prompt-input').value,
+    ...(!$('neg-prompt-input').disabled && (!audioSource || negativeEdited) && {negative_prompt:$('neg-prompt-input').value}),
     quality: state.presetId ? 'balanced' : $('quality-select').value,
     seed: parseInt($('seed-input').value || '-1', 10),
     batch_size: parseInt($('batch-select').value || '1', 10),
@@ -3539,7 +3565,7 @@ async function submitGeneration() {
     const payload = generationPayload();
     const historyEntry = {text:$('prompt-input').value.trim(), refs:structuredClone(state.attachments.image_refs), task:task[0]};
     if (composePrompt().errors.length) return toast('Repair broken mentions before generating.', 'error');
-    if (!$('neg-prompt-input').disabled)
+    if (!audioSource && !$('neg-prompt-input').disabled)
       payload.negative_prompt = [...new Set([payload.negative_prompt, patch.prompts.negative_prompt].map(s=>s?.trim()).filter(Boolean))].join(' ');
     saveDraft();
     await queueRequest(structuredClone({payload, mode:state.mode, draft:drafts[task[0]],
@@ -3746,7 +3772,7 @@ async function restoreSettings(saved, item) {
   const values = {
     ...initial,
     'music-style': saved.alt_prompt || '',
-    'audio-duration': saved.duration_s || '',
+    'audio-duration': saved.duration_s ?? '',
     'audio-strength': saved.audio_scale ?? 0.5,
     'image-framing': 'manual',
     'editor-size': saved.edit_size || 'source',
@@ -3805,6 +3831,7 @@ async function restoreSettings(saved, item) {
       'upscale-tiled': saved.upscale_tiled,
       ...Object.fromEntries(preserveKeys.map(key => ['upscale-' + key, saved.upscale_preserve?.includes(key)])),
     } : undefined,
+    audio:{model:saved.model_type, flags:saved.audio_prompt_type, mode:saved.model_mode, negative:saved.negative_prompt != null, values:{...values, "audio-strength":saved.audio_scale, "audio-duration":saved.duration_s}},
     customInstructions:saved.prompt_parts?.custom ?? !!saved.prompt, values, restored, outpaintMode: restoredOutpaintMode, attachments: { image_refs: [], ...saved.attachments },
   });
   state.presetId = '';
@@ -3991,6 +4018,8 @@ function bindEvents() {
     inputsChanged();
     input.focus();
   };
+  $('neg-prompt-input').addEventListener('input', () => { negativeEdited = true; });
+  $('music-style').addEventListener('input', renderActiveModelBar);
   $('audio-duration').oninput = renderReadout;
   $('task').onchange = () => setMode(state.mode, $('task').value);
   for (const id of draftFields) $(id).addEventListener('input', () => {
@@ -4352,13 +4381,90 @@ const workspace = document.querySelector('.workspace');
 let visibleItems = [];
 const view = { scale: 1, x: 0, y: 0 };
 let videoCompareController = null;
+const secondView = {...view};
+let swapped = false, blinking = false, activePane = 0, dividerMoved = false;
+
+function resetComparison() {
+  swapped = blinking = dividerMoved = false;
+  activePane = 0;
+  $('compare-align').value = 'auto';
+  $('compare-link').checked = true;
+  $('compare-difference').checked = $('compare-magnify').checked = false;
+  $('compare-lens').hidden = true;
+  showInspect(false);
+}
+
+function showInspect(open) {
+  $('compare-settings').classList.toggle('hidden', !open);
+  $('compare-options').setAttribute('aria-expanded', String(open));
+}
+
+function mediaSize(media, item) {
+  const [w,h] = (item?.dimensions || '').split('x').map(Number);
+  return [media.naturalWidth || media.videoWidth || w, media.naturalHeight || media.videoHeight || h];
+}
+
+// The outer image defines the coordinate system. Undo the crop's rotation
+// then flip about the crop centre, even when the saved result was resized.
+function comparisonGeometry(items, sizes) {
+  const result = items.findIndex((item,i) => item?.lineage?.source === items[1-i]?.path && item?.lineage?.alignment);
+  if (result < 0) return null;
+  const {kind, box, rotate = 0, flip} = items[result].lineage.alignment;
+  if (!['crop','outpaint'].includes(kind) || !Array.isArray(box) || box.length !== 4 ||
+      !box.every(Number.isFinite) || ![0,90,180,270].includes(rotate)) return null;
+  const inner = kind === 'crop' ? result : 1-result;
+  const [w,h] = sizes[1-inner], [x,y,bw,bh] = box;
+  if (!(x>=0 && y>=0 && bw>0 && bh>0 && x+bw<=w+.01 && y+bh<=h+.01)) return null;
+  return {inner, box, rotate, flip, w, h, kind};
+}
+
+function layoutPair(frames, sizes, geometry, mode) {
+  const overlap = mode === 'overlap';
+  const rect = geometry?.box;
+  const [cw,ch] = overlap ? rect.slice(2) : geometry ? [geometry.w, geometry.h] : sizes[1];
+  const camera = overlap ? rect : [0,0,cw,ch];
+  frames.forEach((frame,i) => {
+    const media = frame.firstElementChild;
+    const v = i ? secondView : view;
+    const W = frame.clientWidth, H = frame.clientHeight;
+    const inner = geometry?.inner === i;
+    const rotate = inner ? geometry.rotate : 0;
+    const flip = inner && geometry.flip;
+    const [x,y,w,h] = inner ? rect : [0,0,geometry?.w || cw,geometry?.h || ch];
+    const fit = Math.min(W/cw, H/ch);
+    // Keep the same point centered when switching layouts or fullscreen.
+    const previous = frame._projection?.canvasFit;
+    if (previous > 0 && fit > 0 && Number.isFinite(fit) && fit !== previous) {
+      v.x *= fit/previous;
+      v.y *= fit/previous;
+    }
+    const project = Boolean(geometry) || (mode === 'aligned' && cw>0 && ch>0);
+    const dx = project ? (x+w/2-camera[0]-cw/2)*fit : 0;
+    const dy = project ? (y+h/2-camera[1]-ch/2)*fit : 0;
+    const width = project ? (rotate%180 ? h : w)*fit : W;
+    const height = project ? (rotate%180 ? w : h)*fit : H;
+    const tx = v.x + dx*v.scale, ty = v.y + dy*v.scale;
+    const transform = (tx || ty ? 'translate('+tx+'px,'+ty+'px) ' : '') +
+      'scale('+v.scale+')' + (flip ? ' scaleX(-1)' : '') + (rotate ? ' rotate(-'+rotate+'deg)' : '');
+    Object.assign(media.style, {
+      width: width+'px', height: height+'px', left: (W-width)/2+'px', top: (H-height)/2+'px',
+      objectFit: project ? 'fill' : 'contain', transform,
+      clipPath: overlap && !inner ? 'inset('+[rect[1]/h,1-(rect[0]+rect[2])/w,1-(rect[1]+rect[3])/h,rect[0]/w]
+        .map(n=>Math.max(0,n)*100+'%').join(' ')+')' : ''
+    });
+    frame.dataset.label = i ? 'B' : 'A';
+    frame.classList.toggle('front', i === (swapped !== blinking ? 0 : 1));
+    frame._clip = overlap && !inner ? [rect[0]/w,rect[1]/h,rect[2]/w,rect[3]/h] : null;
+    frame._projection = {rotate,flip,project,canvasFit:fit,fit:project ? width/sizes[i][0] : Math.min(W/sizes[i][0],H/sizes[i][1])};
+  });
+}
 
 function formatCompareClock(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
   const total = Math.floor(seconds);
   const mins = Math.floor(total / 60);
   const secs = total % 60;
-  return `${mins}:${String(secs).padStart(2, '0')}`;
+  return `${mins}:${String(secs).padStart(2, '0')}.${String(Math.floor(seconds*1000)%1000).padStart(3,'0')}`;
 }
 
 function clampVideoTime(video, t) {
@@ -4384,7 +4490,7 @@ function syncVideoPair(v1, v2) {
   const offsets = new Map([[v1, after?.lineage?.source === before?.path ? after.lineage.trim_offset || 0 : 0],
                            [v2, before?.lineage?.source === after?.path ? before.lineage.trim_offset || 0 : 0]]);
   const duration = v => Number.isFinite(v.duration) ? Math.max(0,v.duration-offsets.get(v)) : 0;
-  let proportional = false, repeating = false, magnification = 1;
+  let proportional = false, repeating = false;
   const factor = v => proportional && duration(v2) && duration(v1) ? duration(v)/duration(v2) : 1;
   const elapsed = v => Math.max(0,(v.currentTime-offsets.get(v))/factor(v));
   const position = (v,t) => offsets.get(v) + t*factor(v);
@@ -4414,7 +4520,7 @@ function syncVideoPair(v1, v2) {
 
   const setVideoTime = (video, t) => {
     const target = clampVideoTime(video, t);
-    if (Math.abs((video.currentTime || 0) - target) <= 0.02 && video.readyState >= 1) return;
+    if (Math.abs((video.currentTime || 0) - target) <= 0.0001 && video.readyState >= 1) return;
     programmaticSeek.set(video, { time: target, expires: performance.now() + 250 });
     if (video.readyState < 1) {
       video._pendingSyncTime = target;
@@ -4471,10 +4577,23 @@ function syncVideoPair(v1, v2) {
     loop.setAttribute('aria-pressed',String(repeating));
   }, sig);
   zoomBtn.addEventListener('click', () => {
-    magnification = magnification === 4 ? 1 : magnification*2;
-    for (const v of [v1,v2]) v.style.transform = 'scale(' + magnification + ')';
-    zoomBtn.textContent = magnification === 1 ? 'Fit' : magnification + '× zoom';
+    const scale = (activePane ? secondView : view).scale;
+    if (scale >= 4) fitView();
+    else zoomBy((scale < 2 ? 2 : 4)/scale);
   }, sig);
+  for (const [id,step] of [['compare-prev',-1],['compare-next',1]]) {
+    const button = $(id);
+    const fps = Number(after.fps);
+    button.disabled = !(fps > 0);
+    button.title = fps > 0 ? (step>0?'Next':'Previous')+' frame at B rate ('+fps+' fps)' : 'B frame rate unavailable';
+    button.addEventListener('click', () => {
+      v1.pause();
+      v2.pause();
+      const target = Math.max(0,Math.min(Number(seekInput.max),elapsed(v2)+step/fps));
+      for (const v of [v1,v2]) setVideoTime(v,position(v,target));
+      updateBar();
+    },sig);
+  }
   function matchRate(src,dst) {
     const rate = Math.min(16, Math.max(.0625,src.playbackRate * factor(dst)/factor(src)));
     if (Math.abs(dst.playbackRate-rate) > 0.001) dst.playbackRate = rate;
@@ -4551,6 +4670,7 @@ function syncVideoPair(v1, v2) {
 
     src.addEventListener('loadedmetadata', () => {
       if (destroyed) return;
+      updateView();
       if (offsets.get(src)) setVideoTime(src,offsets.get(src));
       if (src._pendingSyncTime != null) {
         const pending = src._pendingSyncTime;
@@ -4630,57 +4750,89 @@ function updateView() {
   const panel = $('preview');
   const frames = [...panel.querySelectorAll('.image-frame')];
   const images = [...panel.querySelectorAll('img')];
-  const videoFrames = [...panel.querySelectorAll('.image-frame > video')];
-  const readyZoom = images.length && images.length === panel.children.length && !isLivePreviewVisible();
-  const aspectFor = item => {
-    const [w,h] = (item?.dimensions || '').split('x').map(Number);
-    return w/h;
-  };
-  const matches = !videoFrames.length || Math.abs(aspectFor(compareItem)-aspectFor(previewItem)) < 0.01;
-  if (!matches) panel.classList.remove('wiping');
-  const canWipe = matches && frames.length === 2 && frames.length === panel.children.length && !isLivePreviewVisible();
-  const showVideoCompareBar = videoFrames.length === 2 && frames.length === panel.children.length && !isLivePreviewVisible();
-  $('zoom-tools').classList.toggle('hidden', !readyZoom);
-  $('video-compare-bar').classList.toggle('hidden', !showVideoCompareBar);
-  $('wipe').classList.toggle('hidden', !canWipe);
-  const wiping = canWipe && panel.classList.contains('wiping');
-  for (const v of videoFrames) v.controls = !wiping;
+  const videos = [...panel.querySelectorAll('.image-frame > video')];
+  const ready = frames.length === panel.children.length && !isLivePreviewVisible();
+  const pair = ready && frames.length === 2 && (images.length === 2 || videos.length === 2);
+  const videoPair = pair && videos.length === 2;
+  const items = [compareItem, previewItem];
+  const sizes = pair ? frames.map((f,i)=>mediaSize(f.firstElementChild,items[i])) : [];
+  const geometry = pair && !videoPair && comparisonGeometry(items,sizes);
+  const select = $('compare-align');
+  select.querySelector('[value=overlap]').disabled = !geometry;
+  if (!geometry && select.value === 'overlap') select.value = 'auto';
+  const mode = select.value;
+  const aligned = mode !== 'fit' && geometry;
+  const matches = !videoPair || Math.abs(sizes[0][0]/sizes[0][1]-sizes[1][0]/sizes[1][1]) < .01;
+  const canWipe = pair && (matches || ['manual','aligned'].includes(mode));
+  if (!canWipe) panel.classList.remove('wiping');
+  const difference = pair && $('compare-difference').checked && !blinking;
+  const wiping = canWipe && panel.classList.contains('wiping') && !difference;
+  panel.classList.toggle('paired',pair);
+  panel.classList.toggle('difference',difference);
+  panel.classList.toggle('registered',Boolean(aligned));
+  $('zoom-tools').classList.toggle('hidden', !(ready && images.length && images.length === frames.length));
+  $('video-compare-bar').classList.toggle('hidden', !videoPair);
+  $('compare-tools').classList.toggle('hidden', !pair);
+  if (!pair) {
+    showInspect(false);
+    $('compare-lens').hidden = true;
+    if (document.fullscreenElement === panel.parentElement && !compareItem) document.exitFullscreen().catch(()=>{});
+  }
+  for (const v of videos) v.controls = false;
   $('divider').classList.toggle('hidden', !wiping);
-  $('wipe').textContent = wiping ? 'Side by side' : 'Slider';
-  const showBanner = Boolean(compareItem && !isLivePreviewVisible());
-  $('compare-banner').classList.toggle('hidden', !showBanner);
-  if (showBanner) {
-    const paired = compareItem.path && previewItem?.path && compareItem.path !== previewItem.path;
-    $('compare-banner-text').textContent = paired
-      ? showVideoCompareBar ? [compareItem,previewItem].map((item,i) =>
-        [i ? 'B' : 'A',item.dimensions,item.fps && item.fps+' fps'].filter(Boolean).join(' ')).join(' · ') + (matches ? '' : ' · Different framing')
-        : 'Comparing 2 items · Click History to swap'
-      : 'Compare active · Pick a second result in History';
-    $('compare-mode-btn').classList.toggle('hidden', !canWipe);
-    $('compare-mode-btn').textContent = wiping ? 'Side by side' : 'Slider';
+  $('compare-mode-btn').classList.toggle('hidden', !canWipe);
+  $('compare-mode-btn').textContent = wiping ? 'Side by side' : 'Slider';
+  $('compare-options').textContent = difference ? 'Difference \u25be' : 'Inspect \u25be';
+  $('compare-banner').classList.toggle('hidden', !compareItem || isLivePreviewVisible());
+  if (compareItem) {
+    const summary = items.map((item,i)=>[i?'B':'A',item?.dimensions,item?.fps && item.fps+' fps'].filter(Boolean).join(' ')).join(' / ');
+    $('compare-banner-text').textContent = pair ? summary + (matches ? '' : ' / Different framing') :
+      'Compare active - pick a second '+compareItem.kind+' in History';
+    $('compare-banner-text').title = items.map(item=>item?.name).join(' / ');
+  }
+  if (wiping && !dividerMoved) {
+    // A one-sided extension can leave the original completely outside a 50% wipe.
+    let split = 50;
+    if (aligned && mode !== 'overlap' && panel.clientWidth) {
+      const fit = Math.min(panel.clientWidth/aligned.w, panel.clientHeight/aligned.h);
+      split += 100*(aligned.box[0]+aligned.box[2]/2-aligned.w/2)*fit/panel.clientWidth;
+    }
+    $('divider').value = Math.min(97,Math.max(3,split));
   }
   panel.style.setProperty('--split', $('divider').value + '%');
-  for (const img of images) {
+  if (pair) {
+    $('compare-hint').textContent = !$('compare-link').checked ? 'Drag or zoom either side independently. Link to move together.' :
+      aligned ? 'Using saved '+geometry.kind+' placement.' : mode === 'aligned' ? 'Stretch both to B framing.' :
+      matches ? 'Fit each item to its pane.' : 'Different framing. Choose Manual or Aligned for Slider.';
+    layoutPair(frames,sizes,aligned,mode);
+    $('compare-zoom').textContent = Math.round((activePane ? secondView : view).scale*100)+'%';
+  } else for (const img of images) {
     img.style.transform = 'translate(' + view.x + 'px,' + view.y + 'px) scale(' + view.scale + ')';
   }
   const img = images.at(-1);
   if (img?.naturalWidth) {
-    const fit = Math.min(img.clientWidth / img.naturalWidth, img.clientHeight / img.naturalHeight);
-    $('actual').textContent = Math.round(100 * fit * view.scale) + '%';
+    const fit = pair ? frames[1]._projection.fit : Math.min(img.clientWidth/img.naturalWidth,img.clientHeight/img.naturalHeight);
+    $('actual').textContent = Math.round(100 * fit * (pair ? secondView : view).scale) + '%';
   }
 }
 
-function zoom(scale, x = 0, y = 0) {
-  scale = Math.min(64, Math.max(.1, scale));
-  const ratio = scale / view.scale;
-  view.x = x + (view.x - x) * ratio;
-  view.y = y + (view.y - y) * ratio;
-  view.scale = scale;
+function cameras() {
+  if (!$('preview').classList.contains('paired') || $('compare-link').checked) return [view,secondView];
+  return [activePane ? secondView : view];
+}
+
+function zoomBy(factor, x=0, y=0) {
+  for (const v of cameras()) {
+    const scale = Math.min(64,Math.max(.1,v.scale*factor));
+    v.x = x+(v.x-x)*scale/v.scale;
+    v.y = y+(v.y-y)*scale/v.scale;
+    v.scale = scale;
+  }
   updateView();
 }
 
 function fitView() {
-  Object.assign(view, {scale: 1, x: 0, y: 0});
+  for (const v of [view,secondView]) Object.assign(v,{scale:1,x:0,y:0});
   updateView();
 }
 
@@ -4750,7 +4902,6 @@ function setGalleryExpanded(expanded) {
 function setupLibrary() {
   setGalleryExpanded(loadJson('studio.galleryLayout.v1', 'strip') === 'grid');
   $('gallery-layout-toggle').onclick = () => setGalleryExpanded(!$('stage').classList.contains('gallery-expanded'));
-  $('compare-mode-btn').onclick = () => $('wipe').click();
   $('compare-exit-btn').onclick = () => { compareItem = null; preview(previewItem); };
   $('gallery-load-more').onclick = () => {
     state.galleryLimit = Math.min(1000, state.galleryLimit + 60);
@@ -4960,41 +5111,146 @@ function setupWorkspace() {
   $('live-mini').onclick = () => { $('follow').checked = true; renderLivePreview(); };
   const panel = $('preview');
   new ResizeObserver(updateView).observe(panel);
-  $('fit').onclick = panel.ondblclick = fitView;
-  $('zoom-in').onclick = () => zoom(view.scale * 1.25);
-  $('zoom-out').onclick = () => zoom(view.scale / 1.25);
+  $('fit').onclick = $('compare-fit').onclick = fitView;
+  panel.ondblclick = e => { if (panel.classList.contains('paired') || e.target.closest('.image-frame')) fitView(); };
+  $('zoom-in').onclick = () => zoomBy(1.25);
+  $('zoom-out').onclick = () => zoomBy(.8);
   $('actual').onclick = () => {
-    const img = panel.querySelector('.image-frame:last-child img');
-    if (img?.naturalWidth) {
-      fitView();
-      zoom(Math.max(img.naturalWidth / img.clientWidth, img.naturalHeight / img.clientHeight));
-    }
+    const img = [...panel.querySelectorAll('img')].at(-1);
+    if (!img?.naturalWidth) return;
+    activePane = 1;
+    fitView();
+    zoomBy(1/(img.parentElement._projection?.fit || Math.min(img.clientWidth/img.naturalWidth,img.clientHeight/img.naturalHeight)));
   };
-  $('wipe').onclick = () => {
-    panel.classList.toggle('wiping');
-    $('divider').value = 50;
+  $('compare-mode-btn').onclick = () => {
+    if ($('compare-difference').checked) panel.classList.add('wiping');
+    else panel.classList.toggle('wiping');
+    $('compare-difference').checked = false;
+    updateView();
+  };
+  $('divider').oninput = () => {
+    dividerMoved = true;
+    panel.style.setProperty('--split', $('divider').value+'%');
+  };
+  $('compare-options').onclick = () => showInspect($('compare-settings').classList.contains('hidden'));
+  document.addEventListener('pointerdown', e => {
+    if (!e.target.closest('#compare-options,#compare-settings')) showInspect(false);
+  });
+  $('compare-align').onchange = e => {
+    $('compare-link').checked = e.target.value !== 'manual';
     fitView();
   };
-  $('divider').oninput = updateView;
+  $('compare-difference').onchange = updateView;
+  $('compare-link').onchange = updateView;
+  $('compare-swap').onclick = () => { swapped = !swapped; updateView(); };
+  $('compare-full').onclick = async () => {
+    try {
+      if (document.fullscreenElement === panel.parentElement) await document.exitFullscreen();
+      else await panel.parentElement.requestFullscreen();
+    } catch { toast('Fullscreen unavailable here. Open standalone Studio or use Focus.', 'error'); }
+  };
+  document.addEventListener('fullscreenchange', () => {
+    const full = document.fullscreenElement === panel.parentElement;
+    $('compare-full').setAttribute('aria-pressed',String(full));
+    $('compare-full').title = full ? 'Exit fullscreen' : 'Fullscreen comparison';
+    $('compare-full').setAttribute('aria-label',$('compare-full').title);
+    updateView();
+  });
+
+  // A small canvas samples only the area under the pointer, including video
+  // in motion. Use the same orientation and clipping as the displayed pane.
+  const lens = $('compare-lens');
+  let pointer, lensFrame;
+  function paintLens() {
+    cancelAnimationFrame(lensFrame);
+    lens.hidden = true;
+    if (drag || !pointer || !$('compare-magnify').checked || !panel.classList.contains('paired')) return;
+    const {x,y} = pointer, rect = panel.getBoundingClientRect();
+    if (x<rect.left || x>rect.right || y<rect.top || y>rect.bottom) return;
+    const ctx = lens.getContext('2d');
+    const diff = panel.classList.contains('difference');
+    const panes = diff ? [...panel.children] : [document.elementFromPoint(x,y)?.closest('.image-frame')];
+    if (!panes[0]) return;
+    ctx.fillStyle = '#111';
+    ctx.fillRect(0,0,192,192);
+    for (const [index,pane] of panes.entries()) {
+      const m = pane.firstElementChild, r = m.getBoundingClientRect();
+      if (!(m.naturalWidth || m.readyState>=2)) continue;
+      const {rotate,flip,project,fit} = pane._projection;
+      const [sw,sh] = mediaSize(m);
+      const scale = pane === panel.firstElementChild ? view.scale : secondView.scale;
+      const w = project ? (rotate%180 ? r.height : r.width) : sw*fit*scale;
+      const h = project ? (rotate%180 ? r.width : r.height) : sh*fit*scale;
+      ctx.save();
+      ctx.translate(96,96);
+      ctx.scale(3,3);
+      ctx.translate(r.left+r.width/2-x,r.top+r.height/2-y);
+      ctx.scale(flip ? -1 : 1,1);
+      ctx.rotate(-rotate*Math.PI/180);
+      if (index) ctx.globalCompositeOperation = 'difference';
+      if (pane._clip) {
+        const [left,top,width,height] = pane._clip;
+        ctx.beginPath();
+        ctx.rect((left-.5)*w,(top-.5)*h,width*w,height*h);
+        ctx.clip();
+      }
+      ctx.drawImage(m,-w/2,-h/2,w,h);
+      ctx.restore();
+    }
+    lens.hidden = false;
+    lens.style.left = x-rect.left+'px';
+    lens.style.top = y-rect.top+'px';
+    if (panel.querySelector('video')) lensFrame = requestAnimationFrame(paintLens);
+  }
+  $('compare-magnify').onchange = paintLens;
+  panel.onpointerleave = () => { pointer = null; paintLens(); };
+  function pickPane(e) {
+    const frame = e.target.closest('.image-frame');
+    if (!frame || (!panel.classList.contains('paired') && $('zoom-tools').classList.contains('hidden'))) return;
+    activePane = Number(frame !== panel.firstElementChild);
+    return frame;
+  }
   panel.onwheel = e => {
-    if ($('zoom-tools').classList.contains('hidden')) return;
+    const frame = pickPane(e);
+    if (!frame) return;
     e.preventDefault();
-    const box = (e.target.closest('.image-frame') || panel).getBoundingClientRect();
-    zoom(view.scale * Math.exp(-e.deltaY * .0015), e.clientX - box.left - box.width/2, e.clientY - box.top - box.height/2);
+    const box = frame.getBoundingClientRect();
+    zoomBy(Math.exp(-e.deltaY * .0015 * (e.deltaMode ? 16 : 1)),e.clientX-box.left-box.width/2,e.clientY-box.top-box.height/2);
+    paintLens();
   };
   let drag;
   panel.onpointerdown = e => {
-    if (e.target.tagName !== 'IMG' || e.button !== 0) return;
+    if (e.button !== 0 || !pickPane(e)) return;
+    e.preventDefault();
+    document.activeElement?.blur();
     panel.setPointerCapture(e.pointerId);
-    drag = [e.clientX - view.x, e.clientY - view.y];
+    panel.classList.add('dragging');
+    drag = {x:e.clientX,y:e.clientY};
   };
+  panel.onlostpointercapture = () => { drag=null; panel.classList.remove('dragging'); paintLens(); };
   panel.onpointermove = e => {
-    if (!panel.hasPointerCapture(e.pointerId)) return;
-    view.x = e.clientX - drag[0];
-    view.y = e.clientY - drag[1];
-    updateView();
+    pointer = {x:e.clientX,y:e.clientY};
+    if (drag && panel.hasPointerCapture(e.pointerId)) {
+      for (const v of cameras()) {
+        v.x += e.clientX-drag.x;
+        v.y += e.clientY-drag.y;
+      }
+      drag = pointer;
+      updateView();
+    }
+    paintLens();
   };
+  function endBlink() {
+    if (blinking) { blinking=false; updateView(); }
+  }
+  window.addEventListener('blur',endBlink);
+  document.addEventListener('keyup', e => { if (e.code === 'Space') endBlink(); });
   document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !$('compare-settings').classList.contains('hidden')) {
+      showInspect(false);
+      $('compare-options').focus();
+      return;
+    }
     if (e.key === 'Escape') closeCardContextMenu();
     if ($('crop-dialog').open || $('frame-picker').open || $('video-cut').open || $('video-export').open) return;
     if ($('lightbox').open && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -5020,7 +5276,12 @@ function setupWorkspace() {
     }
     if (e.key === ' ' && !e.target.closest('button,.media-card')) {
       e.preventDefault();
-      $('focus-stage').click();
+      if (panel.classList.contains('paired')) {
+        if (!blinking && ![...panel.querySelectorAll('video')].some(v=>!v.paused)) {
+          blinking=true;
+          updateView();
+        }
+      } else $('focus-stage').click();
     }
     if (['ArrowLeft','ArrowRight'].includes(e.key)) {
       e.preventDefault();
@@ -5112,8 +5373,8 @@ async function receiveMultiFiles(files) {
       await uploadFileForSlot(file, 'video_guide', null);
     } else if (kind === 'video' && afterSlots.includes('video_source') && !hasInput('video_source')) {
       await uploadFileForSlot(file, 'video_source', null);
-    } else if (kind === 'audio' && afterSlots.includes('audio_guide') && !hasInput('audio_guide')) {
-      await uploadFileForSlot(file, 'audio_guide', null);
+    } else if (kind === 'audio' && afterSlots.some(slot => slot.startsWith('audio_guide') && !hasInput(slot))) {
+      await uploadFileForSlot(file, afterSlots.find(slot => slot.startsWith('audio_guide') && !hasInput(slot)), null);
     } else {
       skipped.push(file.name);
     }
@@ -5140,7 +5401,7 @@ async function receiveMedia(file, item, slot, replacement) {
         autoSwitched = { mode: 'video', taskName: targetTask };
       }
     } else if (kind === 'audio') {
-      if (currentSlots.includes('audio_guide')) slot = 'audio_guide';
+      if (currentSlots.some(s => s.startsWith('audio_guide'))) slot = currentSlots.find(s => s.startsWith('audio_guide') && !hasInput(s)) || currentSlots.find(s => s.startsWith('audio_guide'));
       else {
         const targetMode = state.mode === 'speech' ? 'speech'
           : state.mode === 'audio' ? 'audio'
@@ -5314,7 +5575,7 @@ function renderPresetPrompts(p) {
   box.replaceChildren();
   const base = presetBase(p);
   for (const key of Object.values(promptKeys)) {
-    if (key === 'negative_prompt' && $('neg-prompt-input').disabled) continue;
+    if (key === 'negative_prompt' && (audioSource || $('neg-prompt-input').disabled)) continue;
     if (!base.prompts[key] && !patch.prompts[key]) continue;
     const row = document.createElement('div');
     row.className = 'preset-part';
@@ -5640,10 +5901,6 @@ function applyProfile(p, keepDraft = false, reset = false) {
   const draft = restoreWork(p,reset || keepDraft);
   state.loras = state.loras.filter(l => !(p.inherited || p.files).some(f => f.file === l.file));
   if (!keepDraft) {
-    if (getActiveModelRecord()?.capabilities.music) {
-      $('music-style').value = p.prompts?.alt_prompt || '';
-      if (p.values?.duration_seconds) $('audio-duration').value = p.values.duration_seconds;
-    }
     if (sliderOwns('denoising_strength') && p.values?.denoising_strength != null) {
       $('video-edit-strength').value = p.values.denoising_strength;
       $('video-edit-strength-val').textContent = Number($('video-edit-strength').value).toFixed(2);
@@ -5662,6 +5919,7 @@ function applyProfile(p, keepDraft = false, reset = false) {
     $('video-edit-strength-val').textContent = Number($('video-edit-strength').value).toFixed(2);
     $('neg-prompt-input').classList.toggle('hidden', !$('neg-prompt-input').value);
   }
+  if (!keepDraft) initAudio(schema,p,p.audio);
   const key = 'studio.recent.' + state.activeModel;
   saveJson(key, [p.id, ...loadJson(key, []).filter(id => id !== p.id)].slice(0,10));
   saveTuning();
@@ -5693,6 +5951,7 @@ function editProfile(p, mode) {
     model:state.activeModel, base:p.base ?? p.id, baseRevision:p.revision,
     fields, loras:live ? state.loras : mine?.loras || [],
     refs:live ? state.attachments.image_refs : mine?.refs || [],
+    audio:live ? audioSnapshot() : mine?.audio,
     draft:live ? Object.fromEntries(draftFields.map(key => [key,$(key).value])) : mine?.draft || {},
     edits:structuredClone(live ? patch.edits : mine?.edits || []),
     live,
@@ -5737,6 +5996,14 @@ function savePersonal(e) {
     const keys = draftGroups[box.value];
     if (keys) for (const key of keys) record.draft[key] = editing.draft[key];
     else record[box.value] = structuredClone(editing[box.value]);
+  }
+  if (editing.audio && record.fields) {
+    record.audio = structuredClone(editing.audio);
+    if (!Object.hasOwn(record.draft,'prompt-input')) {
+      delete record.audio.values['music-style'];
+      delete record.audio.values['neg-prompt-input'];
+      record.audio.negative = false;
+    }
   }
   if (record.loras) record.edits = editing.edits;
   if (!storePersonal([...personal.filter(p => p.id !== id), record])) return;
@@ -5788,7 +6055,10 @@ async function importPersonal(file) {
     const edits = raw.edits || [];
     if (!Array.isArray(edits) || !edits.every(e=>Number.isInteger(e.index) && typeof e.file==='string' &&
       (e.removed === true || (Number.isFinite(e.strength) && Math.abs(e.strength)<=5)))) throw Error();
-    const item = {edits,id:personalId(), model:raw.model, base:raw.base, fields, draft,
+    const audio = raw.audio;
+    if (audio && (audio.model !== state.activeModel || typeof audio.flags !== 'string' ||
+        !audio.values || Object.values(audio.values).some(v => typeof v !== 'string'))) throw Error();
+    const item = {audio,edits,id:personalId(), model:raw.model, base:raw.base, fields, draft,
       name:String(raw.name || 'Imported').slice(0,80), notes:String(raw.notes || '').slice(0,500),
       refs:refs.map(({path,name,uid,label,role,who}) => ({path,name,uid,label,role,who})), loras:loras.map(({file,multiplier}) => ({file,multiplier:Number(multiplier)}))};
     if (personal.some(p => p.name === item.name && p.model === item.model)) item.name += ' copy';
@@ -5818,6 +6088,8 @@ async function loadSchema(model, refresh = false) {
       } else patch = presetBase(p);
       renderAttachmentChips();
     } else if (!p || state.restored) patch = presetBase(p || defaultProfile);
+    initAudio(schema,p || defaultProfile,pendingAudio || p?.audio);
+    pendingAudio = null;
     renderInspectorModel(schema);
     document.querySelectorAll('.inspector-section').forEach(el => el.classList.remove('hidden'));
     if (!p) toast('The selected preset is unavailable. Choose another preset.', 'error');
@@ -6331,6 +6603,141 @@ function renderImageWorkflow() {
   $('image-frame-row').classList.toggle('hidden', !sourceFraming());
 }
 
+const audioPanels = ['audio-options','music-style-field','lyrics-buttons','duration-chips',
+  'audio-duration-field','audio-strength-field','reset-negative'];
+const audioSlots = ['audio_guide','audio_guide2','audio_guide3','custom_guide'];
+let audioSource, pendingAudio, negativeEdited;
+
+function audioRequest() {
+  const m = getActiveModelRecord(), c = m?.audio_controls;
+  if (!audioSource || !c) return {};
+  const duration = $('audio-duration').value;
+  return {
+    audio_prompt_type:audioSource.code + ($('audio-option').checked ? c.option.flag : ''),
+    ...(c.modes.choices?.length && {model_mode:$('audio-mode').value}),
+    ...(!$('music-style-field').classList.contains('hidden') && {alt_prompt:$('music-style').value}),
+    ...(m.duration_slider && duration !== '' && {audio_duration:Number(duration)}),
+    ...(audioSource.strength && {audio_scale:Number($('audio-strength').value)}),
+  };
+}
+
+function audioSnapshot() {
+  if (!audioSource) return pendingAudio;
+  const request = audioRequest();
+  return {model:state.activeModel, flags:request.audio_prompt_type, mode:request.model_mode,
+    negative:negativeEdited, values:Object.fromEntries(['music-style','audio-duration','audio-strength',
+      'neg-prompt-input'].map(id => [id,$(id).value]))};
+}
+
+function audioDurationLabel(model) {
+  if (audioSource?.code === 'AC') return 'Total including source (seconds)';
+  const slider = model.duration_slider;
+  return slider.label || slider.name || (state.mode === 'speech' ? 'Maximum duration (seconds)' : 'Target duration (seconds)');
+}
+
+function initAudio(schema, profile, snapshot) {
+  const model = getActiveModelRecord(), c = model?.audio_controls;
+  if (!c) return;
+  if (snapshot?.model !== state.activeModel) snapshot = null;
+  const values = {...schema.defaults,...profile.values,...profile.prompts};
+  const fields = snapshot?.values || {};
+  const music = model.capabilities.music, slider = model.duration_slider;
+  const guided = ['Voice reference','Audio variation'].includes(task[0]);
+  const sources = c.sources.filter(s => !guided || Object.keys(s.slots).length);
+  if (!sources.length) return;
+  const flags = String(snapshot?.flags ?? profile.values?.audio_prompt_type ??
+    (!guided && c.default == null && c.sources[0].code === '' && schema.defaults.audio_prompt_type === 'A'
+      ? '' : values.audio_prompt_type ?? c.default ?? ''));
+  const code = c.option.flag ? flags.replace(c.option.flag,'') : flags;
+  function choices(id,label,items,value) {
+    const select = $(id);
+    select.parentElement.classList.toggle('hidden',!items.length);
+    select.previousElementSibling.textContent = label;
+    select.replaceChildren(...items.map(item => Array.isArray(item) ? new Option(...item) : new Option(item,item)));
+    if (items.some(item => String(Array.isArray(item) ? item[1] : item) === String(value))) select.value = value;
+    select.title = select.selectedOptions[0]?.text || '';
+  }
+  $('audio-options').classList.remove('hidden');
+  choices('audio-source',c.label || 'Audio source',sources.map(s => [s.label,s.code]),code);
+  choices('audio-mode',c.modes.label || 'Mode',c.modes.choices || [],snapshot?.mode ?? values.model_mode ?? c.modes.default);
+  $('option-label').textContent = c.option.label || '';
+  $('audio-option').parentElement.classList.toggle('hidden',!c.option.flag);
+  $('audio-option').checked = !!c.option.flag && flags.includes(c.option.flag);
+  $('alt-label').textContent = (c.alt.label || 'Music style') + (c.required ? ' (required)' : '');
+  $('music-style').required = c.required;
+  $('music-style').placeholder = music ? 'Genre, BPM, key, vocal style (e.g. soul, 90 BPM, D minor, warm alto)' : c.alt.placeholder || '';
+  $('music-style').value = fields['music-style'] ?? profile.prompts?.alt_prompt ?? (c.required ? '' : values.alt_prompt ?? '');
+  $('audio-strength').value = fields['audio-strength'] ?? values.audio_scale ?? 0.5;
+  $('audio-duration-field').classList.toggle('hidden',!slider);
+  if (slider) Object.assign($('audio-duration'),{min:slider.min,max:slider.max,step:slider.increment || 'any',
+    value:fields['audio-duration'] ?? values.duration_seconds ?? slider.default ?? slider.min});
+  const neg = $('neg-prompt-input');
+  negativeEdited = !!snapshot?.negative;
+  neg.value = negativeEdited ? fields['neg-prompt-input'] : values.negative_prompt ?? '';
+  neg.classList.toggle('hidden',!model.capabilities.negative || !neg.value);
+  $('reset-negative').classList.toggle('hidden',!model.capabilities.negative);
+  $('reset-negative').onclick = () => {
+    neg.value = values.negative_prompt ?? '';
+    negativeEdited = false;
+    neg.classList.remove('hidden');
+    saveDraft();
+  };
+  function buttons(id,items,action) {
+    $(id).classList.toggle('hidden',!music || !items.length);
+    $(id).replaceChildren(...items.map(item => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'small-btn';
+      button.textContent = typeof item === 'number' ? item + 's' : item;
+      button.disabled = typeof item === 'number' && (item < slider.min || item > slider.max ||
+        !!(slider.increment && (item-slider.min)%slider.increment));
+      button.onclick = () => action(item);
+      return button;
+    }));
+  }
+  buttons('lyrics-buttons',['[Verse]','[Chorus]','[Instrumental]'],tag => {
+    const input = $('prompt-input');
+    input.focus();
+    input.setRangeText((input.selectionStart && input.value[input.selectionStart-1] !== '\n' ? '\n' : '') + tag + '\n',
+      input.selectionStart,input.selectionEnd,'end');
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  buttons('duration-chips',slider ? [30,60,120,240] : [],seconds => {
+    $('audio-duration').value = seconds;
+    $('audio-duration').dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  function strength() {
+    $('strength-label').textContent = c.scale + ' · ' + Number($('audio-strength').value).toFixed(2) +
+      (audioSource.code === 'AE' ? ' (higher changes more)' : ' (higher follows source more closely)');
+  }
+  function changeSource() {
+    audioSource = sources.find(s => s.code === $('audio-source').value) || sources[0];
+    task = [task[0],Object.keys(audioSource.slots),[]];
+    for (const key of audioSlots) if (!task[1].includes(key)) delete state.attachments[key];
+    $('audio-source').title = audioSource.label;
+    $('audio-help').textContent = audioSource.code === 'AI' ? 'Set inpaint start and end in Advanced settings.' :
+      audioSource.code === 'AC' ? 'Total duration must exceed the recording.' :
+      audioSource.label.length > 35 ? audioSource.label : c.modes.description || c.alt.description || '';
+    $('music-style-field').classList.toggle('hidden',!(music || Object.keys(c.alt).length) ||
+      !!(c.alt.audio_prompt_type && !audioSource.code.includes(c.alt.audio_prompt_type)));
+    $('audio-strength-field').classList.toggle('hidden',!audioSource.strength);
+    if (slider) $('audio-duration-label').textContent = audioDurationLabel(model);
+    strength();
+    renderAttachmentChips();
+    renderActiveModelBar();
+    renderReadout();
+    saveDraft();
+  }
+  $('audio-strength').oninput = strength;
+  $('audio-source').onchange = changeSource;
+  $('audio-option').onchange = saveDraft;
+  $('audio-mode').onchange = event => {
+    event.target.title = event.target.selectedOptions[0].text;
+    saveDraft();
+  };
+  changeSource();
+}
+
 function renderTaskControls() {
   renderPromptHistory();
   const name = task?.[0] || '';
@@ -6346,18 +6753,11 @@ function renderTaskControls() {
   $('res-tier-select').closest('.chip-control').classList.toggle('hidden', automatic || isUpscale() || !!editKind() || !['video','image'].includes(state.mode));
   const model = getActiveModelRecord();
   const music = model?.capabilities.music && state.mode === 'audio';
-  $('music-style-field').classList.toggle('hidden', !music);
+  if (!model?.audio_controls || !['audio','speech'].includes(state.mode)) {
+    for (const id of audioPanels) $(id).classList.add('hidden');
+  }
   document.querySelector('label[for="prompt-input"]').textContent = music ? 'Lyrics or [Instrumental]' : 'Prompt';
   if (music) $('prompt-input').placeholder = 'Enter lyrics or [Instrumental]';
-  const slider = model?.duration_slider;
-  $('audio-duration-field').classList.toggle('hidden', !slider);
-  $('audio-strength-field').classList.toggle('hidden', name !== 'Audio variation' || !model?.capabilities.audio_scale);
-  if (slider) {
-    const duration = $('audio-duration');
-    $('audio-duration-label').textContent = slider.label || 'Duration (seconds)';
-    Object.assign(duration,{min:slider.min,max:slider.max,step:slider.increment || 'any'});
-    if (!duration.value || !duration.checkValidity()) duration.value = slider.default ?? slider.min;
-  }
   const fps = model?.fps || 16;
   const minF = model?.frames_minimum || 17;
   const maxF = model?.frames_maximum || 337;

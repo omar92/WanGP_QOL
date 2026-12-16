@@ -551,11 +551,20 @@ class StudioTests(TestCase):
                 self.assertEqual(img.getpixel((250, 80)), (0, 0, 255))
                 self.assertTrue(0 < img.getpixel((159, 80))[0] < 255)
             saved = service.image_settings(result.name, str(result.stat().st_mtime_ns))
+            self.assertEqual(service._extract_lineage(result)["alignment"],
+                             dict(kind="outpaint", box=[0, 0, 160, 160]))
             self.assertEqual(saved["task"], "Outpaint image")
             self.assertEqual(saved["prompt"], data["prompt"])
             self.assertEqual(saved["attachments"]["image_guide"]["path"], "scene.png")
             self.assertNotIn("image_refs", saved["attachments"])
             self.assertEqual(saved["video_outpaint_margins"], "0 0 0 100")
+
+    def test_comparison_outpaint_saved_size(self):
+        from plugins.studio.service import _outpaint_box
+        geometry = dict(source="160x160", margins="0 0 100 0", ratio="", native=False,
+                        resolution="320x160", quantum=16)
+        self.assertEqual(_outpaint_box(geometry, (640, 320)), [320, 0, 320, 320])
+        self.assertEqual(_outpaint_box(dict(geometry, native=True), (640, 320)), [320, 0, 320, 320])
 
     def test_image_outpaint_native_and_inpaint_padded_fallback(self):
         from io import BytesIO
@@ -753,6 +762,8 @@ class StudioTests(TestCase):
             self.assertEqual(rotated.status_code, 200, rotated.text)
             saved = rotated.json()
             self.assertTrue(saved["lineage"]["has_crop"])
+            self.assertEqual(saved["lineage"]["alignment"],
+                             dict(kind="crop", box=[16, 16, 48, 32], rotate=90, flip=True))
             restored = service.image_settings(saved["path"], saved["revision"])
             self.assertEqual(restored["recipe"], {**spec, "output_width": 32, "output_height": 48})
             with Image.open(service.resolve_safe_file(rotated.json()["path"])) as image:
@@ -1764,6 +1775,74 @@ class StudioTests(TestCase):
             })
             self.assertEqual(locked["video_length"], 49)
             self.assertEqual(locked["video_length_locked"], 49)
+
+    def test_audio_voice_and_defaults(self):
+        from plugins.studio.api import GenerateRequest
+        md = dict(metadata=dict(main_output=["audio"], name="Speech"), no_lora=True,
+                  alt_prompt={"label": "Voice instruction"},
+                  model_modes={"choices": [("Auto", "auto"), ("Second", "second")], "default": "auto"},
+                  inference_steps=False, temperature=True, top_k_slider=True, top_p_slider=True,
+                  pause_between_sentences=True, duration_slider=dict(min=0, max=60, increment=.5))
+        self.session.get_model_def.return_value = md
+        self.session.get_default_settings.return_value = dict(num_inference_steps=1, temperature=.8, top_k=30,
+            top_p=.8, pause_seconds=.2, negative_prompt="noise", alt_prompt="sample")
+        def prepare(**args):
+            req = GenerateRequest(model_type="voice", prompt="Hello", quality="fast", **args)
+            return self.service._prepare_settings(self.session, req.model_dump())[0]
+        with self.assertRaisesRegex(ValueError, "description"):
+            prepare()
+        for mode in ("auto", "second"):
+            result = prepare(alt_prompt="warm", model_mode=mode, audio_duration=0,
+                             advanced_overrides=dict(temperature=.9, top_k=20, top_p=.7, pause_seconds=.3))
+            self.assertEqual((result["prompt"], result["alt_prompt"], result["model_mode"]), ("Hello", "warm", mode))
+            self.assertEqual(result["duration_seconds"], 0)
+            self.assertNotIn("num_inference_steps", result)
+            self.assertNotIn("negative_prompt", result)
+            self.assertEqual(result["top_k"], 20)
+        for args in (dict(model_mode="unknown"), dict(audio_duration=.3)):
+            with self.assertRaises(ValueError):
+                prepare(alt_prompt="warm", **args)
+        with patch("plugins.studio.service._profile", return_value=dict(negative_prompt="preset", alt_prompt="warm")):
+            for preset in ("", "p"):
+                for negative in (None, "", "edited"):
+                    result = prepare(preset_id=preset, alt_prompt="warm", negative_prompt=negative, audio_duration=.5)
+                    self.assertEqual(result.get("negative_prompt"), negative if negative is not None else "preset" if preset else None)
+
+    def test_audio_source_roles(self):
+        md = dict(metadata=dict(main_output=["audio"]), no_lora=True, audio_scale_name="Edit Noise Level",
+                  duration_slider=dict(min=1, max=240, increment=1),
+                  custom_guide=dict(file_types=[".abc"], audio_prompt_type="1"))
+        self.session.get_model_def.return_value = md
+        self.session.get_default_settings.return_value = dict(audio_scale=.9, duration_seconds=60,
+            custom_settings=dict(inpaint_start_seconds=0, inpaint_end_seconds=2))
+        with TemporaryDirectory() as folder:
+            service = StudioService(session_override=self.session, outputs_dir_override=folder)
+            Path(folder, "source.wav").write_bytes(b"test")
+            score = service.upload_attachment("song.abc", b"X:1\nK:C\nC")["path"]
+            files = dict(audio_guide="source.wav", audio_guide2="source.wav", audio_guide3="source.wav", custom_guide=score)
+            def prepare(code, inputs, **extra):
+                return service._prepare_settings(self.session, dict(model_type="song", prompt="Lyrics",
+                    audio_prompt_type=code, attachments=inputs, **extra))[0]
+            for code in ("A", "B", "AB", "ABD", "A2", "AB2", "ABD2", "AE", "AI", "AC", "1", "12", "0", "2"):
+                md["audio_prompt_type_sources"] = dict(selection=["", code])
+                result = prepare(code, files)
+                expected = {slot for flag, slot in zip("ABD1", files) if flag in code}
+                self.assertEqual(set(result).intersection(files), expected)
+                self.assertEqual(result["audio_prompt_type"], code)
+                for slot in expected:
+                    with self.assertRaises(ValueError):
+                        prepare(code, {k:v for k,v in files.items() if k != slot})
+                if code == "AE":
+                    self.assertEqual(result["audio_scale"], .9)
+                    self.assertEqual(prepare(code, files, audio_scale=0)["audio_scale"], 0)
+                    with self.assertRaises(ValueError):
+                        prepare(code, files, audio_scale=2)
+            md.update(audio_prompt_type_custom_option=dict(flag="0", label="Remove Unexpected Words"),
+                      audio_prompt_type_sources=dict(selection=["", "A", "AB", "ABD"]))
+            self.session.get_default_settings.return_value.update(guidance_scale=2.5, audio_guidance_scale=1.5, alt_scale=0)
+            self.assertEqual(prepare("ABD0", files, advanced_overrides=dict(audio_guidance_scale=2, alt_scale=.5))["audio_prompt_type"], "ABD0")
+            with self.assertRaises(ValueError):
+                prepare("A0", files, advanced_overrides=dict(guidance_scale=0))
 
     def test_music_parameters(self):
         from plugins.studio.service import _classify_media_type

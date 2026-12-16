@@ -86,9 +86,16 @@
       <output id="fixed-prompt" class="muted" hidden></output>
       <div class="prompt-row">
         <div class="prompt-inputs">
-          <label class="hidden" id="music-style-field">Music style
+          <div id="audio-options" class="hidden">
+            <label><span id="source-label"></span><select id="audio-source"></select></label>
+            <label><span id="mode-label"></span><select id="audio-mode"></select></label>
+            <label><input type="checkbox" id="audio-option"><span id="option-label"></span></label>
+            <span id="audio-help" class="muted"></span>
+          </div>
+          <label class="hidden" id="music-style-field"><span id="alt-label">Music style</span>
             <textarea id="music-style" rows="2" placeholder="Genre, instruments, mood and vocal style"></textarea>
           </label>
+          <div id="lyrics-buttons" class="hidden"></div>
           <label for="prompt-input">Prompt</label>
           <textarea id="prompt-input" rows="2" aria-autocomplete="list" aria-expanded="false" aria-controls="mention-picker" placeholder="Describe what you want to create&hellip; (Ctrl+Enter to generate)"></textarea>
           <div id="mention-picker" class="menu-popover mention-picker hidden" role="listbox" aria-label="Insert image reference"></div>
@@ -100,8 +107,10 @@
           <div id="preset-prompts"></div>
           <label id="audio-duration-field" class="hidden"><span id="audio-duration-label">Duration (seconds)</span>
             <input type="number" id="audio-duration"></label>
-          <label id="audio-strength-field" class="hidden">Source audio strength
+          <div id="duration-chips" class="hidden"></div>
+          <label id="audio-strength-field" class="hidden"><span id="strength-label"></span>
             <input type="range" min="0" max="1" step="0.01" value="0.5" id="audio-strength"></label>
+          <button type="button" class="small-btn hidden" id="reset-negative">Reset negative prompt</button>
           <input type="text" id="neg-prompt-input" class="neg-input hidden" placeholder="Negative prompt (things to avoid)&hellip;">
         </div>
         <div class="prompt-actions">
@@ -335,25 +344,49 @@
           <img id="live-preview" class="hidden" alt="Media being generated">
           <video id="live-preview-video" class="hidden" autoplay loop muted playsinline aria-label="Video being generated"></video>
           <button type="button" id="live-mini" class="hidden" title="Return to live generation"><img alt="Live preview"><span></span></button>
-          <div id="compare-banner" class="compare-banner hidden" role="status">
+          <canvas id="compare-lens" width="192" height="192" hidden></canvas>
+          <div id="compare-banner" class="compare-banner hidden" role="group" aria-label="Compare">
             <span id="compare-banner-text">Comparing Â· Pick another result below</span>
             <button type="button" id="compare-mode-btn" class="small-btn hidden">Slider</button>
+            <div id="compare-tools" class="hidden">
+              <button type="button" id="compare-swap" class="small-btn" title="Swap A and B positions">Swap</button>
+              <button type="button" id="compare-options" class="small-btn" aria-expanded="false" aria-controls="compare-settings">Inspect &#9662;</button>
+              <button type="button" id="compare-full" class="small-btn" aria-label="Fullscreen comparison" title="Fullscreen comparison">&#x26F6;</button>
+            </div>
             <button type="button" id="compare-exit-btn" class="small-btn">Exit</button>
+          </div>
+          <div id="compare-settings" class="hidden" role="group" aria-label="Comparison options">
+            <label>Alignment
+              <select id="compare-align">
+                <option value="auto">Auto</option>
+                <option value="fit">Fit independently</option>
+                <option value="aligned">Aligned</option>
+                <option value="overlap">Overlap only</option>
+                <option value="manual">Manual</option>
+              </select>
+            </label>
+            <small id="compare-hint"></small>
+            <label><input type="checkbox" id="compare-link" checked> Link pan and zoom</label>
+            <label><input type="checkbox" id="compare-difference"> Difference overlay</label>
+            <label><input type="checkbox" id="compare-magnify"> 3&#215; magnifying lens</label>
+            <small>Scroll to zoom, drag to pan, double-click to fit. Hold Space to blink while paused.</small>
           </div>
           <div class="zoom-tools hidden" id="zoom-tools">
             <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
             <button type="button" id="actual" title="Actual pixels">100%</button>
             <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
             <button type="button" id="fit">Fit</button>
-            <button type="button" id="wipe" class="hidden">Slider</button>
           </div>
           <div class="video-compare-bar hidden" id="video-compare-bar" role="group" aria-label="Synced video comparison controls">
             <button type="button" id="video-compare-play" aria-label="Play both videos">▶</button>
+            <button type="button" id="compare-prev" aria-label="Previous frame" title="Previous frame">&#9666;|</button>
+            <button type="button" id="compare-next" aria-label="Next frame" title="Next frame">|&#9656;</button>
             <input id="video-compare-seek" type="range" min="0" max="1" step="0.01" value="0" aria-label="Seek both videos">
             <span id="video-compare-time">0:00 / 0:00</span>
             <button type="button" id="compare-audio" aria-label="Choose comparison audio">Audio B</button>
             <button type="button" id="compare-relative" aria-pressed="false">Time</button>
             <button type="button" id="compare-loop" aria-pressed="false">Loop</button>
+            <button type="button" id="compare-fit">Fit</button>
             <button type="button" id="compare-zoom" aria-label="Zoom both videos">Fit</button>
             <button type="button" id="video-compare-rate" title="Playback speed">1×</button>
           </div>

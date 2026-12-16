@@ -183,12 +183,23 @@ Select **Edit → AI Edit** in the preview or lightbox to start from the display
 
 | Mode | Task | How to start |
 |---|---|---|
-| Audio | **Text to audio** | Describe the sound you want to generate. |
+| Audio | **Music** | Write lyrics or insert **[Instrumental]**. Describe genre, BPM, key and vocal style separately. |
+| Audio | **Sound effects** | Describe the sound you want to generate. |
 | Audio | **Audio variation** | Attach an audio guide and describe the desired variation. |
 | Speech | **Text to speech** | Enter the words to speak and choose a speech model. |
 | Speech | **Voice reference** | Attach reference audio and enter the text to speak. |
 | 3D | **Image to 3D** | Supply a clear reference image or choose **Edit → Turn into 3D** from a picture. |
 | 3D | **Text to 3D** | Describe the object and select a text-capable 3D model. |
+
+Use **[Verse]**, **[Chorus]** and **[Instrumental]** to insert sections at the cursor. Music shortcuts set 30, 60, 120 or 240 seconds within the model range. Blank duration uses the preset or model default. DramaBox accepts zero for automatic timing and half-second increments. A maximum duration can end early.
+
+Select a source mode to reveal the required recordings. Switching modes removes unused inputs. ACE-Step cover uses the original lyrics and source audio. Timbre transfer uses the second recording, alone or alongside the cover. Stable Audio **Edit Noise Level** changes more at higher values. Set inpaint start and end in Advanced settings, or enter a continuation total longer than the source. ACE Music Flash and YuE2 expose planning choices and accept a UTF-8 **.abc** score (up to 1 MB) in score modes. Choose **Audio variation** for YuE2 Hum.
+
+For speech, keep the words separate from the voice description or delivery instruction. Choose a speaker or language where available. VoiceDesign requires a description. DramaBox and Scenema can use up to three ordered speakers. DramaBox **Remove Unexpected Words** is independent of speaker count.
+
+**Settings** shows steps and guidance where available, including fixed values. Advanced settings can include LM or audio guidance, rescale, temperature, Top K, Top P and sentence pauses. Clear the negative prompt to suppress it or choose **Reset negative prompt** to restore the preset or model value. Personal presets store audio mode and duration with settings and secondary text with prompts. **Recreate this** restores recording roles and source choices.
+
+For API clients, `api/generate` accepts `model_mode`, `alt_prompt`, `audio_prompt_type`, `audio_duration` and `audio_scale`. Use the catalog’s `audio_controls` for source codes and required attachment keys (`audio_guide`, `audio_guide2`, `audio_guide3`, `custom_guide`). Append the independent option flag when enabled. Omit `negative_prompt` to inherit or send an empty string to clear it.
 
 Play supported audio and speech results in the preview. Studio provides a download link for mesh files. Open the downloaded file in a compatible 3D viewer.
 
@@ -270,9 +281,19 @@ For video, click or drag in the filmstrip to seek. Drag either handle, drag the 
 
 Enable **Also interpolate frames** or **Also upscale resolution** to add the other tool to one native job. Each tool remembers its submitted settings. Face refinement stays separate. If a combination is unsupported, uncheck the second tool and use two passes. `POST /api/postprocess` accepts an optional `secondary` object with `process_id` and `parameters` for videos.
 
+### Inspect two images or videos
+
+Choose **Compare with original** or pin an item with **Compare with another** and pick a second History item of the same type. Scroll over either pane to zoom around the pointer, drag to pan, and double-click or use **Fit** to reset. **Slider** and **Side by side** keep the current view. Drag the white handle or focus it and use arrow keys. **Swap** exchanges positions while A and B retain their identities and audio. Hold **Space** with the preview focused to swap temporarily while paused. The fullscreen button expands the comparison. Press Escape to leave fullscreen.
+
+Open **Inspect** for the following controls.
+
+- **Auto** places a crop inside the original canvas, reversing resize, rotation and flip for comparison. For image outpaints it places the original inside the expanded canvas. The checkerboard marks uncovered space. The initial divider targets the shared area. Studio reads the direct source link in either order, with placement in gallery `lineage.alignment`. New image outpaints store the fitted or native guide rectangle in local source metadata. Older editor outputs can recover placement from saved margins. Missing or invalid geometry falls back to independent fitting. This aligns the canvas and cannot correct changes to scene content made by a model.
+- **Fit independently** fills each pane as far as its aspect allows. **Aligned** uses recorded geometry or stretches both to B framing. **Overlap only** fits and clips to the saved shared rectangle. **Manual** starts with separate movement. Turn **Link pan and zoom** back on to keep your adjustments while moving both views.
+- **Difference overlay** shows absolute color differences, with black for matching pixels. **Magnifying lens** enlarges the area under the pointer 3 times. Turn either off in **Inspect**. Selecting a new pair resets these tools.
+
 ### Compare video timing
 
-A and B show dimensions and FPS. **Audio B** cycles through muted, A and B. **Time** matches elapsed seconds and compensates for recorded direct trim offsets. Toggle **Relative** to compare progress through different lengths. This aligns progress, not scene content. **Loop** repeats the shared segment. **Fit** cycles through linked 2× and 4× zoom. The slider requires matching aspect ratios.
+A and B show dimensions and FPS. **Audio B** cycles through muted, A and B. **Time** matches elapsed seconds and compensates for recorded direct trim offsets. Toggle **Relative** to compare progress through different lengths. This aligns progress, not scene content. **Loop** repeats the shared segment. **Fit** resets the view. Click the zoom percentage for 2x, 4x and reset. Previous and next frame pause both clips and move by one nominal B frame using the current timing mode. These buttons require a known B frame rate. Variable-rate clips can land between frames. Different aspect ratios default to side by side. Select **Manual** or **Aligned** to enable the slider for those clips.
 
 ### Export a shareable copy
 

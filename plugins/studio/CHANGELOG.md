@@ -4,6 +4,20 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.48.0 (2026-12-16)
+
+- Added model-specific speech instructions, language and speaker selection, music planning, source modes, up to three recording roles, ABC upload and independent dialogue cleanup. Presets and Recreate this retain the selected settings.
+- Added lyric section buttons, style hints, duration shortcuts and model-specific duration, strength and negative prompt defaults. Validate increments, continuation length, edit strength and required inputs.
+- Show inference steps, CFG and supported sampling controls. Preserve fixed settings and skip quality scaling for placeholder step counts.
+- Added backend and browser regressions for audio sources, voice settings, negative prompts, sampling, model switches and music shortcuts.
+
+## v0.47.0 (2026-12-16)
+
+- Added shared pointer zoom, independent or linked pan, Fit, fullscreen, persistent view across layouts, Swap, paused Space preview, A/B labels, a difference overlay and a 3x inspection lens.
+- Added automatic crop and image outpaint registration, overlap clipping, manual alignment and independent fitting. Saved output placement in local source links and exposed it through gallery lineage.
+- Unified video playback controls, added nominal frame steps and millisecond timing, and kept media transforms separate from controls.
+- Added backend placement checks and isolated browser regressions for transformed crops, outpaint positioning, divider state, manual movement, Space, fullscreen, inspection controls, video wheel zoom, dragging and stepping. Real GPU render quality remains unverified.
+
 ## v0.46.0 (2026-12-16)
 
 - Unified image and video cropping with a persistent Save copy footer, continuation menu, responsive settings, eight handles, exact coordinates, aspect presets, zoom, pan, grid, preview, transforms, undo and redo.

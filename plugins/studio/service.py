@@ -199,8 +199,11 @@ def _snap16(value: float) -> int:
 def _music_model(md, meta):
     alt = md.get("alt_prompt")
     label = alt.get("label", "") if isinstance(alt, dict) else ""
+    arch = str((md.get("model") or {}).get("architecture") or md.get("architecture") or "")
+    name = str((md.get("model") or {}).get("name") or "")
     return bool((meta.get("capabilities") or {}).get("text_to_music")
-                or re.search(r"music (caption|style)|genres / tags", label, re.I))
+                or re.search(r"music (caption|style)|genres / tags", label, re.I)
+                or "music" in arch.lower() or "music" in name.lower())
 
 
 def _classify_media_type(model_def: dict[str, Any], metadata: dict[str, Any]) -> str:
@@ -440,6 +443,22 @@ def _fit_dimensions_to_budget(w: int, h: int, model_def: dict[str, Any] | None, 
     return out_w, out_h
 
 
+def _outpaint_box(geometry, size):
+    """Map the guide to the saved canvas using the route's preprocessing rules."""
+    sw, sh = map(int, geometry["source"].split("x"))
+    w, h = size
+    margins, ratio = geometry["margins"], geometry["ratio"]
+    if geometry["native"]:
+        from shared.utils.utils import get_outpainting_frame_location
+        height, width, y, x = get_outpainting_frame_location(
+            h, w, list(map(int, margins.split())), 1, ratio, sh, sw,
+            quantize_margins=geometry["quantum"])
+        return [x, y, width, height]
+    rw, rh = map(int, geometry["resolution"].split("x"))
+    x, y, width, height = placement((sw, sh), ratio, margins, geometry["resolution"])
+    return [x*w/rw, y*h/rh, width*w/rw, height*h/rh]
+
+
 def _normalize_outpaint_margins(raw: Any) -> str:
     text = str(raw or "").strip()
     if not text:
@@ -573,6 +592,8 @@ def _capabilities_for(model_def: dict[str, Any], metadata: dict[str, Any]) -> di
     audio = _declared_choice_values(model_def.get("audio_prompt_type_sources"))
     remake = str(model_def.get("model_type", "")).startswith("viggle_remake")
     media_type = _classify_media_type(model_def, metadata)
+    if media_type in ("audio", "speech") and not audio and model_def.get("any_audio_prompt") and model_def.get("audio_guide_label"):
+        audio = ["", "A"]
     text_key = f"text_to_{media_type}"
     vgo = model_def.get("video_guide_outpainting") or ()
     editor = _editor(model_def, metadata)
@@ -630,8 +651,44 @@ def _infer_field(key: str, default: Any, *, custom: bool = False) -> dict[str, A
     return {"key": key, "label": label, "type": "string", "default": "" if default is None else str(default), "custom": custom}
 
 
+def _audio_controls(md):
+    sources = md.get("audio_prompt_type_sources") or {}
+    modes = md.get("model_modes") or {}
+    alt = md.get("alt_prompt") or {}
+    if not isinstance(alt, dict):
+        alt = {}
+    option = md.get("audio_prompt_type_custom_option") or {}
+    guide = md.get("custom_guide") or {}
+    score = guide.get("audio_prompt_type") if ".abc" in guide.get("file_types", []) else None
+    labels = dict(sources.get("labels") or {})
+    labels.update({str(c[1]): c[0] for c in sources.get("choices", []) if isinstance(c, (list, tuple))})
+    slots = {"A": "audio_guide", "B": "audio_guide2", "D": "audio_guide3"}
+    choices = []
+    codes = _declared_choice_values(sources)
+    if not codes and md.get("any_audio_prompt") and md.get("audio_guide_label"):
+        codes = ["", "A"]
+        labels["A"] = md["audio_guide_label"]
+    for code in codes or [""]:
+        required = {key: (md.get(key + "_label") or fallback).replace(" (optional)", "")
+                    for (flag, key), fallback in zip(slots.items(), ("Source audio", "Reference audio 2", "Reference audio 3"))
+                    if flag in code}
+        if score and score in code:
+            required["custom_guide"] = "ABC score (.abc)"
+        choices.append(dict(code=code, label=labels.get(code, code or "Text only"), slots=required,
+                            strength=bool(md.get("audio_scale_name") and "A" in code and code not in ("AI", "AC"))))
+    return dict(sources=choices, default=sources.get("default"), label=sources.get("label"),
+                modes=modes, option=option, scale=md.get("audio_scale_name"), alt=alt,
+                required=bool(alt.get("required") or alt.get("label") == "Voice instruction"))
+
+
+def _audio_steps(md, defaults):
+    return md.get("inference_steps", True) and (defaults.get("num_inference_steps") or 0) > 1
+
+
 def _kind_from_suffix(path: Path) -> str | None:
     suffix = path.suffix.lower()
+    if suffix == ".abc":
+        return "custom"
     if suffix in VIDEO_EXTS:
         return "video"
     if suffix in IMAGE_EXTS:
@@ -711,9 +768,9 @@ def _preset_catalog(session, model, defaults, loras):
                     "download" if file.startswith(("http:", "https:")) else "missing")
                 files.append(dict(file=local, multiplier=weight, status=status))
             prompts = {key: content[key] for key in ("prompt", "negative_prompt", "alt_prompt")
-                       if isinstance(content.get(key), str) and content[key].strip()}
+                       if isinstance(content.get(key), str) and (content[key].strip() or key != "prompt")}
             values = {k: v for k, v in content.items()
-                      if (k in defaults or k in {"merge_loras", "custom_sigmas", "num_inference_steps2",
+                      if (k in defaults or k in {"model_mode", "audio_prompt_type", "audio_scale", "duration_seconds", "merge_loras", "custom_sigmas", "num_inference_steps2",
                                                  "skip_steps_cache_type", "sample_solver", "flow_shift"})
                       and isinstance(v, (int, float, bool, str))
                       and k not in {"prompt", "negative_prompt", "alt_prompt", "seed", "batch_size",
@@ -827,6 +884,7 @@ class StudioService:
                     "model_type": model_type,
                     "name": meta.get("name") or model_type,
                     "media_type": media_type,
+                    "audio_controls": _audio_controls(model_def) if media_type in ("audio", "speech") else None,
                     "duration_slider": model_def.get("duration_slider") if media_type in ("audio", "speech") else None,
                     "family": meta.get("family") or "",
                     "family_label": meta.get("family_label") or meta.get("family") or "",
@@ -873,6 +931,8 @@ class StudioService:
             "presets": _preset_catalog(session, model_type, defaults, loras),
             "loras": loras,
             "fields": self._model_fields(model_def, defaults),
+            "locked_audio_steps": (defaults.get("num_inference_steps") if model_def.get("lock_inference_steps")
+                                   and _audio_steps(model_def, defaults) else None),
             "fps": _safe_fps(model_def),
             "frames_minimum": min_f,
             "frames_maximum": max_f,
@@ -924,14 +984,34 @@ class StudioService:
             seen_custom.add(key)
             fields.append(_infer_field(key, default_val, custom=True))
 
+        audio = _classify_media_type(model_def, model_def.get("metadata") or {}) in ("audio", "speech")
+        drama = audio and (model_def.get("audio_prompt_type_custom_option") or {}).get("label") == "Remove Unexpected Words"
+        if audio:
+            # ZONOS3 Mini passes top_k and top_p to Sampling without declaring sliders.
+            zonos = "zonos3_mini" in (model_def.get("architecture"), defaults.get("model_type"),
+                                      (model_def.get("metadata") or {}).get("base_model_type"))
+            switches = {"alt_guidance_scale": "alt_guidance", "temperature": "temperature",
+                        "top_k": "top_k_slider", "top_p": "top_p_slider", "pause_seconds": "pause_between_sentences",
+                        "alt_scale": "alt_scale"}
+            for key, label, maximum, step in (
+                ("alt_guidance_scale", "LM guidance", 20, .1), ("temperature", "Temperature", None, .01),
+                ("top_k", "Top K", None, 1), ("top_p", "Top P", 1, .01),
+                ("pause_seconds", "Sentence pause (seconds)", None, .01),
+                ("alt_scale", "Guidance rescale", 1, .01),
+            ):
+                enabled = (model_def.get(switches[key]) or (drama and key == "alt_scale")
+                           or (zonos and key in ("top_k", "top_p")))
+                if enabled and key in defaults and key not in seen_custom:
+                    fields.append(dict(key=key, label=label, min=0, max=maximum, step=step,
+                                       type="integer" if step == 1 else "number", default=defaults[key], custom=False))
         phases = model_def.get("guidance_max_phases", 0)
         supported = {
-            "num_inference_steps": not model_def.get("lock_inference_steps"),
+            "num_inference_steps": not model_def.get("lock_inference_steps") and (not audio or _audio_steps(model_def, defaults)),
             "guidance_phases": phases >= 2 and not model_def.get("lock_guidance_phases"),
             "guidance2_scale": phases >= 2,
             "switch_threshold": phases >= 2,
             "switch_threshold2": phases >= 3,
-            "audio_guidance_scale": model_def.get("audio_guidance"),
+            "audio_guidance_scale": drama or model_def.get("audio_guidance"),
             "embedded_guidance_scale": model_def.get("embedded_guidance"),
             "sliding_window_size": model_def.get("sliding_window"),
             "sliding_window_overlap": model_def.get("sliding_window"),
@@ -941,6 +1021,12 @@ class StudioService:
             if key not in defaults or not supported.get(key, True):
                 continue
             field = dict(spec)
+            if audio and key == "guidance_scale" and model_def.get("guidance_max_phases") == 0 and not drama:
+                field["readonly"] = True
+            if audio and key in seen_custom:
+                continue
+            if drama and key == "guidance_scale":
+                field["min"] = 1
             if key in ("switch_threshold", "switch_threshold2"):
                 declared = model_def.get(key)
                 if isinstance(declared, dict):
@@ -1101,6 +1187,9 @@ class StudioService:
             raise ValueError("Choose an image, video, audio or mesh file.")
         if len(data) > MAX_UPLOAD_BYTES:
             raise ValueError(f"File is too large (limit {MAX_UPLOAD_BYTES // (1024 * 1024)} MB).")
+        if kind == "custom":
+            if len(data) > 1048576 or not data.decode("utf-8-sig").strip() or b"\0" in data:
+                raise ValueError("Choose a UTF-8 ABC score up to 1 MB.")
         if kind == "image":
             # Extension alone is not proof: decode-check images and cap pixels
             # so a mislabelled or decompression-bomb file cannot reach PIL later.
@@ -1536,7 +1625,7 @@ class StudioService:
             settings["model_type"] = model_type
 
         prompt = str(payload.get("prompt") or "").strip()
-        if caps["negative"]:
+        if caps["negative"] and payload.get("negative_prompt") is not None:
             settings["negative_prompt"] = str(payload.get("negative_prompt") or "").strip()
 
         sizing = self._resolve_output(payload, model_def, media_type)
@@ -1547,7 +1636,9 @@ class StudioService:
 
         advanced = dict(payload.get("advanced_overrides") or {})
         quality = str(payload.get("quality") or "balanced").lower()
-        if not caps["fixed_steps"] and "num_inference_steps" in defaults and "num_inference_steps" not in advanced and not preset_id:
+        is_audio = media_type in ("audio", "speech")
+        if (not caps["fixed_steps"] and "num_inference_steps" in defaults and "num_inference_steps" not in advanced
+                and not preset_id and (not is_audio or _audio_steps(model_def, defaults))):
             base_steps = int(defaults.get("num_inference_steps") or 20)
             if quality == "fast":
                 settings["num_inference_steps"] = max(4, round(base_steps * 0.6))
@@ -1776,7 +1867,7 @@ class StudioService:
                     settings["video_prompt_type"] = ref_mode
             else:
                 unsupported_attachments.append("image_refs")
-        if attachments.get("audio_guide"):
+        if not is_audio and attachments.get("audio_guide"):
             if caps["audio_drive"]:
                 settings["audio_guide"] = attachment_path("audio_guide", attachments["audio_guide"])
             else:
@@ -1849,7 +1940,7 @@ class StudioService:
         custom_overrides = dict(settings.get("custom_settings") or {})
         for key, value in advanced.items():
             field = fields.get(key)
-            if field is None:
+            if field is None or field.get("readonly"):
                 raise ValueError(f"Unsupported setting: {key}")
             value = _validate_override_value(key, field, value)
             if field["custom"]:
@@ -1861,31 +1952,89 @@ class StudioService:
         if custom_overrides:
             settings["custom_settings"] = {**custom_defaults, **custom_overrides}
 
-        apply_media_flag_defaults(settings, model_def)
-        if media_type in ("audio", "speech"):
+        if not is_audio:
+            apply_media_flag_defaults(settings, model_def)
+        else:
+            controls = _audio_controls(model_def)
+            flag = controls["option"].get("flag")
+            raw = payload.get("audio_prompt_type")
+            implied = settings.get("audio_prompt_type", defaults.get("audio_prompt_type", controls["default"])) or ""
+            if raw is None:
+                raw = str(implied)
+                if attachments.get("audio_guide") and "A" not in raw:
+                    raw = next((c["code"] for c in controls["sources"] if "A" in c["code"]), raw)
+                    if flag and flag in implied:
+                        raw += flag
+                elif not raw:
+                    raw = controls["sources"][0]["code"]
+            code = raw.replace(flag, "", 1) if flag else raw
+            source = next((c for c in controls["sources"] if c["code"] == code), None)
+            if not source:
+                raise ValueError("Unsupported audio source mode.")
+            if task_name in ("Audio variation", "Voice reference") and not source["slots"]:
+                raise ValueError("Choose a source recording.")
+            settings["audio_prompt_type"] = raw
+            for slot, label in source["slots"].items():
+                if not attachments.get(slot):
+                    raise ValueError(f"Add {label}.")
+                settings[slot] = attachment_path(slot, attachments[slot])
+            modes = controls["modes"]
+            mode = payload.get("model_mode")
+            if mode is None:
+                mode = settings.get("model_mode", defaults.get("model_mode", modes.get("default")))
+            if modes or payload.get("model_mode") is not None:
+                allowed = [c[1] if isinstance(c, (list, tuple)) else c for c in modes.get("choices", [])]
+                if str(mode) not in map(str, allowed):
+                    raise ValueError("Unsupported speaker or model mode.")
+                settings["model_mode"] = next(c for c in allowed if str(c) == str(mode))
+            if code == "AI":
+                custom = settings.get("custom_settings") or custom_defaults
+                end = custom.get("inpaint_end_seconds")
+                if end is None or float(end) <= float(custom.get("inpaint_start_seconds", 0)):
+                    raise ValueError("Inpaint end must be after the start.")
+            alt_flag = controls["alt"].get("audio_prompt_type")
+            if alt_flag and alt_flag not in code:
+                settings["alt_prompt"] = ""
+            elif controls["alt"] or caps["music"]:
+                alt = payload.get("alt_prompt")
+                if alt is None:
+                    alt = settings.get("alt_prompt", "" if controls["required"] else defaults.get("alt_prompt", ""))
+                if controls["required"] and not (alt or "").strip():
+                    raise ValueError("Enter a voice description.")
+                settings["alt_prompt"] = alt or ""
+            if task_name == "Music" and not caps["music_text"]:
+                raise ValueError("This model cannot compose music from text.")
+            if caps["music"] and not settings["prompt"]:
+                raise ValueError("Enter lyrics or [Instrumental].")
+            scale = payload.get("audio_scale")
+            if source["strength"]:
+                if scale is None:
+                    scale = settings.get("audio_scale", defaults.get("audio_scale"))
+                if scale is not None:
+                    if not 0 <= scale <= 1:
+                        raise ValueError("Audio strength must be between 0 and 1.")
+                    settings["audio_scale"] = scale
+            else:
+                settings.pop("audio_scale", None)
             slider = model_def.get("duration_slider")
-            if slider and payload.get("audio_duration") is not None:
-                duration = float(payload["audio_duration"])
-                if not float(slider["min"]) <= duration <= float(slider["max"]):
-                    raise ValueError("Audio duration outside the selected model range.")
-                settings["duration_seconds"] = duration
-            if media_type == "audio":
-                choices = _declared_choice_values(model_def.get("audio_prompt_type_sources"))
-                guided = bool(settings.get("audio_guide"))
-                if payload.get("task_name") == "Audio variation" and not guided:
-                    raise ValueError("Choose a source recording.")
-                if payload.get("task_name") == "Music" and not caps["music_text"]:
-                    raise ValueError("This model cannot compose music from text.")
-                if caps["music"]:
-                    settings["alt_prompt"] = payload.get("alt_prompt") or settings.get("alt_prompt", "")
-                    if not settings["prompt"]:
-                        raise ValueError("Enter lyrics or [Instrumental].")
-                if guided and "A" in choices:
-                    settings["audio_prompt_type"] = "A"
-                elif not guided:
-                    settings["audio_prompt_type"] = "0" if "0" in choices else ""
-                if guided and caps["audio_scale"] and payload.get("audio_scale") is not None:
-                    settings["audio_scale"] = payload["audio_scale"]
+            if slider:
+                duration = payload.get("audio_duration")
+                if duration is None:
+                    duration = settings.get("duration_seconds", defaults.get("duration_seconds", slider.get("default")))
+                if duration is not None:
+                    duration = float(duration)
+                    low = float(slider["min"])
+                    if not low <= duration <= float(slider["max"]):
+                        raise ValueError("Audio duration outside the selected model range.")
+                    if slider.get("increment"):
+                        units = (duration - low) / float(slider["increment"])
+                        if abs(units - round(units)) > 1e-6:
+                            raise ValueError("Invalid duration increment.")
+                    settings["duration_seconds"] = duration
+                    if code == "AC":
+                        length = self._probe_media_meta(Path(settings["audio_guide"])).get("duration_s")
+                        if length and duration <= length:
+                            raise ValueError("Total duration must exceed the source length.")
         settings["seed"] = int(payload.get("seed") if payload.get("seed") is not None else -1)
         if payload.get("task_name") in {
             "AI Edit", "Character Swap", "Style Transfer", "Edit with references", "Image to image",
@@ -1989,8 +2138,16 @@ class StudioService:
 
         upscale = payload.get("task_name") == "AI Upscale"
         editor_outpaint = None
-        if payload.get("task_name") == "Outpaint image" and settings.get("image_refs"):
-            editor_outpaint = self._resolve_output(payload, model_def, media_type).get("placement")
+        if payload.get("task_name") == "Outpaint image":
+            canvas = self._resolve_output(payload, model_def, media_type)
+            editor_outpaint = canvas.get("placement")
+            quantum = model_def.get("outpainting_quantize_margins", 0)
+            if quantum is True:
+                quantum = model_def.get("vae_block_size", 16)
+            geometry = dict(source=canvas["source"], resolution=settings["resolution"],
+                            ratio=canvas["ratio"], margins=canvas["margins"],
+                            native=bool(settings.get("video_guide_outpainting")),
+                            quantum=int(quantum or 0))
         tile = None
         if upscale and payload.get("upscale_tiled"):
             width, height = map(int, settings["resolution"].split("x"))
@@ -2073,7 +2230,10 @@ class StudioService:
 
             sources = {key: value for key, value in payload.get("attachments", {}).items()
                        if key in ("image_refs", "image_guide", "image_mask", "image_start", "image_end",
-                                  "video_source", "video_guide", "video_mask", "audio_guide") and value}
+                                  "video_source", "video_guide", "video_mask", "audio_guide", "audio_guide2", "audio_guide3", "custom_guide") and value}
+            if media_type in ("audio", "speech"):
+                sources = {key: value for key, value in sources.items() if settings.get(key)}
+                sources["audio_task"] = payload.get("task_name")
             if payload.get("task_name") in EDIT_TASKS:
                 sources = {"edit_task": payload["task_name"], "image_refs": payload["attachments"]["image_refs"],
                            "edit_size": payload.get("edit_size", "source")}
@@ -2095,6 +2255,8 @@ class StudioService:
                     "ratio": str(payload.get("video_outpaint_ratio") or ""),
                     "margins": str(payload.get("video_outpaint_margins") or ""),
                 }
+                if payload["task_name"] == "Outpaint image":
+                    sources["outpaint"]["geometry"] = geometry
             raw_meta = payload.get("image_ref_meta") or []
             if isinstance(raw_meta, list) and sources.get("image_refs"):
                 clean_meta = [
@@ -2174,8 +2336,8 @@ class StudioService:
             files = [str(p) for p in (getattr(result, "generated_files", None) or [])]
             target = self._jobs.get(job_id, {}).get("upscale_target")
             size_warning = None
+            from PIL import Image
             if target and success:
-                from PIL import Image
                 output = next((f for f in files if _kind_from_suffix(Path(f)) == "image"), None)
                 if not output:
                     raise ValueError("Model returned no upscaled image.")
@@ -2189,7 +2351,16 @@ class StudioService:
                         if path.parent == self.outputs_dir() and _kind_from_suffix(path) in ("image", "video", "audio", "3d"):
                             # WanGP strips input paths from media metadata. Keep a local
                             # link to those inputs without embedding them in shared files.
-                            self._save_sources(path, sources)
+                            links = sources
+                            geometry = sources.get("outpaint", {}).get("geometry")
+                            if geometry and _kind_from_suffix(path) == "image":
+                                try:
+                                    with Image.open(path) as output:
+                                        box = _outpaint_box(geometry, output.size)
+                                    links = {**sources, "outpaint": {**sources["outpaint"], "box": box}}
+                                except (OSError, ValueError, TypeError, ImportError) as error:
+                                    print(f"[Studio] Could not determine outpaint placement: {error}")
+                            self._save_sources(path, links)
                     except OSError as error:
                         print(f"[Studio] Could not save media input links: {error}")
             errors = [str(e) for e in (getattr(result, "errors", None) or [])]
@@ -2319,6 +2490,7 @@ class StudioService:
                 or (refs[0] if refs else None)
                 or sources.get("image_end")
                 or sources.get("audio_guide")
+                or sources.get("audio_guide2")
             )
         if not primary_raw and not pp:
             return None
@@ -2334,8 +2506,27 @@ class StudioService:
                 "name": ref.get("name") or (Path(str(raw).replace("\\", "/")).name if isinstance(raw, str) else ""),
                 "exists": not ref.get("missing"),
             })
+        alignment = None
+        crop, extension = sources.get("crop_image"), sources.get("outpaint")
+        if isinstance(crop, dict):
+            alignment = dict(kind="crop", box=[crop.get(k) for k in ("x", "y", "width", "height")],
+                             rotate=crop.get("rotate", 0), flip=bool(crop.get("flip")))
+        elif isinstance(extension, dict) and _kind_from_suffix(path) == "image":
+            box = extension.get("box")
+            if not box and resolved_path and "editor_prompt" in sources:
+                # Legacy reference editors used the same fitted canvas.
+                try:
+                    from PIL import Image
+                    with Image.open(path) as result, Image.open(self.resolve_safe_file(resolved_path)) as guide:
+                        size = guide.size[::-1] if guide.getexif().get(274) in (5, 6, 7, 8) else guide.size
+                        box = placement(size, extension.get("ratio", ""), extension.get("margins", ""),
+                                        f"{result.width}x{result.height}")
+                except (OSError, ValueError, TypeError, ImportError, AttributeError):
+                    pass
+            if box:
+                alignment = dict(kind="outpaint", box=box)
         return {
-            "references": references,
+            "references": references, "alignment": alignment,
             "trim_offset": (sources.get("crop_video") or {}).get("start", 0),
             "has_crop": bool(sources.get("crop_video") or sources.get("crop_image")),
             "source": resolved_path,
@@ -2649,6 +2840,10 @@ class StudioService:
             task = "Image to 3D" if (refs or "I" in flags) else "Text to 3D"
 
         weights = preparse_loras_multipliers(saved.get("loras_multipliers") or "")
+        if media_type == "audio" and sources.get("audio_task") in ("Music", "Sound effects", "Audio variation"):
+            task = sources["audio_task"]
+        if media_type == "speech" and sources.get("audio_task") in ("Voice reference", "Text to speech"):
+            task = sources["audio_task"]
         loras = [{"file": file, "multiplier": weights[i] if i < len(weights) else 1}
                  for i, file in enumerate(saved.get("activated_loras") or [])]
         values = {key: saved.get(key) for key in ("prompt", "negative_prompt", "seed", "resolution")}
@@ -2672,13 +2867,18 @@ class StudioService:
             extra["prompt_parts"] = sources["prompt_parts"]
             extra["effective_prompt"] = sources.get("effective_prompt", saved.get("prompt"))
         for slot, expected in (("image_guide", "image"), ("image_mask", "image"), ("image_start", "image"), ("image_end", "image"),
-                               ("video_source", "video"), ("video_guide", "video"), ("video_mask", ("image", "video")), ("audio_guide", "audio")):
+                               ("video_source", "video"), ("video_guide", "video"), ("video_mask", ("image", "video")), ("audio_guide", "audio"),
+                               ("audio_guide2", "audio"), ("audio_guide3", "audio"), ("custom_guide", "custom")):
             if task != "AI Upscale" and task not in EDIT_TASKS and (has_src(slot) or (task == "Inpaint" and slot in ("image_guide", "image_mask"))):
                 attachments[slot] = self._restore_source(path, sources.get(slot) or raw.get(slot), expected)
         duration_s = None
         if media_type in ("audio", "speech"):
+            fields = {field["key"]: raw[field["key"]] for field in self._model_fields(model_def, saved)
+                      if not field["custom"] and not field.get("readonly") and field["key"] in raw}
+            fields.update(raw.get("custom_settings") or {})
             duration_s = saved.get("duration_seconds")
-            values.update(alt_prompt=saved.get("alt_prompt"), audio_scale=saved.get("audio_scale"))
+            values.update(audio_prompt_type=audio_flags, model_mode=saved.get("model_mode"),
+                          alt_prompt=saved.get("alt_prompt"), audio_scale=saved.get("audio_scale"))
         if media_type == "video" and saved.get("video_length"):
             fps = float(model_def.get("fps") or 16)
             values["video_length"] = int(saved["video_length"])

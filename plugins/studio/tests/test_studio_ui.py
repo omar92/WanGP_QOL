@@ -55,7 +55,21 @@ class StudioBrowserTests(TestCase):
         session.list_model_metadata.return_value.append(song)
         definitions["music_demo"] = dict(metadata=song, no_lora=True, alt_prompt={"label":"Music Caption"},
                                          duration_slider=dict(min=5, max=240, default=20, increment=1),
-                                         audio_prompt_type_sources={"selection":["","A"]}, audio_scale_name="Source strength")
+                                         audio_prompt_type_sources={"selection":["","A","B","AB"]}, audio_scale_name="Source strength",
+                                         model_modes=dict(choices=[("Compose",0),("Instrumental",3)], default=0))
+        if self._testMethodName == "test_audio_switch":
+            for key, seconds, strength in (("stable_demo", 60, .9), ("voice_demo", 0, .5)):
+                meta = dict(song, model_type=key, name="Speech" if key == "voice_demo" else "Effects")
+                session.list_model_metadata.return_value.append(meta)
+                definitions[key] = dict(metadata=meta, no_lora=True,
+                    duration_slider=dict(min=0, max=120, increment=.5, default=seconds),
+                    audio_prompt_type_sources=dict(selection=["", "AE", "AI", "AC"]),
+                    audio_scale_name="Edit Noise Level")
+            definitions["voice_demo"].update(alt_prompt=dict(label="Voice instruction"),
+                model_modes=dict(label="Language", choices=[("Auto","auto"),("English","en")], default="auto"))
+            session.get_default_settings.side_effect = lambda key: dict(
+                audio_scale=.9 if key == "stable_demo" else .5, negative_prompt="noise",
+                num_inference_steps=8, guidance_scale=1)
         session.get_model_def.side_effect = definitions.get
         self.service = StudioService(session_override=session, outputs_dir_override=str(root))
         self.session = session
@@ -484,16 +498,56 @@ class StudioBrowserTests(TestCase):
         page.locator(".media-card", has_text="-trim-").nth(1).wait_for()
         self.assertFalse(self.errors)
 
+    def test_audio_switch(self):
+        page = self.page
+        self.service._watch_job = Mock()
+        page.click(".mode-tab[data-mode=audio]")
+        page.select_option("#task", "Audio variation")
+        for key, duration, strength in (("music_demo","20","0.5"), ("stable_demo","60","0.9"), ("music_demo","20","0.5")):
+            page.evaluate("key => selectModel(key)", key)
+            self.assertEqual(page.input_value("#audio-duration"), duration)
+            self.assertEqual(page.input_value("#audio-strength"), strength)
+            page.locator("#audio-strength").press("Home")
+            self.assertEqual(page.evaluate("generationPayload().audio_scale"), 0)
+            page.fill("#audio-duration", "")
+            self.assertNotIn("audio_duration", page.evaluate("generationPayload()"))
+        page.click(".mode-tab[data-mode=speech]")
+        page.wait_for_function("!state.loadingProfiles && state.activeModel === 'voice_demo'")
+        page.fill("#prompt-input", "Hello")
+        self.assertTrue(page.is_disabled("#generate-btn"))
+        page.fill("#music-style", "Warm and slow")
+        page.select_option("#audio-mode", "en")
+        self.assertEqual(page.input_value("#neg-prompt-input"), "noise")
+        page.fill("#neg-prompt-input", "")
+        request, settings = self.submit_image()
+        self.assertEqual(request["audio_duration"], 0)
+        self.assertEqual(settings["negative_prompt"], "")
+        self.assertEqual(settings["model_mode"], "en")
+        self.assertEqual(settings["alt_prompt"], "Warm and slow")
+
     def test_music(self):
         page = self.page
         self.service._watch_job = Mock()
         page.click(".mode-tab[data-mode=audio]")
         page.wait_for_function("state.activeModel === 'music_demo'")
         self.assertEqual(page.input_value("#task"), "Music")
+        page.select_option("#audio-mode", "3")
+        page.select_option("#audio-source", "B")
+        self.assertTrue(page.is_visible('[data-attach-slot="audio_guide2"]'))
+        self.assertFalse(page.is_visible("#audio-strength"))
+        page.select_option("#audio-source", "AB")
+        self.assertTrue(page.is_visible("#audio-strength"))
+        self.assertTrue(page.is_disabled("#generate-btn"))
+        page.select_option("#audio-source", "")
         page.fill("#music-style", "Soft piano")
-        page.fill("#prompt-input", "[Instrumental]")
+        page.fill("#prompt-input", "")
+        page.click("#lyrics-buttons button:last-child")
+        page.click("#duration-chips button:nth-child(2)")
+        self.assertEqual(page.input_value("#audio-duration"), "60")
         page.fill("#audio-duration", "31")
         request, settings = self.submit_image()
+        self.assertNotIn("negative_prompt", request)
+        self.assertEqual(settings["model_mode"], 3)
         self.assertEqual(request["audio_duration"], 31)
         self.assertEqual(settings["duration_seconds"], 31)
         self.assertEqual(settings["alt_prompt"], "Soft piano")
@@ -501,6 +555,14 @@ class StudioBrowserTests(TestCase):
         page.click(".mode-tab[data-mode=video]")
         page.click(".mode-tab[data-mode=audio]")
         self.assertEqual(page.input_value("#music-style"), "Soft piano")
+        page.wait_for_function("!state.loadingProfiles")
+        self.assertEqual(page.input_value("#audio-mode"), "3")
+        page.click("#reset-negative")
+        page.fill("#neg-prompt-input", "noise")
+        page.fill("#neg-prompt-input", "")
+        self.assertEqual(page.evaluate("generationPayload().negative_prompt"), "")
+        page.click("#reset-negative")
+        self.assertNotIn("negative_prompt", page.evaluate("generationPayload()"))
 
     def test_video_export(self):
         page = self.page
@@ -645,6 +707,61 @@ class StudioBrowserTests(TestCase):
         self.assertFalse(page.is_visible("#upscale-dialog"))
         self.assertFalse(self.errors)
 
+    def test_smart_comparison(self):
+        page = self.page
+        root = Path(self.service.outputs_dir())
+        source = root / "first.png"
+        self.service.crop_image(source.name, str(source.stat().st_mtime_ns), 8, 16, 40, 24, rotate=90, flip=True)
+        extended = root / "expanded.png"
+        Image.new("RGB", (160, 80), "blue").save(extended)
+        self.service._save_sources(extended, {"image_guide": source.name, "outpaint": {"box": [80, 0, 80, 80]}})
+        page.goto(page.url + "?embedded=1")
+        for title in ("-crop-", "expanded.png"):
+            page.locator(".media-card", has_text=title).click(button="right")
+            self.history_action("Compare with original")
+            page.wait_for_function("document.querySelectorAll('#preview.registered img').length===2 && [...document.querySelectorAll('#preview img')].every(m=>m.complete)")
+            a, b = [m.bounding_box() for m in page.locator("#preview img").all()]
+            if title == "-crop-":
+                self.assertAlmostEqual(b["x"], a["x"] + a["width"]*.1, delta=1)
+                self.assertAlmostEqual(b["height"], a["height"]*.3, delta=1)
+            else:
+                self.assertAlmostEqual(a["x"], b["x"] + b["width"]*.5, delta=1)
+                self.assertAlmostEqual(a["width"], b["width"]*.5, delta=1)
+                self.assertGreater(int(page.input_value("#divider")), 50)
+                page.locator("#divider").press("ArrowLeft")
+                split = page.input_value("#divider")
+                page.click("#compare-mode-btn")
+                page.click("#compare-mode-btn")
+                self.assertEqual(page.input_value("#divider"), split)
+            page.click("#compare-options")
+            page.select_option("#compare-align", "overlap")
+            self.assertTrue(page.locator("#preview img").evaluate_all("ms=>ms.some(m=>m.style.clipPath)"))
+            page.check("#compare-difference")
+            self.assertTrue(page.locator("#divider").is_hidden())
+            page.uncheck("#compare-difference")
+            page.select_option("#compare-align", "manual")
+            self.assertFalse(page.is_checked("#compare-link"))
+            page.check("#compare-magnify")
+            page.keyboard.press("Escape")
+            page.click("#compare-swap")
+            self.assertTrue(page.locator("#preview .image-frame").first.evaluate("f=>f.classList.contains('front')"))
+            page.locator("#preview").hover(position={"x": 110, "y": 110})
+            self.assertTrue(page.is_visible("#compare-lens"))
+            page.mouse.down()
+            page.mouse.move(page.locator("#preview").bounding_box()["x"]+140,
+                            page.locator("#preview").bounding_box()["y"]+120)
+            page.mouse.up()
+            self.assertIn("translate", page.locator("#preview img").last.evaluate("m=>m.style.transform"))
+            page.keyboard.down("Space")
+            self.assertTrue(page.locator("#preview .front").evaluate("f=>f.dataset.label==='B'"))
+            page.keyboard.up("Space")
+            self.assertTrue(page.locator("#preview .front").evaluate("f=>f.dataset.label==='A'"))
+            page.click("#compare-full")
+            page.wait_for_function("!!document.fullscreenElement")
+            page.click("#compare-exit-btn")
+            page.wait_for_function("!document.fullscreenElement")
+        self.assertFalse(self.errors)
+
     def test_video_parity_framing_chips_compare_and_menus(self):
         import io, json, wave
         page = self.page
@@ -705,6 +822,30 @@ class StudioBrowserTests(TestCase):
         self.assertFalse(page.locator("#compare-mode-btn").is_hidden())
         self.assertFalse(page.locator("#video-compare-bar").is_hidden())
 
+        page.click("#compare-next")
+        page.wait_for_function("Array.from(document.querySelectorAll('#preview video')).every(v=>v.paused && v.currentTime>0)")
+        page.click("#compare-prev")
+        page.wait_for_function("Array.from(document.querySelectorAll('#preview video')).every(v=>v.currentTime<.001)")
+        box = page.locator("#preview .image-frame").first.bounding_box()
+        x, y = box["x"] + box["width"]*.4, box["y"] + box["height"]*.4
+        page.mouse.move(x, y)
+        page.mouse.wheel(0, -180)
+        page.wait_for_function("$('compare-zoom').textContent !== '100%'")
+        page.mouse.down()
+        page.mouse.move(x+35, y+25, steps=4)
+        page.mouse.up()
+        transforms = page.locator("#preview video").evaluate_all("vs=>vs.map(v=>v.style.transform)")
+        self.assertEqual(transforms[0], transforms[1])
+        self.assertIn("translate", transforms[0])
+        page.click("#compare-mode-btn")
+        self.assertIn("translate", page.locator("#preview video").first.evaluate("v=>v.style.transform"))
+        self.assertEqual(page.locator("#compare-zoom").inner_text(), "131%")
+        page.mouse.move(x,y)
+        page.mouse.wheel(0, 90)
+        page.wait_for_function("$('compare-zoom').textContent==='114%'")
+        page.mouse.dblclick(x,y)
+        self.assertEqual(page.locator("#compare-zoom").inner_text(), "100%")
+        page.click("#compare-mode-btn")
         page.click("#compare-audio")
         self.assertTrue(page.evaluate("Array.from(document.querySelectorAll('#preview video')).every(v=>v.muted)"))
         page.click("#compare-audio")

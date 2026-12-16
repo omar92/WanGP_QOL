@@ -21,12 +21,14 @@ ASSET = re.compile(r"(?:js|css)/[\w.-]+\.(?:js|css)|[\w.-]+\.(?:svg|png|webp|ico
 
 
 class GenerateRequest(BaseModel):
-    alt_prompt: str = Field(default="", max_length=20000)
-    audio_duration: float | None = Field(default=None, gt=0, le=600)
+    audio_prompt_type: str | None = None
+    model_mode: str | int | None = None
+    alt_prompt: str | None = Field(default=None, max_length=20000)
+    audio_duration: float | None = Field(default=None, ge=0)
     audio_scale: float | None = Field(default=None, ge=0, le=1)
     model_type: str = Field(max_length=200)
     prompt: str = Field(default="", max_length=20_000)
-    negative_prompt: str = Field(default="", max_length=5_000)
+    negative_prompt: str | None = Field(default=None, max_length=5_000)
     aspect: str = "16:9"
     resolution_tier: str = Field(default="720p", max_length=32)
     duration_s: float = Field(default=5.0, gt=0, le=600)
