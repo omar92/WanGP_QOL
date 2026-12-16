@@ -1241,6 +1241,10 @@ dialog.mask-dialog { width: min(960px, 95vw); }
 
 dialog.upscale-dialog { width: min(500px, 92vw); }
 .upscale-body { padding: 16px; display: flex; flex-direction: column; gap: 12px; overflow: auto; }
+.video-summary { display:block; overflow-wrap:anywhere; font-size:12px; }
+.video-summary:empty { display:none; }
+#preview-video-info { order:1; flex-basis:100%; }
+#upscale-target-name, #processor-output { overflow-wrap:anywhere; }
 .upscale-body p { margin: 0; }
 .upscale-body input[type=file] { width:100%; max-width:100%; }
 
@@ -1467,6 +1471,7 @@ dialog.crop-dialog { width: min(880px, 95vw); }
 #processor-search { flex: 1; min-width: 120px; padding: 8px; }
 #upscale-form .upscale-row { align-items: center; font-size: 12px; }
 #upscale-form .field-stack:has(#upscale-cards) { min-height: 150px; }
+#upscale-form.video-process .field-stack:has(#upscale-cards) { min-height: auto; flex-shrink: 0; }
 #crop-dialog .profile-footer, .crop-output, .crop-toolbar, #crop-aspect-btns { flex-wrap: wrap; gap: 8px; }
 .crop-output { display: flex; align-items: center; font-size: 12px; }
 .crop-output input[type=number] { width: 84px; padding: 6px; }

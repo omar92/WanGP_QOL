@@ -1752,6 +1752,8 @@ class StudioTests(TestCase):
                 self.assertEqual(items[0]["dimensions"], "128x80")
                 self.assertEqual(items[0]["fps"], 12.0)
                 self.assertEqual(items[0]["frames"], 18)
+                self.assertTrue(items[0]["codec"])
+                self.assertIn("audio_codec", items[0])
                 self.assertAlmostEqual(items[0]["duration_s"], 1.5, places=1)
                 self.assertEqual(probe.call_count, 1)
                 service.list_gallery()

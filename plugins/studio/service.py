@@ -1023,6 +1023,8 @@ class StudioService:
                     meta["has_audio"] = bool(clip.streams.audio)
                     stream = clip.streams.video[0] if clip.streams.video else None
                     if stream is not None:
+                        meta["codec"] = stream.codec_context.name
+                        meta["audio_codec"] = clip.streams.audio[0].codec_context.name if clip.streams.audio else None
                         if stream.width and stream.height:
                             meta["dimensions"] = f"{stream.width}x{stream.height}"
                         rate = float(stream.average_rate or stream.base_rate or 0)
@@ -2928,7 +2930,7 @@ class StudioService:
                     meta = {}
                 if entry_kind in ("image", "video", "audio"):
                     probed = self._probe_media_meta(path)
-                    for k in ("dimensions", "duration_s", "fps", "frames"):
+                    for k in ("dimensions", "duration_s", "fps", "frames", "codec", "audio_codec"):
                         if k in probed:
                             meta[k] = probed[k]
                 cached_sources = self._read_sources(path) if links_mtime_ns else {}
@@ -2962,6 +2964,7 @@ class StudioService:
                     "duration_s": meta.pop("duration_s", None),
                     "fps": meta.pop("fps", None),
                     "frames": meta.pop("frames", None),
+                    **{k: meta.pop(k) for k in ("codec", "audio_codec") if k in meta},
                     "lineage": lineage,
                     "settings": meta,
                 }

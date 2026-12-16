@@ -2214,6 +2214,7 @@ function renderLivePreview() {
     $('download-result').href = 'api/file?download=true&path=' + encodeURIComponent(previewItem.path);
     $('star-result').textContent = starred.has(previewItem.path) ? '★' : '☆';
   }
+  $('preview-video-info').textContent = job ? '' : videoSummary(previewItem);
   $('preview-title').textContent = job ? `${job.phase === 'tiles' ? job.status_text : 'Generating'} · ${job.progress}%` : 'Preview';
   $('inspect').disabled = $('compare').disabled = $('compare-menu-trigger').disabled = !!job || !previewItem;
   updateView();
@@ -2500,7 +2501,8 @@ function openCardContextMenu(item, x, y) {
       { label: 'Edit / Restyle video', disabled: !modelsForMode('video').some(m => m.capabilities.video_edit), fn: () => sendVideoToTask(item, 'Edit a video', 'video_guide') },
       { label: 'Outpaint canvas', disabled: !modelsForMode('video').some(m => m.capabilities.video_outpaint), fn: () => sendVideoToTask(item, 'Outpaint a video', 'video_guide') },
       { label: 'Use last frame → Animate', disabled: !modelsForMode('video').some(m => m.capabilities.start_frame), fn: () => useLastFrame(item) },
-      { label: 'Upscale / Interpolate', fn: () => openUpscaleDialog(item) },
+      { label: 'Upscale resolution', fn: () => openUpscaleDialog(item) },
+      { label: 'Interpolate frames', fn: () => openUpscaleDialog(item, null, 'interpolate') },
     );
   }
   rows.push(
@@ -2807,6 +2809,7 @@ function openLightbox(item) {
   $('lb-star-btn').classList.toggle('is-starred', isStarred);
   $('lb-compare-btn').textContent = compareItem?.path === item.path ? 'Exit compare' : 'Compare';
   const url = `api/file?path=${encodeURIComponent(item.path)}`;
+  $('lb-video-info').textContent = videoSummary(item);
   $('lightbox-title').textContent = item.name;
   const media = $('lightbox-media');
   media.innerHTML = '';
@@ -3633,13 +3636,13 @@ async function imageAction(button, isVariation = false, explicitItem = null, for
         ? { path: srcPath, name: data.source.name || srcPath, kind: data.media_type || item.kind, revision: item.revision }
         : item);
       if (!srcItem && srcPath) {
-        await openUpscaleDialog(item, { processId: data.process_id, parameters: data.parameters });
+        if (!await openUpscaleDialog(item, { processId: data.process_id, parameters: data.parameters })) return;
         toast(`Reopened ${data.label || data.process_id} (source “${data.source.name}” not in History).`);
       } else if (data.source?.missing) {
-        await openUpscaleDialog(item, { processId: data.process_id, parameters: data.parameters });
+        if (!await openUpscaleDialog(item, { processId: data.process_id, parameters: data.parameters })) return;
         toast(`Original source “${data.source.name || 'file'}” is missing; preselected ${data.label || data.process_id} on current item.`);
       } else {
-        await openUpscaleDialog(target, { processId: data.process_id, parameters: data.parameters });
+        if (!await openUpscaleDialog(target, { processId: data.process_id, parameters: data.parameters })) return;
         toast(`Preselected ${data.label || data.process_id} on source “${target.name}”.`);
       }
     } else {
@@ -5792,6 +5795,7 @@ function setupActionMenus() {
       else if (action === 'grab-frame-edit') grabVideoFrame(item, inLightbox, 'ai-edit');
       else if (action === 'last-frame') useLastFrame(item);
       else if (action === 'variation') imageAction(videoBtn, true);
+      else if (action === 'interpolate') openUpscaleDialog(item, null, action);
       else if (action === 'upscale') openUpscaleDialog(item);
       return;
     }
@@ -6619,7 +6623,7 @@ const UPSCALER_GROUPS = [
 function upscalerGuide(proc) {
   const label = proc.label || proc.id || '';
   const known = UPSCALER_GUIDE.find(g => g.match.test(label));
-  if (known) return known;
+  if (known && (known.group === 'fps') === (proc.type === 'temporal_upsampling')) return known;
   if (proc.type === 'temporal_upsampling') return { group: 'fps', rank: 9, tags: 'more FPS', best: '' };
   if (/refiner/i.test(proc.category || label)) return { group: 'face', rank: 9, tags: 'refine', best: '' };
   return { group: 'other', rank: 9, tags: '', best: '' };
@@ -6666,7 +6670,8 @@ function renderUpscaleOptions(list, preferredProcessId = null, presetParams = nu
       const best = guide.quality === 5 ? '<span class="upscale-best">BEST QUALITY</span>' : '';
       const download = proc.download_needed === true
         ? '<span class="upscale-download">⬇ Download needed</span>'
-        : proc.download_needed === false ? '<span class="upscale-installed">Installed</span>' : '';
+        : proc.download_needed === false ? '<span class="upscale-installed">Installed</span>'
+        : upscaleTarget.kind === 'video' ? '<span class="upscale-tags">Unknown</span>' : '';
       const tags = guide.tags ? '<span class="upscale-tags">' + escapeHtml(guide.tags) + '</span>' : '';
       card.innerHTML =
         '<span class="upscale-card-top"><span class="upscale-name">' + escapeHtml(proc.label || proc.id) + '</span>' + best + download + '</span>' +
@@ -6684,26 +6689,50 @@ function renderUpscaleOptions(list, preferredProcessId = null, presetParams = nu
   cards.scrollTop = 0;
 }
 let upscaleTarget = null;
-let postprocessCatalog = null;
+let processorList = [];
+let processorKey = 'image';
+let processorRequest = 0;
 
-async function openUpscaleDialog(item, preset = null) {
+function videoSummary(item) {
+  if (item?.kind !== 'video') return '';
+  const audio = item.audio_codec === null ? 'No audio' : item.audio_codec;
+  return [item.dimensions, item.fps && item.fps + ' fps', item.duration_s && item.duration_s + ' s',
+    item.codec, audio, item.size && formatBytes(item.size)].filter(Boolean).join(' · ');
+}
+
+async function openUpscaleDialog(item, preset = null, action = 'upscale') {
   if (!item || !['image', 'video'].includes(item.kind)) return;
-  upscaleTarget = item;
+  const request = ++processorRequest;
   try {
     const catalog = await api('api/postprocess/catalog', {cache:'no-store'});
-    if (upscaleTarget !== item) return;
+    if (request !== processorRequest) return;
     if (catalog.error) return toast(catalog.error, 'error');
-    postprocessCatalog = catalog;
-    const list = postprocessCatalog[item.kind] || [];
-    if (!list.length) return toast(`No enabled upscalers found for ${item.kind}.`, 'error');
-    const remembered = !preset ? (loadJson(STORAGE_POSTPROCESS_LAST, {})[item.kind] || null) : null;
+    const video = item.kind === 'video';
+    const available = (catalog[item.kind] || []).filter(p => p.status !== 'disabled');
+    const saved = available.find(p => p.id === (preset?.processId || preset?.process_id));
+    const temporal = video && (preset ? saved?.type === 'temporal_upsampling' : action === 'interpolate');
+    const type = temporal ? 'temporal_upsampling' : 'spatial_upsampling';
+    const list = video ? available.filter(p => p.type === type) : available;
+    if (video && preset && !list.includes(saved)) return toast('Saved video processor is unavailable.', 'error');
+    const title = !video ? 'Upscale & Post-Process' : temporal ? 'Interpolate frames' : 'Upscale resolution';
+    if (!list.length) return toast(`No enabled processors for ${title}.`, 'error');
+    upscaleTarget = item;
+    processorList = list;
+    processorKey = video ? 'video_' + type : 'image';
+    $('upscale-form').classList.toggle('video-process', video);
+    $('upscale-title').textContent = title;
+    $('processor-filter-label').textContent = video ? 'Hide known downloads' : 'Installed only';
+    const last = loadJson(STORAGE_POSTPROCESS_LAST, {});
+    const previous = last[processorKey] || (video && last.video);
+    const remembered = list.some(p => p.id === previous?.processId) ? previous : null;
     const activePreset = preset || remembered;
     $('processor-search').value = '';
     $('processor-installed').checked = false;
-    $('upscale-target-name').textContent = [item.dimensions, item.name].filter(Boolean).join(' · ');
+    $('upscale-target-name').textContent = [videoSummary(item) || item.dimensions, item.name].filter(Boolean).join(' · ');
     renderUpscaleOptions(list, activePreset?.processId || activePreset?.process_id || null, activePreset?.parameters || null);
     filterProcessors();
     $('upscale-dialog').showModal();
+    return true;
   } catch (err) {
     toast(err.message, 'error');
   }
@@ -6716,7 +6745,10 @@ function renderUpscaleParams(list, presetParams = null) {
     ? 'Quality ' + '★'.repeat(guide.quality) + '☆'.repeat(5 - guide.quality) + (guide.quality === 5 ? ' — among the best quality available. ' : '. ')
     : '';
   $('upscale-run-btn').textContent = proc?.download_needed ? 'Download & run' : 'Run';
-  $('upscale-desc').textContent = qualityLine + [guide?.best, proc?.description].filter(Boolean).join(' ');
+  const motion = proc?.type === 'temporal_upsampling';
+  $('upscale-desc').textContent = motion
+    ? 'Adds frames between existing ones. Fast or complex motion may warp. For slow motion or a new clip from two stills, use a different workflow.'
+    : qualityLine + [guide?.best, proc?.description].filter(Boolean).join(' ');
   const box = $('upscale-params');
   box.innerHTML = '';
   for (const param of proc?.parameters || []) {
@@ -6758,7 +6790,7 @@ function renderUpscaleParams(list, presetParams = null) {
       if (presetVal != null) input.value = String(presetVal);
       else if (param.default != null) input.value = String(param.default);
     }
-    if (param.name === 'multiplier' && presetVal == null && upscaleTarget?.kind === 'image' && param.default == null && param.enum?.includes(2))
+    if (param.name === 'multiplier' && presetVal == null && proc.type !== 'temporal_upsampling' && param.default == null && param.enum?.includes(2))
       input.value = '2';
     if (param.description) input.title = param.description;
     if (param.required !== false && input.type !== 'checkbox') input.required = true;
@@ -6775,7 +6807,25 @@ function updateProcessorOutput() {
   const scale = Number($('upscale-params').querySelector('[data-param-name="multiplier"]')?.value);
   const dims = upscaleTarget?.dimensions?.split('x').map(Number);
   output.textContent = '';
-  if (scale && dims && upscaleTarget.kind === 'image') {
+  if (upscaleTarget.kind === 'video') {
+    const proc = processorList.find(p => p.id === $('upscale-process').value);
+    const {fps, frames} = upscaleTarget;
+    const parts = [];
+    if (proc?.type === 'temporal_upsampling') {
+      if (scale > 0 && fps) parts.push(`${fps} → ≈ ${Number((fps * scale).toFixed(2))} fps`);
+      if (scale > 0 && frames) {
+        const count = proc.id === 'rife' ? (frames - 1) * scale + 1 : Math.round(frames * scale);
+        parts.push(`${frames} → ≈ ${count} frames`);
+      }
+      parts.push('Smoother motion, same resolution and playback speed, approximately the same duration.');
+    } else {
+      if (scale > 0 && dims) parts.push(`${dims.join(' × ')} → ≈ ${dims.map(d => Math.round(d * scale)).join(' × ')} (${scale}×)`);
+      else if (proc && upscalerGuide(proc).group === 'face') parts.push('Face refinement');
+      parts.push('Frame rate and duration stay the same.');
+      if (scale > 1) parts.push('Larger frames can require more memory and processing time.');
+    }
+    output.textContent = parts.join(' · ');
+  } else if (scale && dims && upscaleTarget.kind === 'image') {
     output.textContent = dims.join(' × ') + ' → ≈ ' + dims.map(d => Math.round(d * scale)).join(' × ') +
       (scale === 1 ? ' · No enlargement' : ' px');
   }
@@ -6786,7 +6836,8 @@ function filterProcessors() {
   const cards = [...$('upscale-cards').querySelectorAll('.upscale-card')];
   let visible = 0;
   for (const card of cards) {
-    const show = (!$('processor-installed').checked || card.querySelector('.upscale-installed')) &&
+    const show = (!$('processor-installed').checked || (upscaleTarget?.kind === 'video'
+      ? !card.querySelector('.upscale-download') : card.querySelector('.upscale-installed'))) &&
       card.textContent.toLowerCase().includes(query);
     card.classList.toggle('hidden', !show);
     if (show) visible++;
@@ -6806,14 +6857,15 @@ function setupUpscaleDialog() {
   $('upscale-params').oninput = updateProcessorOutput;
   $('processor-search').oninput = $('processor-installed').onchange = filterProcessors;
   $('upscale-process').onchange = () => {
-    if (!upscaleTarget || !postprocessCatalog) return;
-    renderUpscaleParams(postprocessCatalog[upscaleTarget.kind] || []);
+    if (processorList.length) renderUpscaleParams(processorList);
   };
   $('upscale-form').onsubmit = async (e) => {
     e.preventDefault();
     if (!upscaleTarget || $('upscale-run-btn').disabled) return;
     const target = upscaleTarget;
     const processId = $('upscale-process').value;
+    const key = processorKey;
+    if (!processorList.some(p => p.id === processId)) return;
     const files = [];
     const params = {};
     for (const el of $('upscale-params').querySelectorAll('[data-param-name]')) {
@@ -6853,7 +6905,7 @@ function setupUpscaleDialog() {
         }),
       });
       const last = loadJson(STORAGE_POSTPROCESS_LAST, {});
-      last[target.kind] = { processId, parameters: params };
+      last[key] = { processId, parameters: params };
       saveJson(STORAGE_POSTPROCESS_LAST, last);
       for (const job of res.jobs || []) upsertJob(job);
       $('upscale-dialog').close();

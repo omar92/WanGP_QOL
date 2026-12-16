@@ -4,6 +4,13 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.35.0 (2026-12-16)
+
+- Split video enhancement into Upscale resolution and Interpolate frames across Preview, Lightbox and History. Filter by native type, keep independent settings and route Recreate to the saved tool.
+- Prefer 2× for spatial upscaling when offered without an explicit or saved default.
+- Added video estimates, explicit unknown installation status, download filtering and compact media details using the existing probe. Image processing and single-processor submission remain separate.
+- Added video metadata and browser regressions covering both layouts, processor isolation, search, saved options, Recreate and queued settings.
+
 ## v0.34.0 (2026-12-15)
 
 - Unified authored text, editor instructions and presets for generation, submitted prompt preview and Recreate. Added server validation, explicit missing links, persistent card identities, automatic renumbering and reference Undo.

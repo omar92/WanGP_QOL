@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase, skipUnless
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from PIL import Image
 
@@ -60,7 +60,14 @@ class StudioBrowserTests(TestCase):
         sock = socket.socket()
         self.addCleanup(sock.close)
         sock.bind(("127.0.0.1", 0))
-        server = uvicorn.Server(uvicorn.Config(create_app(self.service), log_level="error", lifespan="off"))
+        app = create_app(self.service)
+        if self._testMethodName == "test_video_processor_tools":
+            from fastapi import FastAPI
+            mounted = FastAPI()
+            mounted.mount("/studio-dev", app)
+            mounted.mount("/", app)
+            app = mounted
+        server = uvicorn.Server(uvicorn.Config(app, log_level="error", lifespan="off"))
         def serve():
             with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
                 runner.run(server.serve(sockets=[sock]))
@@ -336,6 +343,102 @@ class StudioBrowserTests(TestCase):
         page.locator("#outpaint-mode-margins").click()
         page.locator('[data-outpaint-preset="25 25 25 25"]').click()
         page.wait_for_function("$('computed-readout').textContent.includes('1088x720')")
+        self.assertFalse(self.errors)
+
+    def test_video_processor_tools(self):
+        from postprocessing import catalog
+        page = self.page
+        root = Path(self.service.outputs_dir())
+        (root / "source.mp4").write_bytes(self.clip.video)
+        base = page.url + "studio-dev/"
+        spatial, temporal = "spatial_upsampling", "temporal_upsampling"
+
+        def processor(key, label, kind, download=None):
+            return dict(id=key, label=label, type=kind, download_needed=download,
+                        parameters=[dict(name="multiplier", type="number", enum=[2, 4], default=2)])
+
+        video = [processor("large", "RIFE spatial", spatial), processor("rife", "Lanczos motion", temporal),
+                 processor("extra", "Z extra", spatial, True),
+                 dict(processor("off", "Disabled", temporal), status="disabled")]
+        video[0]["parameters"][0].pop("default")
+        video[0]["parameters"][0]["enum"] = [1, 2, 4]
+        self.service.list_postprocesses = lambda: dict(video=video, image=[])
+        self.service._watch_job = Mock()
+        self.enterContext(patch.object(catalog, "find_processes",
+                                       side_effect=lambda kind, key, **kw: [p for p in video if p["id"] == key]))
+        self.enterContext(patch.object(catalog, "build_process_value",
+                                       side_effect=lambda p, params: p["id"] + str(int(params["multiplier"]))))
+        page.evaluate("""localStorage.setItem('studio.postprocess.last.v1', JSON.stringify({
+            image:{processId:'still'},video:{processId:'rife',parameters:{multiplier:4}}}))""")
+
+        def open_tool(menu, title):
+            page.locator(menu + " .menu-trigger").click()
+            page.locator(menu + " button", has_text=title).click()
+            page.locator("#upscale-dialog").wait_for()
+            self.assertEqual(page.inner_text("#upscale-title"), title)
+            self.assertTrue(page.eval_on_selector("#upscale-form", "e=>e.scrollWidth<=e.clientWidth+1"))
+
+        card = page.locator(".media-card", has_text="source.mp4")
+        field = page.locator('#upscale-params [data-param-name="multiplier"]')
+        for narrow in (False, True):
+            page.set_viewport_size(dict(width=420 if narrow else 1600, height=820 if narrow else 950))
+            page.goto(base + ("?embedded=1" if narrow else ""))
+            if narrow:
+                page.locator("#theme-toggle").click()
+            card.wait_for()
+            if "selected" not in card.get_attribute("class").split():
+                card.click()
+            self.assertIn("96x64", page.inner_text("#preview-video-info"))
+            for title, key, slot, factor in [("Upscale resolution", "large", spatial, "4"),
+                                             ("Interpolate frames", "rife", temporal, "2")]:
+                open_tool("#video-tools-menu", title)
+                self.assertEqual(page.input_value("#upscale-process"), key)
+                self.assertEqual(field.input_value(), factor if narrow else ("4" if key == "rife" else "2"))
+                self.assertIn("Unknown", page.inner_text("#upscale-cards"))
+                page.check("#processor-installed")
+                self.assertEqual(page.locator(".upscale-card:visible").count(), 1)
+                page.fill("#processor-search", "absent")
+                self.assertTrue(page.is_disabled("#upscale-run-btn"))
+                page.fill("#processor-search", "")
+                field.select_option(factor)
+                self.assertIn("384 × 256" if key == "large" else "5 frames", page.inner_text("#processor-output"))
+                with page.expect_response("**/api/postprocess") as result:
+                    page.click("#upscale-run-btn")
+                self.assertTrue(result.value.ok, result.value.text())
+                self.assertEqual(result.value.request.post_data_json["process_id"], key)
+                kwargs = self.session.submit_media_postprocessing.call_args.kwargs
+                self.assertEqual(kwargs[slot], key + factor)
+                self.assertEqual(kwargs[temporal if slot == spatial else spatial], "")
+                page.locator("#upscale-dialog").wait_for(state="hidden")
+                card.press("Enter")
+                open_tool("#lb-video-tools-menu", title)
+                self.assertEqual(field.input_value(), factor)
+                page.click('#upscale-dialog .icon-btn')
+                page.click('#lightbox [data-close-dialog="lightbox"]')
+                card.click(button="right")
+                page.locator("#card-context-menu button", has_text=title).click()
+                page.locator("#upscale-dialog").wait_for()
+                self.assertEqual(page.inner_text("#upscale-title"), title)
+                page.keyboard.press("Escape")
+        self.assertEqual(page.evaluate("JSON.parse(localStorage.getItem('studio.postprocess.last.v1')).image.processId"), "still")
+        result_file = root / "interpolated.mp4"
+        result_file.write_bytes(self.clip.video)
+        self.service._save_sources(result_file, {"task": "Post-process", "postprocess": {
+            "process_id": "rife", "label": "Motion", "kind": "video", "source": "source.mp4",
+            "parameters": {"multiplier": 4}}})
+        page.reload()
+        page.locator(".media-card", has_text="interpolated.mp4").press("Enter")
+        page.locator("#lightbox .restore-image:visible").first.click()
+        page.locator("#upscale-dialog").wait_for()
+        self.assertEqual(page.inner_text("#upscale-title"), "Interpolate frames")
+        self.assertIn("source.mp4", page.inner_text("#upscale-target-name"))
+        self.assertEqual(field.input_value(), "4")
+        page.click("#upscale-dialog .icon-btn")
+        video.clear()
+        page.click("#video-tools-menu .menu-trigger")
+        page.click('#video-tools-menu [data-video-action="interpolate"]')
+        page.locator(".toast", has_text="No enabled processors").wait_for()
+        self.assertFalse(page.is_visible("#upscale-dialog"))
         self.assertFalse(self.errors)
 
     def test_video_parity_framing_chips_compare_and_menus(self):

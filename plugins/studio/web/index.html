@@ -317,6 +317,7 @@
       <main class="stage" id="stage">
         <div class="section-head stage-head">
           <h3 id="preview-title">Preview</h3>
+          <small class="video-summary muted" id="preview-video-info"></small>
           <label class="follow"><input type="checkbox" id="follow" checked> Follow generation</label>
           <button type="button" id="star-result" class="small-btn hidden" aria-label="Favorite result" title="Favorite result">☆</button>
           <a id="download-result" class="small-btn hidden" download>Download</a>
@@ -400,7 +401,8 @@
             <div class="menu-popover hidden" role="menu">
               <button type="button" role="menuitem" data-video-action="variation">Variations</button>
               <button type="button" role="menuitem" class="remix-btn" title="Copy only prompt and seed without changing your current task">Reuse prompt &amp; seed</button>
-              <button type="button" role="menuitem" data-video-action="upscale">Upscale / Interpolate</button>
+              <button type="button" role="menuitem" data-video-action="upscale">Upscale resolution</button>
+              <button type="button" role="menuitem" data-video-action="interpolate">Interpolate frames</button>
             </div>
           </div>
           <button type="button" class="small-btn restore-image hidden" title="Load the prompt, model and settings that made this">Recreate this</button>
@@ -604,6 +606,7 @@
     <div class="lightbox-body">
       <div class="lightbox-media" id="lightbox-media"></div>
       <div class="lightbox-meta">
+        <small class="video-summary muted" id="lb-video-info"></small>
         <div id="lightbox-details" class="lightbox-details"></div>
         <div class="lightbox-actions">
           <button type="button" id="lb-remix-btn" class="primary-btn" title="Copy only prompt and seed without changing task/attachments">Reuse prompt and seed</button>
@@ -661,7 +664,8 @@
             <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Tools ▾</button>
             <div class="menu-popover hidden" role="menu">
               <button type="button" role="menuitem" data-video-action="variation">Variations</button>
-              <button type="button" role="menuitem" data-video-action="upscale">Upscale / Interpolate</button>
+              <button type="button" role="menuitem" data-video-action="upscale">Upscale resolution</button>
+              <button type="button" role="menuitem" data-video-action="interpolate">Interpolate frames</button>
             </div>
           </div>
           <a id="lb-download-link" class="small-btn" download>Download</a>
@@ -715,17 +719,17 @@
         <h1 id="upscale-title">Upscale &amp; Post-Process</h1>
         <p class="muted" id="upscale-target-name"></p>
       </div>
-      <button type="button" class="icon-btn" data-close-dialog="upscale-dialog" aria-label="Close upscale dialog">Close</button>
+      <button type="button" class="icon-btn" data-close-dialog="upscale-dialog" aria-label="Close processor dialog">Close</button>
     </div>
     <form id="upscale-form" class="upscale-body">
       <div class="upscale-row">
         <input type="search" id="processor-search" aria-label="Filter processors" placeholder="Search processors">
-        <label><input id="processor-installed" type="checkbox"> Installed only</label>
+        <label><input id="processor-installed" type="checkbox"> <span id="processor-filter-label">Installed only</span></label>
       </div>
       <div class="field-stack">
         <span class="field-label" id="processor-count">Processor</span>
         <select id="upscale-process" class="hidden" aria-hidden="true" tabindex="-1"></select>
-        <div id="upscale-cards" class="upscale-cards" role="listbox" aria-label="Choose upscaler"></div>
+        <div id="upscale-cards" class="upscale-cards" role="listbox" aria-label="Choose processor"></div>
       </div>
       <strong id="processor-output" aria-live="polite"></strong>
       <p class="muted" id="upscale-desc"></p>
