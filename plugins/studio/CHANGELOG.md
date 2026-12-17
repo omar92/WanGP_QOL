@@ -4,7 +4,7 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
-## v0.59.1 (2026-12-18)
+## v0.59.1 (2026-12-18) [34f6770](https://github.com/omar92/WanGP_QOL/commit/34f67706acba3b20c84e49eb1f55a4992d2be3c4)
 
 - Dubs of uploaded videos now appear in History with source links. Recheck the source before publishing and clean only job-owned cue files. Bound each voice to its cue with a short fade and report overlong lines in the queue.
 - Renamed the Whisper tracking option to **Audio with face tracking**. Show the active decoder and explain that selecting a face does not isolate its voice.

@@ -34,8 +34,8 @@ Update the relevant row when work starts, pauses or finishes. Use **Planned**, *
 
 | Phase | User outcome | Status | Version | Verification or remaining work |
 |---|---|---|---|---|
-| Optional lip reading 4 | Long selections, Send to Speech and timed video dubbing | In review | 0.59.1 | [Native dubbing and tracking](CHANGELOG.md#v0591-2026-12-18) · Verify accuracy on natural long conversations |
-| Optional lip reading 3A | On-demand downloads, Whisper with optional face tracking, Arabic and alternatives | In review | 0.59.1 | [Setup recovery](CHANGELOG.md#v0591-2026-12-18) · Whisper hears the whole soundtrack. Voice isolation remains outside this mode. |
+| Optional lip reading 4 | Long selections, Send to Speech and timed video dubbing | In review | 0.59.1 | [Native dubbing and tracking](CHANGELOG.md#v0591-2026-12-18-34f6770) · Verify accuracy on natural long conversations |
+| Optional lip reading 3A | On-demand downloads, Whisper with optional face tracking, Arabic and alternatives | In review | 0.59.1 | [Setup recovery](CHANGELOG.md#v0591-2026-12-18-34f6770) · Whisper hears the whole soundtrack. Voice isolation remains outside this mode. |
 | Optional lip reading 2 | Select a speaker, edit and export subtitles | In review | 0.57.0 | [Phase 2 checks](CHANGELOG.md#v0570-2026-12-18) · Worker, text-only API, dialog, speaker tracking, exports, and real GPU checks verified |
 | Optional lip reading 1 | Estimate English speech from a short silent clip | In review | 0.56.1 | [Seven GPU tests](CHANGELOG.md#v0560-2026-12-17) · [Duplicate face fix](CHANGELOG.md#v0561-2026-12-18) · Poor command recognition. Review representative footage before UI work. |
 | Audio 0 | Audit existing Audio and Speech settings | In review | 0.49.1 | [Catalog and GPU checks](AUDIO-AUDIT.md) · Missing models still need inference checks |
