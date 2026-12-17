@@ -4,6 +4,15 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.54.0 (2026-12-17)
+
+- Action-bar parity, Mask Painter zoom/cursor & keyboard/ARIA polish (`web/index.html`, `web/css/studio.css`, `web/js/app.js`, `tests/test_studio_ui.py`):
+  - **Preview / Lightbox / History action parity**: Unified **Load with new seed** across Preview (`#preview-variation-btn` for image, video, audio, and 3D) and Lightbox (`#lb-variation-btn` for audio/3D alongside image/video `Tools ▾`); added **Use as audio ref** (`#audio-use-ref-btn`, `#lb-audio-use-ref-btn`) to Preview and Lightbox for audio items; added **Add as reference** (`add-ref`) to Lightbox image `Edit ▾` and **Trim here & Extend**, **Save frame as PNG**, and **Use last frame → AI Edit** to Lightbox video `Edit ▾`.
+  - **History context-menu parity & bug fix**: Added missing image editors (*Character Swap*, *Quick Edit (Viggle Turbo)* via shared `runViggleTurbo()`, *Style Transfer*, *Image to image / Control*, *Remove Background*, *Layer Decomposition*) and capability-disabled guards across image/video items (`ai_upscale`, `end_frame`, `ref_images`, `remake`, `soundtrack`, `ai_edit`), fixing a broken `openAiUpscale(item)` call in `openCardContextMenu` to invoke `sendImageToAiUpscale(item)`.
+  - **Mask Painter zoom/pan & live brush cursor**: Added `#mask-zoom-out`, `#mask-zoom-label`, `#mask-zoom-in`, `#mask-zoom-fit`, wheel zoom (`100%`–`600%`), `Space + drag` / middle-mouse panning, and a live circular `#mask-cursor` tracking brush size over `#mask-draw-canvas`.
+  - **Keyboard & ARIA polish**: Added `ArrowDown`/`ArrowUp`/`Home`/`End`/`Escape` navigation + focus restoration to `.menu-trigger` for `.action-menu` popovers and `#card-context-menu` (with `ArrowRight`/`ArrowLeft` submenu support), `ArrowDown`/`ArrowUp`/`Home`/`End` selection and `role="presentation"` group headers in `#upscale-cards`, `aria-activedescendant` tracking on `#prompt-input` for `@` mentions, and guarded global `ArrowLeft`/`ArrowRight` gallery browsing inside buttons/menus/listboxes/dialogs.
+  - Added Playwright regression (`test_action_parity_mask_painter_zoom_and_keyboard_a11y`).
+
 ## v0.53.0 (2026-12-17)
 
 - Native Voice Replacement, Audio Edit & dynamic Soundtrack discovery (`service.py`, `web/index.html`, `web/js/app.js`):

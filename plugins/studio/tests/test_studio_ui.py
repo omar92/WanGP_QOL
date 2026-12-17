@@ -1138,7 +1138,7 @@ class StudioBrowserTests(TestCase):
 
         # Menu parity: video Variations + Grab frame -> AI Edit + image Use as end frame.
         page.locator("#preview-more-menu .menu-trigger").click()
-        page.locator('#preview-more-menu [data-video-action="variation"]').click()
+        page.locator('#preview-variation-btn').click()
         page.wait_for_function("$('seed-input').value === '-1' && $('prompt-input').value === 'Prompt clip_a.mp4'")
 
         page.locator(".media-card", has_text="first.png").click()
@@ -2065,5 +2065,121 @@ class StudioBrowserTests(TestCase):
         page.wait_for_function("$('upscale-dialog').open && $('upscale-title').textContent === 'Voice & Audio tools'")
         self.assertTrue(page.locator("#pair-row").evaluate("el => el.classList.contains('hidden')"))
         self.assertEqual(page.locator("[data-param-name='voice_sample_media_id'][data-media-kind='audio']").count(), 1)
+        page.keyboard.press("Escape")
+        self.assertFalse(self.errors)
+
+    def test_action_parity_mask_painter_zoom_and_keyboard_a11y(self):
+        import wave
+        from postprocessing import catalog
+        page = self.page
+        root = self.service.outputs_dir()
+        with wave.open(str(root / "ref_tone.wav"), "wb") as wav:
+            wav.setparams((1, 2, 16000, 0, "NONE", "NONE"))
+            wav.writeframes(bytes(8000))
+
+        img_inpaint_meta = dict(model_type="regular", main_output=["image"], availability={"status": "available"},
+                                media_inputs={"image": {"reference": True, "control": True, "mask": True}})
+        orig_get_def = self.session.get_model_def.side_effect
+        regular_def = dict(orig_get_def("regular"), inpaint_support=True, metadata=img_inpaint_meta)
+        self.session.get_model_def.side_effect = lambda k: regular_def if k == "regular" else orig_get_def(k)
+        page.reload()
+        page.wait_for_function("window.state?.models?.some(m => m.model_type === 'regular' && m.capabilities?.inpaint)")
+
+        # 1. Verify preview / lightbox / history context-menu parity & capability guards.
+        page.locator("#preview-more-menu .menu-trigger").click()
+        page.wait_for_function("!$('preview-more-menu').querySelector('.menu-popover').classList.contains('hidden')")
+        self.assertTrue(page.locator("#preview-variation-btn").is_visible())
+        page.keyboard.press("Escape")
+
+        self.assertEqual(page.locator("#lb-image-edit-menu [data-image-action='add-ref']").count(), 1)
+        for act in ("continue-current", "save-frame", "last-frame-edit"):
+            self.assertEqual(page.locator(f"#lb-video-edit-menu [data-video-action='{act}']").count(), 1)
+
+        card = page.locator(".media-card", has_text="first.png")
+        card.click(button="right")
+        page.wait_for_function("!$('card-context-menu').classList.contains('hidden')")
+        ctx_text = page.locator("#card-context-menu").inner_text()
+        self.assertIn("Edit", ctx_text)
+        page.keyboard.press("Escape")
+        page.wait_for_function("$('card-context-menu').classList.contains('hidden')")
+
+        # Audio preview + lightbox "Use as audio ref" and non-AV variation button.
+        self.service.publish({"type": "gallery", "image": "ref_tone.wav"})
+        page.locator(".media-card", has_text="ref_tone.wav").wait_for()
+        page.wait_for_function("!$('audio-use-ref-btn').classList.contains('hidden')")
+        page.locator("#inspect").click()
+        page.wait_for_function("$('lightbox').open")
+        self.assertTrue(page.locator("#lb-audio-use-ref-btn").is_visible())
+        self.assertTrue(page.locator("#lb-variation-btn").is_visible())
+        page.locator("#lb-audio-use-ref-btn").click()
+        page.wait_for_function("state.attachments.audio_guide?.name === 'ref_tone.wav' && !$('lightbox').open")
+
+        # 2. Mask Painter zoom/fit & live brush cursor via real UI Inpaint action.
+        page.locator(".media-card", has_text="first.png").click()
+        page.wait_for_function("document.querySelector('.media-card.selected')?.textContent.includes('first.png')")
+        page.locator("#image-edit-menu .menu-trigger").click()
+        page.wait_for_function("!$('image-edit-menu').querySelector('.menu-popover').classList.contains('hidden')")
+        page.locator("#image-edit-menu [data-image-action='inpaint']").click()
+        page.wait_for_function("$('mask-painter').open")
+        self.assertEqual(page.locator("#mask-zoom-label").inner_text(), "100%")
+        page.locator("#mask-zoom-in").click()
+        self.assertEqual(page.locator("#mask-zoom-label").inner_text(), "125%")
+        self.assertIn("scale(1.25)", page.locator("#mask-canvas-wrap").evaluate("el => el.style.transform"))
+        page.locator("#mask-zoom-fit").click()
+        self.assertEqual(page.locator("#mask-zoom-label").inner_text(), "100%")
+        box = page.locator("#mask-draw-canvas").bounding_box()
+        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        page.wait_for_function("!$('mask-cursor').classList.contains('hidden')")
+        self.assertEqual(page.locator("#mask-cursor").evaluate("el => el.style.width"), "44px")
+        page.keyboard.press("Escape")
+        page.wait_for_function("!$('mask-painter').open")
+
+        # 3. Keyboard navigation & ARIA polish: action menu, ArrowRight guard, mention picker, upscale listbox.
+        page.wait_for_function("document.querySelector('.media-card.selected')?.textContent.includes('first.png')")
+        trigger = page.locator("#image-edit-menu .menu-trigger")
+        trigger.focus()
+        page.keyboard.press("ArrowRight")
+        self.assertTrue(page.evaluate("document.querySelector('.media-card.selected')?.textContent.includes('first.png')"))
+
+        trigger.click()
+        page.wait_for_function("!$('image-edit-menu').querySelector('.menu-popover').classList.contains('hidden')")
+        page.keyboard.press("ArrowDown")
+        self.assertEqual(page.evaluate("document.activeElement?.getAttribute('role')"), "menuitem")
+        page.keyboard.press("Escape")
+        page.wait_for_function("$('image-edit-menu').querySelector('.menu-popover').classList.contains('hidden')")
+        self.assertTrue(page.evaluate("document.activeElement === $('image-edit-menu').querySelector('.menu-trigger')"))
+
+        page.select_option("#task", label="Edit with references")
+        page.evaluate("""() => {
+          state.attachments.image_refs = [
+            { name: 'first.png', path: 'first.png', uid: 'm1' },
+            { name: 'second.png', path: 'second.png', uid: 'm2' },
+          ];
+          renderAttachmentChips();
+        }""")
+        prompt = page.locator("#prompt-input")
+        prompt.fill("")
+        prompt.type("Mix @")
+        page.wait_for_function("!$('mention-picker').classList.contains('hidden')")
+        self.assertEqual(prompt.get_attribute("aria-activedescendant"), "mention-opt-0")
+        page.keyboard.press("ArrowDown")
+        self.assertEqual(prompt.get_attribute("aria-activedescendant"), "mention-opt-1")
+        page.keyboard.press("Escape")
+        self.assertIsNone(prompt.get_attribute("aria-activedescendant"))
+
+        img_procs = [
+            {"id": "lanczos", "label": "Lanczos", "description": "Fast resize",
+             "type": catalog.PROCESS_TYPE_SPATIAL_UPSAMPLING, "media": ["image"], "download_needed": False, "parameters": []},
+            {"id": "realesrgan_x2", "label": "Real-ESRGAN", "description": "Photo upscale",
+             "type": catalog.PROCESS_TYPE_SPATIAL_UPSAMPLING, "media": ["image"], "download_needed": False, "parameters": []},
+        ]
+        self.service.list_postprocesses = lambda: {"image": img_procs, "video": [], "error": None}
+        page.locator("#image-enhance-menu .menu-trigger").click()
+        page.locator("#image-enhance-menu [data-image-action='upscale']").click()
+        page.wait_for_function("$('upscale-dialog').open && document.querySelectorAll('#upscale-cards .upscale-card').length === 2")
+        self.assertEqual(page.locator("#upscale-cards .upscale-group-head").first.get_attribute("role"), "presentation")
+        page.locator("#upscale-cards .upscale-card").first.focus()
+        page.keyboard.press("ArrowDown")
+        self.assertEqual(page.locator("#upscale-cards .upscale-card").nth(1).get_attribute("aria-selected"), "true")
         page.keyboard.press("Escape")
         self.assertFalse(self.errors)

@@ -493,7 +493,10 @@ function closeMentionPicker() {
     picker.classList.add('hidden');
     picker.replaceChildren();
   }
-  if (input) input.setAttribute('aria-expanded', 'false');
+  if (input) {
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+  }
 }
 
 function insertAtCaret(pos) {
@@ -573,6 +576,7 @@ function updateMentionPicker() {
   candidates.forEach((item, i) => {
     const btn = document.createElement('button');
     btn.type = 'button';
+    btn.id = 'mention-opt-' + i;
     btn.className = 'mention-option' + (i === mentionPickerState.index ? ' active' : '');
     btn.setAttribute('role', 'option');
     btn.setAttribute('aria-selected', String(i === mentionPickerState.index));
@@ -596,6 +600,7 @@ function updateMentionPicker() {
   picker.append(footer);
   picker.classList.remove('hidden');
   input.setAttribute('aria-expanded', 'true');
+  input.setAttribute('aria-activedescendant', 'mention-opt-' + mentionPickerState.index);
 }
 
 function updateMentionBadgesAndHighlight() {
@@ -2703,6 +2708,23 @@ function toggleCardSelection(item, { range = false } = {}) {
   renderGallery();
 }
 
+function menuFocusableItems(container) {
+  return [...container.querySelectorAll('button[role="menuitem"]')].filter(
+    b => !b.disabled && !b.classList.contains('hidden') && !b.closest('.hidden')
+  );
+}
+
+function moveMenuFocus(container, delta, edge = null) {
+  const items = menuFocusableItems(container);
+  if (!items.length) return false;
+  if (edge === 'start') { items[0].focus(); return true; }
+  if (edge === 'end') { items.at(-1).focus(); return true; }
+  const idx = items.indexOf(document.activeElement);
+  const next = idx < 0 ? (delta > 0 ? 0 : items.length - 1) : (idx + delta + items.length) % items.length;
+  items[next].focus();
+  return true;
+}
+
 function closeCardContextMenu() {
   const menu = $('card-context-menu');
   if (!menu) return false;
@@ -2736,6 +2758,16 @@ function openCardContextMenu(item, x, y) {
     const canAiEdit = modelsForMode('image').some(m => m.capabilities.ai_edit);
     const canAnimate = modelsForMode('video').some(m => m.capabilities.start_frame);
     const canRefs = modelsForMode('image').some(m => m.capabilities.ref_images);
+    const canSwap = modelsForMode('image').some(m => m.capabilities.character_swap);
+    const canViggle = Boolean(viggleBase());
+    const canStyle = modelsForMode('image').some(m => m.capabilities.style_transfer);
+    const canImg2Img = modelsForMode('image').some(m => m.capabilities.image_edit);
+    const canLayers = modelsForMode('image').some(m => m.capabilities.layers);
+    const canMatting = modelsForMode('image').some(m => m.capabilities.matting);
+    const canAiUpscale = modelsForMode('image').some(m => m.capabilities.ai_upscale);
+    const canEndFrame = modelsForMode('video').some(m => m.capabilities.end_frame);
+    const canRefVideo = modelsForMode('video').some(m => m.capabilities.ref_images);
+    const canTo3d = modelsForMode('3d').some(m => m.capabilities.ref_images);
     const canAppendRef = Boolean(task && [...task[1], ...task[2]].includes('image_refs'));
     const canInpaint = modelsForMode('image').some(m => m.capabilities.inpaint);
     const canOutpaint = modelsForMode('image').some(m => m.capabilities.image_outpaint);
@@ -2744,35 +2776,42 @@ function openCardContextMenu(item, x, y) {
       { head: 'Edit' },
       { label: 'AI Edit', disabled: !canAiEdit, fn: () => openEditor(item, 'AI Edit') },
       { label: 'Edit with references', disabled: !canRefs, fn: () => sendImageToTask(item, 'image', 'Edit with references', 'image_refs') },
+      { label: 'Character Swap', disabled: !canSwap, fn: () => openEditor(item, 'Character Swap') },
+      { label: 'Quick Edit (Viggle Turbo)', disabled: !canViggle, fn: () => runViggleTurbo(item) },
+      { label: 'Style Transfer', disabled: !canStyle, fn: () => openEditor(item, 'Style Transfer') },
       { label: 'Inpaint', disabled: !canInpaint, fn: () => sendImageToTask(item, 'image', 'Inpaint', 'image_guide', true) },
       { label: 'Outpaint canvas', disabled: !canOutpaint, fn: () => sendImageToTask(item, 'image', 'Outpaint image', 'image_guide') },
+      { label: 'Image to image / Control', disabled: !canImg2Img, fn: () => sendImageToTask(item, 'image', 'Image to image', 'image_guide') },
       { label: 'Crop & Resize', fn: () => openCropDialog(item) },
+      { label: 'Remove Background', disabled: !canMatting, fn: () => openEditor(item, 'Remove Background') },
+      { label: 'Layer Decomposition', disabled: !canLayers, fn: () => openEditor(item, 'Layer Decomposition') },
       { head: 'Enhance' },
       { label: 'Upscale & Post-Process', fn: () => openUpscaleDialog(item) },
-      { label: 'AI Upscale', fn: () => openAiUpscale(item) },
+      { label: 'AI Upscale', disabled: !canAiUpscale, fn: () => sendImageToAiUpscale(item) },
       { head: 'Use in' },
       { label: 'Add as reference', disabled: !canAppendRef, fn: () => receiveMedia(null, item, 'image_refs', null) },
-      { label: 'Use as end frame', fn: () => sendImageToTask(item, 'video', 'First and last frame', 'image_end', false, false) },
-      { label: 'Reference to video', fn: () => sendImageToTask(item, 'video', 'Reference to video', 'image_refs', false, true) },
-      { label: 'Turn into 3D', fn: () => sendImageToTask(item, '3d', 'Image to 3D', 'image_refs') },
+      { label: 'Use as end frame', disabled: !canEndFrame, fn: () => sendImageToTask(item, 'video', 'First and last frame', 'image_end', false, false) },
+      { label: 'Reference to video', disabled: !canRefVideo, fn: () => sendImageToTask(item, 'video', 'Reference to video', 'image_refs', false, true) },
+      { label: 'Turn into 3D', disabled: !canTo3d, fn: () => sendImageToTask(item, '3d', 'Image to 3D', 'image_refs') },
     );
   } else if (item.kind === 'video') {
+    const canEditLast = modelsForMode('image').some(m => m.capabilities.ai_edit);
     rows.push(
       { label: 'Extend', disabled: !modelsForMode('video').some(m => m.capabilities.source_video), fn: () => sendVideoToTask(item, 'Extend a video', 'video_source') },
       { head: 'Edit' },
       { label: 'Edit / Restyle video', disabled: !modelsForMode('video').some(m => m.capabilities.video_edit), fn: () => sendVideoToTask(item, 'Edit a video', 'video_guide') },
-      { label: 'Remake a video', fn: () => sendVideoToTask(item, 'Remake a video', 'video_guide') },
+      { label: 'Remake a video', disabled: !modelsForMode('video').some(m => m.capabilities.remake), fn: () => sendVideoToTask(item, 'Remake a video', 'video_guide') },
       { label: 'Outpaint canvas', disabled: !modelsForMode('video').some(m => m.capabilities.video_outpaint), fn: () => sendVideoToTask(item, 'Outpaint a video', 'video_guide') },
       { label: 'Crop, resize & trim', fn: () => openCut(item) },
       { head: 'Enhance' },
       { label: 'Upscale resolution', fn: () => openUpscaleDialog(item) },
-      { label: 'Generate audio', fn: () => sendVideoToTask(item, soundtrackTask, 'video_source') },
+      { label: 'Generate audio', disabled: !modelsForMode('audio').some(m => m.capabilities.soundtrack), fn: () => sendVideoToTask(item, soundtrackTask, 'video_source') },
       { label: 'Voice & Audio tools\u2026', fn: () => openUpscaleDialog(item, null, 'voice_replacement') },
       { label: 'Interpolate frames', fn: () => openUpscaleDialog(item, null, 'interpolate') },
       { head: 'Frames' },
       { label: 'Choose frame\u2026', fn: () => chooseFrame(item) },
       { label: 'Animate last frame', disabled: !modelsForMode('video').some(m => m.capabilities.start_frame), fn: () => useLastFrame(item) },
-      { label: 'AI Edit last frame', fn: () => useLastFrame(item, 'ai-edit') },
+      { label: 'AI Edit last frame', disabled: !canEditLast, fn: () => useLastFrame(item, 'ai-edit') },
     );
   } else if (item.kind === 'audio') {
     rows.push(
@@ -2890,6 +2929,49 @@ function openCardContextMenu(item, x, y) {
   const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
+  menu.onkeydown = (e) => {
+    const activeSub = e.target.closest('.menu-sub');
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (activeSub) moveMenuFocus(activeSub, e.key === 'ArrowDown' ? 1 : -1);
+      else moveTopMenuFocus(menu, e.key === 'ArrowDown' ? 1 : -1);
+    } else if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      const targetBox = activeSub || menu;
+      if (activeSub) moveMenuFocus(activeSub, 1, e.key === 'Home' ? 'start' : 'end');
+      else moveTopMenuFocus(targetBox, 1, e.key === 'Home' ? 'start' : 'end');
+    } else if (e.key === 'ArrowRight') {
+      const wrap = e.target.closest('.menu-sub-wrap');
+      const sub = wrap?.querySelector('.menu-sub');
+      if (wrap && sub && !activeSub) {
+        e.preventDefault();
+        wrap.querySelector('button[aria-haspopup="menu"]')?.click();
+        moveMenuFocus(sub, 1, 'start');
+      }
+    } else if (e.key === 'ArrowLeft' && activeSub) {
+      e.preventDefault();
+      activeSub.classList.add('hidden');
+      activeSub.parentElement?.querySelector('button[aria-haspopup="menu"]')?.focus();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      if (activeSub) {
+        activeSub.classList.add('hidden');
+        activeSub.parentElement?.querySelector('button[aria-haspopup="menu"]')?.focus();
+      } else closeCardContextMenu();
+    }
+  };
+  moveTopMenuFocus(menu, 1, 'start');
+}
+
+function moveTopMenuFocus(menu, delta, edge = null) {
+  const items = [...menu.querySelectorAll(':scope > button[role="menuitem"], :scope > .menu-sub-wrap > button[role="menuitem"]')].filter(b => !b.disabled);
+  if (!items.length) return false;
+  if (edge === 'start') { items[0].focus(); return true; }
+  if (edge === 'end') { items.at(-1).focus(); return true; }
+  const idx = items.indexOf(document.activeElement);
+  const next = idx < 0 ? (delta > 0 ? 0 : items.length - 1) : (idx + delta + items.length) % items.length;
+  items[next].focus();
+  return true;
 }
 
 const hoverObserver = new IntersectionObserver(entries => {
@@ -3121,7 +3203,7 @@ function updateImageActions(container, item) {
       ? (item.lineage?.postprocess ? 'Reopen Upscale & Post-Process with the same processor and settings' : 'Load the full model, prompt, task and settings that made this')
       : 'No generation or post-process settings in this media. Use Edit instead.';
   }
-  for (const button of container.querySelectorAll('[data-image-action="variation"],[data-video-action="variation"]')) {
+  for (const button of container.querySelectorAll('[data-image-action="variation"],[data-video-action="variation"],#preview-variation-btn,#lb-variation-btn')) {
     button.disabled = missingModel;
     button.title = missingModel ? 'No generation settings in this media. Use Edit instead.' : 'Reuse model and settings with a random seed';
   }
@@ -3243,6 +3325,7 @@ function openLightbox(item) {
   document.querySelectorAll('#lightbox .audio-only').forEach(button => {
     button.classList.toggle('hidden', item.kind !== 'audio');
   });
+  $('lb-variation-btn').classList.toggle('hidden', isImage || isVideo);
   closeActionMenus();
   $('lb-download-link').href = `${url}&download=1`;
   $('lightbox').showModal();
@@ -4419,6 +4502,14 @@ function bindEvents() {
   });
   document.querySelectorAll('.image-actions > button[data-image-action="variation"], .image-actions > button[data-video-action="variation"]')
     .forEach(btn => btn.onclick = () => imageAction(btn, true));
+  $('preview-variation-btn').onclick = () => { closeActionMenus(); imageAction($('preview-variation-btn'), true); };
+  $('lb-variation-btn').onclick = () => imageAction($('lb-variation-btn'), true);
+  $('audio-use-ref-btn').onclick = () => previewItem && receiveMedia(null, previewItem, null, null);
+  $('lb-audio-use-ref-btn').onclick = async () => {
+    if (!state.lightboxItem) return;
+    $('lightbox').close();
+    await receiveMedia(null, state.lightboxItem, null, null);
+  };
   $('preview-copy-prompt').onclick = () => {
     if (previewItem?.settings?.prompt)
       navigator.clipboard.writeText(previewItem.settings.prompt).then(() => toast('Prompt copied.'));
@@ -4569,6 +4660,7 @@ function bindEvents() {
           b.setAttribute('aria-selected', String(i === mentionPickerState.index));
           if (i === mentionPickerState.index) b.scrollIntoView({block:'nearest'});
         });
+        $('prompt-input').setAttribute('aria-activedescendant', 'mention-opt-' + mentionPickerState.index);
         return;
       }
       if (e.key === 'Enter' || e.key === 'Tab') {
@@ -5723,6 +5815,13 @@ function setupWorkspace() {
     }
     if (e.key === 'Escape') {
       if (closeCardContextMenu()) return;
+      const openTrigger = !document.querySelector('dialog[open]')
+        ? document.querySelector('.action-menu .menu-trigger[aria-expanded="true"]')
+        : null;
+      if (openTrigger && closeActionMenus()) {
+        openTrigger.focus();
+        return;
+      }
       if (!document.querySelector('dialog[open]') && closeActionMenus()) return;
     }
     if ($('crop-dialog').open || $('frame-picker').open || $('video-cut').open || $('video-export').open) return;
@@ -5757,6 +5856,7 @@ function setupWorkspace() {
       } else $('focus-stage').click();
     }
     if (['ArrowLeft','ArrowRight'].includes(e.key)) {
+      if (e.target.closest('.action-menu, .ref-card, [role="menu"], [role="option"], [role="listbox"], dialog')) return;
       e.preventDefault();
       browse(visibleItems[visibleItems.indexOf(previewItem) + (e.key === 'ArrowLeft' ? -1 : 1)]);
     }
@@ -6636,7 +6736,37 @@ function setupProfiles() {
 }
 
 // Inpaint Mask Painter ------------------------------------------------------------------------------------------------
-const maskState = { mode: 'brush', history: [], pointer: null, baseline: document.createElement('canvas') };
+const maskState = { mode: 'brush', history: [], pointer: null, zoom: 1, panX: 0, panY: 0, space: false, panPointer: null, panOrigin: null, baseline: document.createElement('canvas') };
+
+function applyMaskTransform() {
+  maskState.zoom = Math.max(1, Math.min(6, maskState.zoom || 1));
+  if (maskState.zoom <= 1.001) { maskState.zoom = 1; maskState.panX = 0; maskState.panY = 0; }
+  const wrap = $('mask-canvas-wrap');
+  if (wrap) wrap.style.transform = `translate(${maskState.panX}px, ${maskState.panY}px) scale(${maskState.zoom})`;
+  const label = $('mask-zoom-label');
+  if (label) label.textContent = Math.round(maskState.zoom * 100) + '%';
+  $('mask-zoom-out').disabled = maskState.zoom <= 1.001;
+  $('mask-zoom-in').disabled = maskState.zoom >= 5.999;
+  $('mask-zoom-fit').disabled = maskState.zoom <= 1.001 && !maskState.panX && !maskState.panY;
+}
+
+function hideMaskCursor() {
+  $('mask-cursor')?.classList.add('hidden');
+}
+
+function updateMaskCursor(e = null) {
+  const cursor = $('mask-cursor');
+  const draw = $('mask-draw-canvas');
+  if (!cursor || !draw || !$('mask-painter').open || maskState.space || maskState.panPointer != null) return hideMaskCursor();
+  const size = Math.max(4, Number($('mask-size').value));
+  cursor.style.width = size + 'px';
+  cursor.style.height = size + 'px';
+  if (e) {
+    cursor.style.left = e.clientX + 'px';
+    cursor.style.top = e.clientY + 'px';
+    cursor.classList.remove('hidden');
+  }
+}
 
 // Work in strips to avoid allocating full-size pixel buffers for large images.
 function maskPixels(ctx, operation) {
@@ -6691,6 +6821,13 @@ async function openMaskPainter() {
     maskState.history = [];
     maskState.pointer = null;
     maskState.redo = [];
+    maskState.zoom = 1;
+    maskState.panX = 0;
+    maskState.panY = 0;
+    maskState.space = false;
+    maskState.panPointer = null;
+    applyMaskTransform();
+    hideMaskCursor();
     $('mask-undo-btn').disabled = $('mask-redo-btn').disabled = true;
     $('mask-brush-btn').click();
     $('mask-painter').showModal();
@@ -6708,6 +6845,14 @@ function setupMaskPainter() {
     maskState.history = [];
     maskState.redo = [];
     maskState.pointer = null;
+    maskState.panPointer = null;
+    maskState.space = false;
+    maskState.zoom = 1;
+    maskState.panX = 0;
+    maskState.panY = 0;
+    $('mask-stage').classList.remove('panning');
+    hideMaskCursor();
+    applyMaskTransform();
     draw.width = maskState.baseline.width = $('mask-base-canvas').width = 0;
   };
   dialog.oncancel = e => { if ($('mask-apply-btn').disabled) e.preventDefault(); };
@@ -6745,12 +6890,38 @@ function setupMaskPainter() {
     context.restore();
   }
 
-  $('mask-size').oninput = e => { $('brush-size-label').textContent = e.target.value + ' px'; };
+  $('mask-size').oninput = e => {
+    $('brush-size-label').textContent = e.target.value + ' px';
+    updateMaskCursor();
+  };
   $('mask-opacity').oninput = e => { draw.style.opacity = e.target.value / 100; };
+  $('mask-zoom-in').onclick = () => { maskState.zoom *= 1.25; applyMaskTransform(); };
+  $('mask-zoom-out').onclick = () => { maskState.zoom /= 1.25; applyMaskTransform(); };
+  $('mask-zoom-fit').onclick = () => { maskState.zoom = 1; maskState.panX = 0; maskState.panY = 0; applyMaskTransform(); };
+  $('mask-stage').addEventListener('wheel', e => {
+    e.preventDefault();
+    maskState.zoom *= e.deltaY < 0 ? 1.2 : 1 / 1.2;
+    applyMaskTransform();
+  }, { passive: false });
   dialog.addEventListener('keydown', e => {
+    if (e.code === 'Space' && !e.target.closest('button,input,select,textarea')) {
+      e.preventDefault();
+      if (!maskState.space) {
+        maskState.space = true;
+        $('mask-stage').classList.add('panning');
+        hideMaskCursor();
+      }
+      return;
+    }
     if (!(e.ctrlKey || e.metaKey) || !['z','y'].includes(e.key.toLowerCase())) return;
     e.preventDefault();
     $(e.key.toLowerCase() === 'y' || e.shiftKey ? 'mask-redo-btn' : 'mask-undo-btn').click();
+  });
+  dialog.addEventListener('keyup', e => {
+    if (e.code === 'Space') {
+      maskState.space = false;
+      $('mask-stage').classList.remove('panning');
+    }
   });
   function historyButtons() {
     $('mask-undo-btn').disabled = !maskState.history.length;
@@ -6771,19 +6942,42 @@ function setupMaskPainter() {
     return [(e.clientX-r.left)*draw.width/r.width, (e.clientY-r.top)*draw.height/r.height];
   };
   draw.onpointerdown = e => {
-    if (e.button !== 0 || maskState.pointer != null) return;
+    if ((e.button === 1 || (e.button === 0 && maskState.space)) && maskState.panPointer == null) {
+      e.preventDefault();
+      draw.setPointerCapture(e.pointerId);
+      maskState.panPointer = e.pointerId;
+      maskState.panOrigin = { x: e.clientX - maskState.panX, y: e.clientY - maskState.panY };
+      $('mask-stage').classList.add('panning');
+      hideMaskCursor();
+      return;
+    }
+    if (e.button !== 0 || maskState.pointer != null || maskState.panPointer != null) return;
     draw.setPointerCapture(e.pointerId);
     maskState.pointer = e.pointerId;
     record({mode:maskState.mode, width:Number($('mask-size').value)*draw.width/draw.getBoundingClientRect().width, points:point(e)});
+    updateMaskCursor(e);
   };
   draw.onpointermove = e => {
+    if (maskState.panPointer === e.pointerId && maskState.panOrigin) {
+      maskState.panX = e.clientX - maskState.panOrigin.x;
+      maskState.panY = e.clientY - maskState.panOrigin.y;
+      applyMaskTransform();
+      return;
+    }
+    updateMaskCursor(e);
     if (maskState.pointer !== e.pointerId) return;
     const action = maskState.history.at(-1);
     const start = action.points.length - 2;
     action.points.push(...point(e));
     paint(ctx, action, start);
   };
+  draw.onpointerleave = () => { if (maskState.pointer == null) hideMaskCursor(); };
   draw.onlostpointercapture = draw.onpointerup = draw.onpointercancel = e => {
+    if (maskState.panPointer === e.pointerId) {
+      maskState.panPointer = null;
+      maskState.panOrigin = null;
+      if (!maskState.space) $('mask-stage').classList.remove('panning');
+    }
     if (maskState.pointer === e.pointerId) maskState.pointer = null;
   };
   $('mask-undo-btn').onclick = () => {
@@ -6877,6 +7071,23 @@ function positionMenuPopover(trigger, popover) {
   popover.style.left = `${Math.round(left)}px`;
 }
 
+async function runViggleTurbo(item) {
+  const model = viggleBase();
+  if (!model) return toast('Qwen Image 2.1 base is unavailable.', 'error');
+  await sendImageToTask(item, 'image', 'AI Edit', 'image_refs', false, true);
+  if (task?.[0] !== 'AI Edit') return;
+  const original = state.attachments;
+  await selectModel(model.model_type);
+  if (state.attachments !== original || state.activeModel !== model.model_type) return;
+  const turbo = profiles().find(p => p.type === 'accelerator profile' && /viggle/i.test(p.name) && p.values.num_inference_steps === 6);
+  if (turbo && !profileFailure(turbo)) applyProfile(turbo, true);
+  else toast('Viggle six-step profile unavailable. Check the preset picker.', 'error');
+  mutateRefs({type:'restore', refs:[{path:item.path,name:item.name}]});
+  $('prompt-input').value = $('neg-prompt-input').value = '';
+  inputsChanged();
+  $('editor-panel').scrollIntoView({block:'center'});
+}
+
 function setupActionMenus() {
   document.addEventListener('click', async (e) => {
     const trigger = e.target.closest('.action-menu .menu-trigger');
@@ -6890,6 +7101,7 @@ function setupActionMenus() {
         popover.classList.remove('hidden');
         trigger.setAttribute('aria-expanded', 'true');
         positionMenuPopover(trigger, popover);
+        moveMenuFocus(popover, 1, 'start');
       }
       return;
     }
@@ -6943,22 +7155,7 @@ function setupActionMenus() {
       const item = inLightbox ? state.lightboxItem : previewItem;
       closeActionMenus();
       if (!item) return;
-      if (action === 'viggle-turbo') {
-        const model = viggleBase();
-        if (!model) return toast('Qwen Image 2.1 base is unavailable.', 'error');
-        await sendImageToTask(item, 'image', 'AI Edit', 'image_refs', false, true);
-        if (task?.[0] !== 'AI Edit') return;
-        const original = state.attachments;
-        await selectModel(model.model_type);
-        if (state.attachments !== original || state.activeModel !== model.model_type) return;
-        const turbo = profiles().find(p => p.type === 'accelerator profile' && /viggle/i.test(p.name) && p.values.num_inference_steps === 6);
-        if (turbo && !profileFailure(turbo)) applyProfile(turbo, true);
-        else toast('Viggle six-step profile unavailable. Check the preset picker.', 'error');
-        mutateRefs({type:'restore', refs:[{path:item.path,name:item.name}]});
-        $('prompt-input').value = $('neg-prompt-input').value = '';
-        inputsChanged();
-        $('editor-panel').scrollIntoView({block:'center'});
-      }
+      if (action === 'viggle-turbo') await runViggleTurbo(item);
       else if (Object.hasOwn(editTasks, action)) await openEditor(item, action);
       else if (action === 'add-ref') receiveMedia(null, item, 'image_refs', null);
       else if (action === 'edit-refs') sendImageToTask(item, 'image', 'Edit with references', 'image_refs');
@@ -6975,6 +7172,30 @@ function setupActionMenus() {
       return;
     }
     if (!e.target.closest('.action-menu')) closeActionMenus();
+  });
+  document.addEventListener('keydown', (e) => {
+    const trigger = e.target.closest('.action-menu .menu-trigger');
+    if (trigger && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault();
+      const popover = trigger.closest('.action-menu')?.querySelector('.menu-popover');
+      if (popover?.classList.contains('hidden')) trigger.click();
+      else if (popover) moveMenuFocus(popover, e.key === 'ArrowDown' ? 1 : -1, e.key === 'ArrowDown' ? 'start' : 'end');
+      return;
+    }
+    const popover = e.target.closest('.action-menu .menu-popover');
+    if (!popover || popover.classList.contains('hidden')) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      moveMenuFocus(popover, e.key === 'ArrowDown' ? 1 : -1);
+    } else if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      moveMenuFocus(popover, 1, e.key === 'Home' ? 'start' : 'end');
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      const btn = popover.closest('.action-menu')?.querySelector('.menu-trigger');
+      closeActionMenus();
+      btn?.focus();
+    }
   });
 }
 
@@ -8665,6 +8886,7 @@ function renderUpscaleOptions(list, preferredProcessId = null, presetParams = nu
     if (!items.length) continue;
     const head = document.createElement('div');
     head.className = 'upscale-group-head';
+    head.setAttribute('role', 'presentation');
     head.textContent = title;
     cards.appendChild(head);
     for (const proc of items) {
@@ -9093,6 +9315,18 @@ function processorParameters(box, files) {
 function setupUpscaleDialog() {
   $('audio-enhance-btn').onclick = () => previewItem && openUpscaleDialog(previewItem, null, 'audio_edit');
   $('lb-audio-tools-btn').onclick = () => state.lightboxItem && openUpscaleDialog(state.lightboxItem, null, 'audio_edit');
+  $('upscale-cards').addEventListener('keydown', (e) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+    const cards = [...$('upscale-cards').querySelectorAll('.upscale-card')].filter(el => !el.classList.contains('hidden'));
+    if (!cards.length) return;
+    e.preventDefault();
+    const cur = cards.indexOf(document.activeElement);
+    const next = e.key === 'Home' ? 0
+      : e.key === 'End' ? cards.length - 1
+      : cur < 0 ? 0 : (cur + (e.key === 'ArrowDown' ? 1 : cards.length - 1)) % cards.length;
+    cards[next].focus();
+    cards[next].click();
+  });
   $('upscale-params').oninput = updateProcessorOutput;
   $('processor-search').oninput = $('processor-installed').onchange = filterProcessors;
   $('upscale-process').onchange = () => {

@@ -464,6 +464,7 @@
             </div>
           </div>
           <button type="button" class="small-btn audio-only hidden" id="audio-enhance-btn" title="Edit or enhance audio">Audio tools&hellip;</button>
+          <button type="button" class="small-btn audio-only hidden" id="audio-use-ref-btn" title="Attach as audio reference in composer">Use as audio ref</button>
           <div class="action-menu image-only hidden" id="image-use-menu">
             <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Use in &#9662;</button>
             <div class="menu-popover hidden" role="menu">
@@ -491,8 +492,7 @@
             <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">More &#9662;</button>
             <div class="menu-popover hidden" role="menu">
               <div class="menu-group-label" role="presentation">Load</div>
-              <button type="button" role="menuitem" data-image-action="variation" class="image-only hidden">Load with new seed</button>
-              <button type="button" role="menuitem" data-video-action="variation" class="video-only hidden">Load with new seed</button>
+              <button type="button" role="menuitem" id="preview-variation-btn">Load with new seed</button>
               <button type="button" role="menuitem" class="remix-btn" title="Load only prompt and seed into the composer">Load prompt + seed</button>
               <button type="button" role="menuitem" id="preview-copy-prompt">Copy prompt</button>
               <div class="menu-group-label" role="presentation">Compare &amp; Source</div>
@@ -742,6 +742,7 @@
               <button type="button" role="menuitem" data-image-action="Style Transfer" data-mode-required="image" data-cap-required="style_transfer">Style Transfer</button>
               <button type="button" role="menuitem" data-image-action="Layer Decomposition" data-mode-required="image" data-cap-required="layers">Layer Decomposition</button>
               <button type="button" role="menuitem" data-image-action="Remove Background" data-mode-required="image" data-cap-required="matting">Remove Background</button>
+              <button type="button" role="menuitem" data-image-action="add-ref">Add as reference</button>
               <button type="button" role="menuitem" data-image-action="edit-refs">Edit with references</button>
               <div class="menu-group-label" role="presentation">Canvas &amp; Mask</div>
               <button type="button" role="menuitem" data-image-action="inpaint">Inpaint</button>
@@ -770,12 +771,15 @@
               <button type="button" role="menuitem" data-video-action="edit" data-mode-required="video" data-cap-required="video_edit">Edit / Restyle video</button>
               <button type="button" role="menuitem" data-video-action="outpaint" data-mode-required="video" data-cap-required="video_outpaint">Outpaint canvas</button>
               <button type="button" role="menuitem" data-video-action="remake" data-mode-required="video" data-cap-required="remake">Remake a video</button>
+              <button type="button" role="menuitem" data-video-action="continue-current">Trim here &amp; Extend</button>
               <div class="menu-group-label" role="presentation">Extract Frame</div>
               <button type="button" role="menuitem" data-video-action="frames">Choose frame&hellip;</button>
               <button type="button" role="menuitem" data-video-action="cut">Crop, resize &amp; trim</button>
               <button type="button" role="menuitem" data-video-action="grab-frame" data-mode-required="video" data-cap-required="start_frame">Use current frame &rarr; Animate</button>
               <button type="button" role="menuitem" data-video-action="grab-frame-edit" data-mode-required="image" data-cap-required="ai_edit">Use current frame &rarr; AI Edit</button>
+              <button type="button" role="menuitem" data-video-action="save-frame">Save frame as PNG</button>
               <button type="button" role="menuitem" data-video-action="last-frame" data-mode-required="video" data-cap-required="start_frame">Use last frame &rarr; Animate</button>
+              <button type="button" role="menuitem" data-video-action="last-frame-edit" data-mode-required="image" data-cap-required="ai_edit">Use last frame &rarr; AI Edit</button>
             </div>
           </div>
           <div class="action-menu video-only hidden" id="lb-video-tools-menu">
@@ -790,6 +794,8 @@
             </div>
           </div>
           <button type="button" id="lb-audio-tools-btn" class="small-btn audio-only hidden">Audio tools&hellip;</button>
+          <button type="button" id="lb-audio-use-ref-btn" class="small-btn audio-only hidden">Use as audio ref</button>
+          <button type="button" id="lb-variation-btn" class="small-btn hidden">Load with new seed</button>
           <a id="lb-download-link" class="small-btn" download>Download</a>
         </div>
       </div>
@@ -812,6 +818,10 @@
         </label>
       </div>
       <div class="mask-tools-group">
+        <button type="button" id="mask-zoom-out" class="small-btn" title="Zoom out" aria-label="Zoom out">-</button>
+        <span id="mask-zoom-label" class="muted">100%</span>
+        <button type="button" id="mask-zoom-in" class="small-btn" title="Zoom in" aria-label="Zoom in">+</button>
+        <button type="button" id="mask-zoom-fit" class="small-btn" title="Reset zoom and pan">Fit</button>
         <button type="button" id="mask-undo-btn" class="small-btn">Undo</button>
         <button type="button" id="mask-redo-btn" class="small-btn">Redo</button>
         <label class="chip-control">Overlay <input id="mask-opacity" type="range" min="10" max="100" value="72"></label>
@@ -819,14 +829,15 @@
         <button type="button" id="mask-clear-btn" class="small-btn">Clear</button>
       </div>
     </div>
-    <div class="mask-stage">
+    <div class="mask-stage" id="mask-stage">
       <div class="mask-canvas-wrap" id="mask-canvas-wrap">
         <canvas id="mask-base-canvas"></canvas>
         <canvas id="mask-draw-canvas"></canvas>
       </div>
+      <div id="mask-cursor" class="mask-cursor hidden" aria-hidden="true"></div>
     </div>
     <div class="dialog-head profile-footer">
-      <span class="muted">Paint the area to replace. Ctrl+Z undoes a stroke. Ctrl+Y redoes it.</span>
+      <span class="muted">Paint the area to replace. Wheel zooms; Space+drag pans. Ctrl+Z undoes, Ctrl+Y redoes.</span>
       <div class="mask-tools-group">
         <button type="button" class="small-btn" data-close-dialog="mask-painter">Cancel</button>
         <button type="button" id="mask-apply-btn" class="primary-btn">Apply Mask</button>
