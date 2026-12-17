@@ -163,6 +163,11 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
     @app.get("/", response_class=HTMLResponse)
     def index():
         page = (WEB / "index.html").read_text(encoding="utf-8")
+        try:
+            version = json.loads((WEB.parent / "plugin_info.json").read_text(encoding="utf-8")).get("version", "")
+        except Exception:
+            version = ""
+        page = page.replace("__STUDIO_VERSION__", str(version))
         page = re.sub(
             r'(href|src)="(assets/)([^"?]+)"',
             lambda m: f'{m[1]}="{m[2]}{m[3]}?v={(WEB / m[3]).stat().st_mtime_ns}"' if (WEB / m[3]).is_file() else m[0],

@@ -4,6 +4,10 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.54.1 (2026-12-17)
+
+- Header now shows the Studio version next to the WanGP Studio name, read live from `plugin_info.json`, and the version badge links to the GitHub repo (https://github.com/omar92/WanGP-Studio) in a new tab.
+
 ## v0.54.0 (2026-12-17)
 
 - Action-bar parity, Mask Painter zoom/cursor & keyboard/ARIA polish (`web/index.html`, `web/css/studio.css`, `web/js/app.js`, `tests/test_studio_ui.py`):
