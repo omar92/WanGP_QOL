@@ -879,6 +879,8 @@ class StudioService:
         self._standalone_session = None
         self._lock = threading.RLock()
         self._enhance_lock = threading.Lock()
+        from .lipread_jobs import LipJobs
+        self.lip_jobs = LipJobs(self)
         self._jobs: dict[str, dict[str, Any]] = {}
         self._soundtracks = {}
         self._job_handles: dict[str, Any] = {}
@@ -1525,6 +1527,26 @@ class StudioService:
             self._media_meta_cache[cache_key] = dict(meta)
         return meta
 
+    def lip_source(self, name, revision):
+        if name.startswith("studio_uploads/"):
+            path = self.resolve_safe_file(name)
+            if (path.parent != self.uploads_dir().resolve() or name != f"studio_uploads/{path.name}"
+                    or _kind_from_suffix(path) != "video"):
+                raise PermissionError("Choose a Studio video upload.")
+            if str(path.stat().st_mtime_ns) != revision:
+                raise ValueError("Upload changed. Select it again.")
+        else:
+            path, _ = self._gallery_media(name, revision, ("video",))
+        details = inspect_video(path, revision, path.stat().st_size)
+        duration = details["video"].get("duration")
+        if not duration or duration == "N/A":
+            import av
+            with av.open(str(path), options={"protocol_whitelist": "file"}) as clip:
+                duration = (clip.duration or 0) / 1_000_000
+        if not duration:
+            raise ValueError("Could not determine video duration.")
+        return path, details["display_size"], round(float(duration) * 1000)
+
     def video_details(self, name: str, revision: str) -> dict:
         path, _ = self._gallery_media(name, revision, ("video",))
         details = inspect_video(path, revision, path.stat().st_size)
@@ -1596,6 +1618,7 @@ class StudioService:
         return {
             "path": rel,
             "abs_path": str(dest),
+            "revision": str(dest.stat().st_mtime_ns),
             "name": safe_name,
             "kind": _kind_from_suffix(dest) or "file",
             **{k: meta[k] for k in ("dimensions", "duration_s", "fps", "frames", "has_audio") if k in meta},

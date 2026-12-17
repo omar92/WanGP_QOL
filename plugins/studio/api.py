@@ -20,6 +20,26 @@ WEB = Path(__file__).with_name("web")
 ASSET = re.compile(r"(?:js|css)/[\w.-]+\.(?:js|css)|[\w.-]+\.(?:svg|png|webp|ico)")
 
 
+class LipSource(BaseModel, extra="forbid", strict=True, allow_inf_nan=False):
+    path: str = Field(min_length=1, max_length=512)
+    revision: str = Field(pattern=r"^[0-9]{1,32}$")
+
+
+class LipFrame(LipSource):
+    at_ms: int = Field(ge=0)
+
+
+class LipSpeaker(BaseModel, extra="forbid", strict=True, allow_inf_nan=False):
+    at_ms: int = Field(ge=0)
+    box: list[float] = Field(min_length=4, max_length=4)
+
+
+class LipRange(LipSource):
+    start_ms: int = Field(ge=0)
+    end_ms: int = Field(gt=0)
+    speaker: LipSpeaker | None = None
+
+
 class GenerateRequest(BaseModel):
     soundtrack_mode: str = Field(default="auto", pattern="^(auto|mix|replace)$")
     soundtrack_volume: int = Field(default=35, ge=0, le=100)
@@ -373,6 +393,33 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
         except FileNotFoundError as error:
             raise HTTPException(404, str(error)) from None
         return FileResponse(file, filename=file.name if download else None, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/video/lipread/status")
+    def lip_status():
+        from .lipread_jobs import readiness
+        return readiness()
+
+    @app.post("/api/video/lipread/faces")
+    async def lip_faces(request: LipFrame):
+        return await submit(lambda spec: service.lip_jobs.submit(spec, True), request)
+
+    @app.post("/api/video/lipread")
+    async def lip_start(request: LipRange):
+        return await submit(service.lip_jobs.submit, request)
+
+    def lip_record(job_id, cancel):
+        try:
+            return service.lip_jobs.get(job_id, cancel)
+        except KeyError:
+            raise HTTPException(404, "Analysis expired. Analyze this range again.") from None
+
+    @app.get("/api/video/lipread/{job_id}")
+    def lip_result(job_id: str):
+        return lip_record(job_id, False)
+
+    @app.post("/api/video/lipread/{job_id}/cancel")
+    def lip_cancel(job_id: str):
+        return lip_record(job_id, True)
 
     @app.post("/api/video/export-options")
     async def export_options(request: VideoExport):

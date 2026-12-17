@@ -18,6 +18,120 @@ from shared.utils.loras_mutipliers import parse_loras_multipliers
 from shared.utils.setting_names import settings_error
 
 
+class LipReadTests(TestCase):
+    def test_lip_reading_selection_and_discontinuities(self):
+        import numpy as np
+        from plugins.studio.lipread_tracking import selected_track, transform_box
+
+        for display in ([960, 416], [416, 960]):
+            box = [.3, .2, .4, .6]
+            np.testing.assert_allclose(transform_box(transform_box(box, display), display, True), box)
+        frames = np.zeros((7, 64, 64, 3), dtype=np.uint8)
+        left = np.array([[64., 64.], [192., 192.]])
+        right = left + [300, 0]
+        spec = dict(display=[640, 640], start_ms=1000, speaker=dict(at_ms=1120, box=[.1, .1, .2, .2]))
+        faces = [[left, right], [right, left], [right, left], [left, right], [left, right], [left], [left]]
+        self.assertTrue(all(face is left for face in selected_track(frames, faces, spec)))
+        frames[0] = 255
+        with self.assertRaisesRegex(ValueError, "Scene change"):
+            selected_track(frames, faces, spec)
+        frames[0] = 0
+        with self.assertRaisesRegex(ValueError, "Speaker lost"):
+            selected_track(frames, faces[:4]+[[right]]*3, spec)
+        with self.assertRaisesRegex(ValueError, "overlap"):
+            selected_track(frames, faces[:4]+[[left, left+1]]*3, spec)
+
+    @patch("plugins.studio.lipread_jobs.readiness", return_value={"ready": True})
+    @patch("plugins.studio.lipread_jobs.worker")
+    def test_lip_reading_api(self, worker, status):
+        from threading import Event
+        import time
+        from plugins.studio.service import StudioService
+
+        with TemporaryDirectory() as folder, patch("plugins.studio.service.inspect_video",
+                return_value=dict(video={"duration": "20"}, display_size=[1280, 720])):
+            service = StudioService(session_override=Mock(), outputs_dir_override=folder)
+            clip = Path(folder) / "scene.mp4"
+            clip.write_bytes(b"example")
+            client = TestClient(create_app(service))
+            url = "/api/video/lipread"
+            src = dict(path=clip.name, revision=str(clip.stat().st_mtime_ns))
+            speaker = dict(at_ms=1500, box=[.1, .2, .4, .5])
+            spec = dict(src, start_ms=1000, end_ms=3000, speaker=speaker)
+            for change in [dict(start_ms=-1), dict(end_ms=1100), dict(end_ms=18000),
+                           dict(start_ms=19000,end_ms=20100,speaker=None), dict(revision="0"),
+                           dict(path=str(clip)), dict(path="../scene.mp4"), dict(path="https://example.com"),
+                           dict(speaker=dict(speaker, at_ms=3000)), dict(speaker=dict(speaker, box=[.8,0,.5,1])),
+                           dict(speaker=dict(speaker, box=[0,0,1])), dict(start_ms=1.5)]:
+                self.assertIn(client.post(url,json={**spec, **change}).status_code, (400,403,404,422))
+            status.return_value = {"ready": False}
+            self.assertEqual(client.post(url,json=spec).status_code, 400)
+            worker.assert_not_called()
+            status.return_value = {"ready": True}
+            entered, release = Event(), Event()
+
+            def block(payload, update, cancel):
+                update(dict(stage="Tracking face"))
+                entered.set()
+                release.wait(3)
+                return {"result": {"estimated_transcript": "ignored"}}
+
+            worker.side_effect = block
+            jid = client.post(url, json=spec).json()["id"]
+            self.assertTrue(entered.wait(2))
+            self.assertEqual(worker.call_args.args[0]["speaker"], speaker)
+            self.assertEqual(client.post(url,json=spec).status_code, 400)
+            job = url + "/" + jid
+            self.assertEqual(client.get(job).json()["stage"], "Tracking face")
+            self.assertEqual(client.post(job+"/cancel").json()["status"], "cancelling")
+            release.set()
+            for _ in range(100):
+                if service.lip_jobs.active is None:
+                    break
+                time.sleep(.01)
+            record = client.get(job).json()
+            self.assertEqual(record["status"], "cancelled")
+            self.assertNotIn("result", record)
+            self.assertEqual(client.get(url+"/missing").status_code, 404)
+            self.assertEqual(clip.read_bytes(), b"example")
+
+    def test_transient_duplicate_face_does_not_abort_clip(self):
+        from plugins.studio.lipread import single_faces
+
+        one, two = ["speaker"], ["speaker", "duplicate"]
+        self.assertEqual(list(single_faces([one, two, one, two, two, one])),
+                         ["speaker", None, "speaker", None, None, "speaker"])
+        with self.assertRaisesRegex(ValueError, "Multiple faces detected near 3.92s"):
+            list(single_faces([one] * 98 + [two] * 3))
+
+    def test_ignore_static_mouth_and_one_outlier(self):
+        from plugins.studio.lipread import check_motion
+
+        with self.assertRaisesRegex(ValueError, "mouth movement"):
+            check_motion([0.01] * 49 + [0.35])
+        check_motion([0.01, 0.12, 0.25] * 10)
+
+    def test_visual_only_and_duration_guard(self):
+        from plugins.studio.lipread import video_command
+
+        path = Path("sample with audio.mp4")
+        command = video_command(path)
+        self.assertIn(str(path.resolve()), command)
+        self.assertIn("-an", command)
+        self.assertEqual(command[command.index("-map") + 1], "0:v:0")
+        self.assertIn("fps=25", command[command.index("-vf") + 1])
+        self.assertEqual(command[command.index("-frames:v") + 1], "401")
+
+    def test_reject_invalid_checkpoint(self):
+        from plugins.studio.lipread import verify
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "english.pth"
+            path.write_bytes(b"quota exceeded")
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                verify(path)
+
+
 class DownloadSizeTests(TestCase):
     def test_remaining_download(self):
         from plugins.studio import download_size as sizes

@@ -118,7 +118,7 @@ class StudioBrowserTests(TestCase):
         self.addCleanup(sock.close)
         sock.bind(("127.0.0.1", 0))
         app = create_app(self.service)
-        if self._testMethodName == "test_video_processor_tools":
+        if self._testMethodName in ("test_video_processor_tools", "test_lip_reading"):
             from fastapi import FastAPI
             mounted = FastAPI()
             mounted.mount("/studio-dev", app)
@@ -274,6 +274,9 @@ class StudioBrowserTests(TestCase):
 
         # 3) Postprocess / Upscale dialog fetches and displays size on badge and run button.
         page.locator(".media-card", has_text="first.png").click()
+        # Clicking an already selected card opens the Lightbox.
+        if page.locator("#lightbox").is_visible():
+            page.keyboard.press("Escape")
         page.locator("#image-enhance-menu .menu-trigger").click()
         page.locator("#image-enhance-menu [data-image-action='upscale']").click()
         page.wait_for_function("$('upscale-dialog').open")
@@ -591,6 +594,66 @@ class StudioBrowserTests(TestCase):
             page.click("#crop-save-btn")
         self.assertEqual(repeated.value.request.post_data_json, spec)
         self.assertTrue(repeated.value.ok)
+        self.assertFalse(self.errors)
+
+    @patch("plugins.studio.lipread_jobs.readiness", return_value={"ready": True, "device": "CPU"})
+    @patch("plugins.studio.lipread_jobs.worker")
+    def test_lip_reading(self, worker, readiness):
+        page = self.page
+        path = Path(self.service.outputs_dir()) / "speaker.mp4"
+        path.write_bytes(encode_video([Image.new("RGB", (160, 96), "blue") for _ in range(18)],
+                                      6, lambda: False).video)
+        box = [.2, .1, .4, .7]
+
+        def simulate(spec, update, cancel):
+            if spec["preview"]:
+                return {"boxes": [box]}
+            return {"result": dict(start_ms=spec["start_ms"], end_ms=spec["end_ms"],
+                                   estimated_transcript="Estimate", face_coverage=.95, elapsed_s=1)}
+        worker.side_effect = simulate
+        page.goto(page.url + "studio-dev/")
+        card = page.locator(".media-card", has_text=path.name)
+        card.press("Enter")
+        page.click("#lb-video-tools-menu .menu-trigger")
+        page.click('#lb-video-tools-menu [data-video-action="lipread"]')
+        page.locator("#lip-run:enabled").wait_for()
+        page.fill("#lip-out", "0.2")
+        self.assertTrue(page.is_disabled("#lip-run"))
+        page.fill("#lip-out", "1.25")
+        page.click("#lip-select")
+        page.locator("#lip-boxes button").press("Enter")
+        with page.expect_request("**/api/video/lipread") as req:
+            page.click("#lip-run")
+        page.locator("#lip-rows textarea").wait_for()
+        self.assertEqual(req.value.post_data_json["speaker"]["box"], box)
+        self.assertEqual(worker.call_args.args[0]["end_ms"], 1250)
+        self.assertEqual(worker.call_args.args[0]["revision"], str(path.stat().st_mtime_ns))
+        page.fill("#lip-rows textarea", "Corrected")
+        page.click("#lip-next")
+        page.click("#lip-run")
+        page.locator("#lip-rows textarea").nth(1).wait_for()
+        self.assertIsNone(worker.call_args.args[0]["speaker"])
+        for kind, expected in (("txt", "Corrected\nEstimate\n"), ("srt",
+                "1\n00:00:00,000 --> 00:00:01,250\nCorrected\n\n2\n00:00:01,250 --> 00:00:03,000\nEstimate\n")):
+            with page.expect_download() as download:
+                page.click("#lip-" + kind)
+            self.assertEqual(download.value.path().read_text(encoding="utf8"), expected)
+        for width in (390, 1366):
+            page.set_viewport_size({"width": width, "height": 800})
+            self.assertTrue(page.locator(".lr-body").evaluate("d=>d.scrollWidth<=d.clientWidth"))
+        page.click("#lip-close")
+        page.keyboard.press("Escape")
+        card.click(button="right")
+        self.history_action("Lip Reading")
+        page.locator("#lip-rows textarea").nth(1).wait_for()
+        page.click("#lip-close")
+        card.click()
+        if page.locator("#lightbox").is_visible():
+            page.keyboard.press("Escape")
+        page.click("#video-enhance-menu .menu-trigger")
+        page.click('#video-enhance-menu [data-video-action="lipread"]')
+        page.locator("#lip-run:enabled").wait_for()
+        self.assertEqual(page.locator("#lip-rows textarea").first.input_value(), "Corrected")
         self.assertFalse(self.errors)
 
     def test_video_cut(self):

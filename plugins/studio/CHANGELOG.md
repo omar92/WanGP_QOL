@@ -4,6 +4,16 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.56.1 (2026-12-18)
+
+- Lip reading now tolerates one or two consecutive ambiguous frames and reports the time of sustained multiple detections. Added regression coverage for both cases after reproducing a single duplicate detection at 3.92 seconds.
+
+## v0.56.0 (2026-12-17)
+
+- Added an optional [English lip reading CLI](README.md#lip-reading-experiment-command-line) with isolated downloads, face mesh tracking, mouth motion checks, Auto-AVSR decoding and per-clip timing and memory reports. Added tests for visual-only extraction, duration bounds, motion filtering and checkpoint rejection.
+- Tested on an RTX 4080 SUPER using seven video-only clips. The four [LRS2 samples](https://huggingface.co/datasets/zhangbo2008/LRS2_partly) (00001–00004) had 8 word edits over 30 reference words (26.7% WER). The three [GRID commands](https://huggingface.co/datasets/wissemkarous/lipreading) (s1 bbaf2n, bbaf3s, bbaf4p) had 17 over 18 (94.4% WER). Scoring used uppercase whitespace tokens without number expansion. Only one sentence matched exactly. These small development samples cannot establish general accuracy.
+- 17.24 seconds of video took 15.84 seconds after 5.00 seconds of startup. Peak PyTorch CUDA allocation was 1,167 MiB. A repeated still frame was rejected.
+
 ## v0.55.0 (2026-12-17)
 
 - Universal download size estimates & persistent fingerprint caching (`download_size.py`, `service.py`, `api.py`, `web/js/app.js`, `tests/test_studio.py`, `tests/test_studio_ui.py`):

@@ -1,0 +1,201 @@
+"""Standalone Studio experiment. Run with the WanGP Python environment."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+from time import perf_counter
+
+ROOT = Path(__file__).resolve().parent / ".lipread"
+SOURCE = ROOT / "auto_avsr"
+WEIGHTS = ROOT / "english.pth"
+REVISION = "182b62837773ab01052d4ac21ef1d2203ea7d267"
+SHA256 = "fbf7cd70ff1c0e694b3030fb779dbb4570f04e4b841d62f9296c229e94878ddb"
+
+
+def verify(path):
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != SHA256:
+            raise ValueError("Auto-AVSR checkpoint checksum mismatch. Run --setup.")
+
+
+def setup():
+    ROOT.mkdir(exist_ok=True)
+    if not SOURCE.exists():
+        subprocess.run(["git", "clone", "--no-checkout", "https://github.com/mpc001/auto_avsr", SOURCE], check=True)
+    subprocess.run(["git", "-C", SOURCE, "checkout", "--detach", REVISION], check=True)
+    subprocess.run([sys.executable, "-m", "pip", "install", "--target", ROOT / "deps",
+                    "--no-deps", "--upgrade", "mediapipe==0.10.21", "protobuf==4.25.8"], check=True)
+    if WEIGHTS.exists():
+        try:
+            verify(WEIGHTS)
+            return
+        except ValueError:
+            pass
+    part = ROOT / "english.part"
+    name = "vsr_trlrs2lrs3vox2avsp_base"
+    subprocess.run(["curl.exe", "-fL", "--retry", "3", "-o", part,
+                    f"https://huggingface.co/PLB/{name}/resolve/main/{name}.pth"], check=True)
+    verify(part)
+    part.replace(WEIGHTS)
+
+
+def video_command(path, spec=None):
+    seek = []
+    if spec:
+        seek = ["-ss", str(spec["start_ms"]/1000)]
+        if not spec.get("preview"):
+            seek += ["-t", str((spec["end_ms"] - spec["start_ms"])/1000)]
+    return ["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file",
+            *seek, "-i", str(path.resolve()),
+            "-map", "0:v:0", "-an", "-vf",
+            "fps=25,scale=640:640:force_original_aspect_ratio=decrease,pad=640:640:(ow-iw)/2:(oh-ih)/2",
+            "-frames:v", "1" if spec and spec.get("preview") else "401", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
+
+
+def check_motion(openings):
+    import numpy as np
+
+    # Lip gap relative to mouth width. A motion filter, not a speech classifier.
+    low, high = np.percentile(openings, [5, 95])
+    if high - low < 0.04:
+        raise ValueError("Too little visible mouth movement to estimate speech.")
+
+
+def single_faces(detections, start_ms=0):
+    # Leave isolated tracker glitches for Auto-AVSR's landmark interpolation.
+    streak = 0
+    for index, faces in enumerate(detections):
+        streak = streak + 1 if len(faces) > 1 else 0
+        if streak >= 3:
+            raise ValueError(f"Multiple faces detected near {start_ms/1000 + (index - 2)/25:.2f}s. Crop to one speaker.")
+        yield faces[0] if len(faces) == 1 else None
+
+
+def read_frames(path, spec=None):
+    import numpy as np
+    if not path.is_file():
+        raise ValueError("Missing local clip.")
+    raw = subprocess.run(video_command(path, spec), stdout=subprocess.PIPE, check=True, timeout=90).stdout
+    frames = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 640, 640, 3)
+    if not len(frames):
+        raise ValueError("No frame here. Seek earlier in the clip.")
+    return frames
+
+
+def mouth_frames(path, spec=None):
+    import numpy as np
+    from preparation.detectors.mediapipe.video_process import VideoProcess
+    from lipread_tracking import box_for, detect, selected_track, transform_box
+
+    frames = read_frames(path, spec)
+    if not 13 <= len(frames) <= 400:
+        raise ValueError("Choose a clip between 0.52 and 16 seconds.")
+    spec = spec or {}
+    detections = detect(frames, spec)
+    track = (selected_track(frames, detections, spec) if spec.get("speaker")
+             else single_faces(detections, spec.get("start_ms", 0)))
+    points, openings = [], []
+    if "display" in spec:
+        spec["track"] = []
+    for landmarks in track:
+        if "track" in spec:
+            spec["track"].append(None if landmarks is None else
+                                 [round(v, 4) for v in transform_box(box_for(landmarks), spec["display"], True)])
+        if landmarks is None:
+            points.append(None)
+            continue
+        width = np.linalg.norm(landmarks[61] - landmarks[291])
+        openings.append(np.linalg.norm(landmarks[13] - landmarks[14]) / max(width, 1))
+        # Match the four anchors of Auto-AVSR's MediaPipe reference.
+        points.append(np.array([landmarks[[33, 133]].mean(0),
+                                landmarks[[362, 263]].mean(0),
+                                landmarks[[98, 2, 327]].mean(0),
+                                landmarks[[61, 291, 13, 14]].mean(0)]))
+    coverage = sum(p is not None for p in points) / len(frames)
+    if coverage >= 0.8:
+        check_motion(openings)
+        return VideoProcess()(frames, points)[:, 4:92, 4:92], coverage
+    raise ValueError("No consistent face. Use a clear frontal view of one speaker.")
+
+
+def load_model(torch, device):
+    from espnet.nets.pytorch_backend.e2e_asr_conformer import E2E
+
+    units = (SOURCE / "spm/unigram/unigram5000_units.txt").read_text(encoding="utf8")
+    tokens = ["<blank>"] + [line.split()[0] for line in units.splitlines()] + ["<eos>"]
+    model = E2E(len(tokens), "video")
+    model.load_state_dict(torch.load(WEIGHTS, map_location="cpu", weights_only=True))
+    return model.eval().to(device), tokens
+
+
+def decode(torch, model, tokens, crops, device):
+    from espnet.nets.batch_beam_search import BatchBeamSearch
+
+    x = torch.as_tensor(crops, device=device).float().div_(255).sub_(0.421).div_(0.165)
+    encoded, _ = model.encoder(model.proj_encoder(model.frontend(x[None, :, None])), None)
+    end = len(tokens) - 1
+    search = BatchBeamSearch(beam_size=40, vocab_size=len(tokens), scorers=model.scorers(),
+                             weights={"decoder": 0.9, "ctc": 0.1}, sos=end, eos=end,
+                             token_list=tokens, pre_beam_score_key="decoder")
+    hypotheses = search(encoded[0])
+    if not hypotheses:
+        return "[unclear]"
+    pieces = [tokens[int(i)] for i in hypotheses[0].yseq[1:] if int(i) != end]
+    return "".join(pieces).replace("\u2581", " ").strip() or "[unclear]"
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Estimate English speech from a single visible speaker, ignoring audio.")
+    parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--setup", action="store_true")
+    parser.add_argument("clips", nargs="*", type=Path)
+    args = parser.parse_args()
+    if args.worker:
+        sys.path[:0] = [str(ROOT / "deps"), str(SOURCE)]
+        try:
+            from lipread_tracking import run
+            spec = json.load(sys.stdin)
+            run(Path(spec.pop("file")), spec, read_frames, mouth_frames, load_model, decode)
+        except (ValueError, OverflowError) as exc:
+            print(json.dumps({"error": str(exc)}))
+        except ImportError:
+            print(json.dumps({"error": "Missing dependencies. Run lipread.py --setup."}))
+        except Exception:
+            print(json.dumps({"error": "Analysis failed. Check video format, model setup and free GPU memory."}))
+        return
+    if args.setup:
+        setup()
+    if not args.clips:
+        if not args.setup:
+            parser.error("Provide a local video or --setup")
+        return
+    start = perf_counter()
+    if not WEIGHTS.exists():
+        parser.error("Run --setup first")
+    verify(WEIGHTS)
+    sys.path[:0] = [str(ROOT / "deps"), str(SOURCE)]
+    import torch
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model, tokens = load_model(torch, device)
+    print(f"Auto-AVSR {device}, startup {perf_counter() - start:.2f}s", file=sys.stderr)
+    with torch.inference_mode():
+        for path in args.clips:
+            if device == "cuda":
+                torch.cuda.reset_peak_memory_stats()
+            start = perf_counter()
+            crops, coverage = mouth_frames(path)
+            text = decode(torch, model, tokens, crops, device)
+            if device == "cuda":
+                torch.cuda.synchronize()
+            print(json.dumps(dict(clip=path.name, estimated_transcript=text, seconds=len(crops)/25,
+                                  face_coverage=round(coverage, 3), elapsed_s=round(perf_counter()-start, 3),
+                                  peak_cuda_mib=round(torch.cuda.max_memory_allocated()/2**20) if device == "cuda" else None)))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OverflowError, subprocess.SubprocessError, FileNotFoundError) as exc:
+        sys.exit(str(exc))

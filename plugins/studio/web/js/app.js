@@ -2820,6 +2820,7 @@ function openCardContextMenu(item, x, y) {
       { head: 'Enhance' },
       { label: 'Upscale resolution', fn: () => openUpscaleDialog(item) },
       { label: 'Generate audio', disabled: !modelsForMode('audio').some(m => m.capabilities.soundtrack), fn: () => sendVideoToTask(item, soundtrackTask, 'video_source') },
+      { label: 'Lip Reading…', fn: () => openLipRead(item) },
       { label: 'Voice & Audio tools\u2026', fn: () => openUpscaleDialog(item, null, 'voice_replacement') },
       { label: 'Interpolate frames', fn: () => openUpscaleDialog(item, null, 'interpolate') },
       { head: 'Frames' },
@@ -7203,6 +7204,7 @@ function setupActionMenus() {
       else if (action === 'remake') sendVideoToTask(item, 'Remake a video', 'video_guide');
       else if (action === 'soundtrack') sendVideoToTask(item, soundtrackTask, 'video_source');
       else if (action === 'export') openExport(item);
+      else if (action === 'lipread') openLipRead(item);
       else if (action === 'cut') openCut(item);
       else if (action === 'frames') chooseFrame(item, inLightbox);
       else if (action === 'grab-frame') grabVideoFrame(item, inLightbox, 'animate');
@@ -7864,6 +7866,14 @@ async function sendImageToTask(item, mode, taskName, slot, openMask = false, cle
 function openCropDialog(item) {
   if (item?.kind === 'image') return openMediaEditor(item);
 }
+async function openLipRead(item) {
+  try {
+    const {openReader} = await import('./lipread.js');
+    openReader(item, api);
+  } catch (err) { toast(err.message, 'error'); }
+}
+$('lip-open').onclick = () => openLipRead();
+
 async function openCut(item, recipe) {
   try {
     const info = await api('api/video/details?' + new URLSearchParams({path:item.path, revision:item.revision}));

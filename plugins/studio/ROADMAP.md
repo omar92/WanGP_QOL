@@ -34,6 +34,8 @@ Update the relevant row when work starts, pauses or finishes. Use **Planned**, *
 
 | Phase | User outcome | Status | Version | Verification or remaining work |
 |---|---|---|---|---|
+| Optional lip reading 2 | Select a speaker, edit and export subtitles | In progress | 0.57.0 | [Plan](LIP-READING-PHASE-2.md) · Worker, API, dialog and verification pending |
+| Optional lip reading 1 | Estimate English speech from a short silent clip | In review | 0.56.1 | [Seven GPU tests](CHANGELOG.md#v0560-2026-12-17) · [Duplicate face fix](CHANGELOG.md#v0561-2026-12-18) · Poor command recognition. Review representative footage before UI work. |
 | Audio 0 | Audit existing Audio and Speech settings | In review | 0.49.1 | [Catalog and GPU checks](AUDIO-AUDIT.md) · Missing models still need inference checks |
 | 1 | [Separate video enhancements](#phase-1) | In review | 0.35.0 | [VT-1 checks](CHANGELOG.md#v0350-2026-12-16) · Verify a real GPU result |
 | 2 | [Recover work and understand settings](#phase-2) | In review | 0.50.2 | [Recovery and filters](CHANGELOG.md#v0360-2026-12-16), [queue dismiss](CHANGELOG.md#v0431-2026-12-16), [download sizes](CHANGELOG.md#v0502-2026-12-16) · Recovery lasts for the open page |

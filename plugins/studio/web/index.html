@@ -460,6 +460,7 @@
             <div class="menu-popover hidden" role="menu">
               <button type="button" role="menuitem" data-video-action="upscale">Upscale resolution</button>
               <button type="button" role="menuitem" data-video-action="soundtrack" data-mode-required="audio" data-cap-required="soundtrack">Generate audio</button>
+              <button type="button" role="menuitem" data-video-action="lipread">Lip Reading&hellip;</button>
               <button type="button" role="menuitem" data-video-action="voice-tools">Voice &amp; Audio tools&hellip;</button>
               <button type="button" role="menuitem" data-video-action="interpolate">Interpolate frames</button>
             </div>
@@ -510,6 +511,7 @@
         </div>
         <div class="section-head history-head"><h3>History</h3>
           <span id="gallery-count" class="muted gallery-count" aria-live="polite"></span>
+          <button type="button" id="lip-open" class="small-btn" title="Analyze a video or resume lip reading">Lip Reading…</button>
           <button type="button" id="gallery-select-toggle" class="small-btn" aria-pressed="false" title="Select multiple history items">Select</button>
           <button type="button" id="gallery-layout-toggle" class="small-btn" aria-pressed="false" title="Toggle strip / expanded grid view">Grid</button>
           <button type="button" id="only-stars" class="small-btn" aria-label="Show favorites only" title="Show favorites only" aria-pressed="false">☆</button>
@@ -789,6 +791,7 @@
               <button type="button" role="menuitem" data-video-action="variation">Load with new seed</button>
               <button type="button" role="menuitem" data-video-action="upscale">Upscale resolution</button>
               <button type="button" role="menuitem" data-video-action="soundtrack" data-mode-required="audio" data-cap-required="soundtrack">Generate audio</button>
+              <button type="button" role="menuitem" data-video-action="lipread">Lip Reading&hellip;</button>
               <button type="button" role="menuitem" data-video-action="voice-tools">Voice &amp; Audio tools&hellip;</button>
               <button type="button" role="menuitem" data-video-action="interpolate">Interpolate frames</button>
               <button type="button" role="menuitem" data-video-action="export">Export copy&hellip;</button>
@@ -899,6 +902,64 @@
     </form>
   </dialog>
 
+  <dialog id="lip-dialog" class="studio-dialog" aria-labelledby="lip-title">
+    <header class="lr-bar">
+      <h2 id="lip-title">Lip Reading</h2>
+      <span class="lr-note">English · Lip motion only</span>
+      <button id="lip-close" aria-label="Close lip reading" class="small-btn">Close</button>
+    </header>
+    <section class="lr-body">
+      <div class="lr-bar">
+        <button id="lip-import" class="small-btn">Open video…</button>
+        <input type="file" id="lip-file" accept="video/*,.mkv" hidden>
+        <select id="lip-files" aria-label="Recent videos"></select>
+        <span id="lip-device" class="lr-note"></span>
+      </div>
+      <div class="lr-grid">
+        <div class="lr-left">
+          <div id="lip-stage">
+            <div id="lip-picture"><video id="lip-video" muted controls playsinline></video><div id="lip-boxes"></div></div>
+            <span id="lip-empty">Open a local video or choose a video from History.</span>
+          </div>
+          <fieldset id="lip-controls" disabled>
+            <div class="lr-bar lr-times">
+              <label>In (s)<input id="lip-in" type="number" min="0" step=".001" value="0"></label>
+              <button id="lip-set-in" class="small-btn" title="Use current time as start">Set in</button>
+              <label>Out (s)<input id="lip-out" type="number" min="0" step=".001" value="0"></label>
+              <button id="lip-set-out" class="small-btn" title="Use current time as end">Set out</button>
+              <button id="lip-reset" class="small-btn">Reset</button>
+            </div>
+            <div class="lr-bar">
+              <button id="lip-play" class="small-btn">Play range</button>
+              <button id="lip-next" class="small-btn">+ Add range</button>
+              <span id="lip-length" class="lr-note"></span>
+            </div>
+            <div class="lr-bar">
+              <button id="lip-select" class="small-btn">Select face</button>
+              <button id="lip-clear" class="small-btn">Clear</button>
+              <span id="lip-speaker" class="lr-note">Automatic · one face</span>
+            </div>
+          </fieldset>
+          <div class="lr-bar">
+            <button id="lip-run" disabled>Analyze speech</button>
+            <button id="lip-cancel" class="small-btn" hidden>Cancel analysis</button>
+            <button id="lip-retry" class="small-btn" hidden>Reconnect</button>
+          </div>
+          <div id="lip-message" role="status" aria-live="polite"></div>
+        </div>
+        <div class="lr-right">
+          <div class="lr-bar"><h3>Estimated transcript</h3><img id="lip-mouth" hidden alt="Aligned mouth at range midpoint" title="Aligned mouth at range midpoint"></div>
+          <span class="lr-note">Review the words before using them. Each range creates one subtitle.</span>
+          <div id="lip-rows"></div>
+          <div class="lr-bar">
+            <button id="lip-copy" class="small-btn">Copy</button>
+            <button id="lip-txt" class="small-btn">Export TXT</button>
+            <button id="lip-srt" class="small-btn">Export SRT</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </dialog>
   <dialog id="video-cut" class="studio-dialog media-editor" aria-label="Crop, resize and trim"></dialog>
   <dialog id="crop-dialog" class="studio-dialog media-editor" aria-label="Crop and resize"></dialog>
   <template id="media-editor-template">

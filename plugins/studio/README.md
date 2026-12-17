@@ -288,6 +288,23 @@ Open **Generation preset** to inspect a preset before applying it. Use **Refresh
 
 ---
 
+### Lip reading experiment (command line)
+
+Estimate English speech from **one clearly visible person** in a short local clip. From the Studio plugin folder in PowerShell, run the first command once on a fresh installation.
+
+```powershell
+..\..\env\Scripts\python.exe lipread.py --setup
+..\..\env\Scripts\python.exe lipread.py "E:\Videos\speaker.mp4"
+```
+
+The Windows prototype uses the WanGP Python 3.11 environment with PyTorch, OpenCV, NumPy and scikit-image, plus Git, curl.exe and FFmpeg on PATH. Setup downloads [Auto-AVSR](https://github.com/mpc001/auto_avsr), a [SHA-256 checked 1 GB English checkpoint](https://huggingface.co/PLB/vsr_trlrs2lrs3vox2avsp_base), MediaPipe and protobuf into the ignored `.lipread/` folder. Check upstream weight and dataset terms before redistribution. No Studio restart required.
+
+Pass one or more clips lasting 0.52–16 seconds each. FFmpeg extracts only video at 25 fps. Face tracking stabilizes mouth crops, then the visual model runs locally on CUDA or CPU. Processing stops on the first unsupported clip. The motion check can reject subtle speech and cannot distinguish all non-speech movements. Keep one speaker in view without cuts.
+
+If the tracker sees two faces for one or two frames, the tool interpolates landmarks from nearby frames. Three consecutive frames with multiple faces stop analysis and report where to check. At least 80% of frames need a single face.
+
+Each JSON line gives an **estimated transcript**, duration, processing time excluding startup, peak PyTorch CUDA allocation and the fraction of frames with one detected face. Face coverage does not measure accuracy. Review every result, especially names, numbers and similar mouth shapes. The experiment has no gallery controls or subtitle export.
+
 ### Video details
 
 In the **Details** Lightbox, expand **Video and audio streams** for display size, exact average frame rate, color information and audio tracks. Studio uses ffprobe on demand and caches results by file revision. Warnings flag odd dimensions, HDR and multiple audio tracks. Basic preview information remains available without ffprobe.
@@ -372,6 +389,7 @@ Use **More ▾ → Export copy…** in Preview, **Tools ▾ → Export copy…**
 | File | Purpose |
 |---|---|
 | [`__init__.py`](__init__.py) | Package marker for `plugins.studio` imports |
+| [`lipread.py`](lipread.py) | Optional standalone English visual speech experiment and local setup |
 | [`plugin.py`](plugin.py) | Plugin registration, standalone route and embedded Gradio tab |
 | [`plugin_info.json`](plugin_info.json) | Plugin metadata & current Studio version |
 | [`api.py`](api.py) | FastAPI routes, Pydantic request schemas, WebSocket `/api/events` |
