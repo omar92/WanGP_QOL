@@ -89,6 +89,25 @@ class StudioBrowserTests(TestCase):
             session.get_default_settings.side_effect = lambda key: dict(
                 audio_scale=.9 if key == "stable_demo" else .5, negative_prompt="noise",
                 num_inference_steps=8, guidance_scale=1)
+        if self._testMethodName == "test_upstream_vidu_s3_wearact_and_fsrcnn":
+            vidu_meta = dict(model_type="vidu_edit", name="Vidu S3 Edit", main_output=["video"],
+                             availability={"status": "available"},
+                             media_inputs={"video": {"control": True}, "image": {"reference": True}})
+            wearact_meta = dict(model_type="wearact_demo", name="WearAct", main_output=["video"],
+                                availability={"status": "available"},
+                                media_inputs={"video": {"control": True}, "image": {"reference": True}})
+            session.list_model_metadata.return_value.extend([vidu_meta, wearact_meta])
+            definitions["vidu_edit"] = dict(
+                metadata=vidu_meta, architecture="vidu_s3_editing_mini",
+                lock_inference_steps=True, no_lora=True,
+                guide_custom_choices={"choices": [("Edit Control", "UV"), ("Edit with Refs", "UVI")], "default": "UV"},
+            )
+            definitions["wearact_demo"] = dict(
+                metadata=wearact_meta, architecture="wearact",
+                lock_inference_steps=True, no_lora=True, one_image_ref_needed=True,
+                guide_custom_choices={"choices": [("Virtual Try-On", "UV")], "default": "UV", "visible": False},
+                image_ref_choices={"choices": [("Garment Ratio", "KI"), ("Selected", "I")], "default": "I"},
+            )
         session.get_model_def.side_effect = definitions.get
         self.service = StudioService(session_override=session, outputs_dir_override=str(root))
         self.session = session
@@ -1860,4 +1879,59 @@ class StudioBrowserTests(TestCase):
           cards[1].dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
         }""")
         page.wait_for_function("state.attachments.image_refs[0].name === 'second.png' && state.attachments.image_refs[1].name === 'first.png'")
+        self.assertFalse(self.errors)
+
+    def test_upstream_vidu_s3_wearact_and_fsrcnn(self):
+        page = self.page
+        page.locator(".mode-tab[data-mode='video']").click()
+        page.select_option("#task", label="Edit a video")
+        page.evaluate(f"""async () => {{
+          state.attachments.video_guide = {{ path: {self.guide!r}, name: 'clip.mp4' }};
+          inputsChanged();
+          await selectModel('vidu_edit');
+        }}""")
+        page.wait_for_function("$('video-edit-mode').value === 'UV'")
+
+        # Adding 1 reference switches Vidu S3 Edit from UV -> UVI; removing switches back to UV.
+        page.evaluate("""() => {
+          addReference({ path: 'first.png', name: 'first.png' });
+          inputsChanged();
+        }""")
+        page.wait_for_function("$('video-edit-mode').value === 'UVI'")
+        page.evaluate("""() => {
+          addReference({ path: 'second.png', name: 'second.png' });
+          state.attachments.image_refs.push({ path: 'first.png', name: 'third.png' });
+          inputsChanged();
+        }""")
+        page.wait_for_function("$('attention').textContent.includes('Maximum 2 images') && $('generate-btn').disabled")
+        page.evaluate("""() => {
+          state.attachments.image_refs = [];
+          inputsChanged();
+        }""")
+        page.wait_for_function("$('video-edit-mode').value === 'UV'")
+
+        # WearAct requires 1 reference image and exposes UVI.
+        page.evaluate("selectModel('wearact_demo')")
+        page.wait_for_function("$('video-edit-mode').value === 'UVI' && $('attention').textContent.includes('Add a reference image') && $('generate-btn').disabled")
+        page.evaluate("""() => {
+          addReference({ path: 'first.png', name: 'garment.png' });
+          inputsChanged();
+        }""")
+        page.wait_for_function("!$('generate-btn').disabled")
+
+        # FSRCNN catalog payload with extra 'realtime' key renders cleanly in Upscale dialog.
+        page.route("**/api/postprocess/catalog*", lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body='{"image":[{"id":"fsrcnn","label":"FSRCNN","description":"Lightweight neural upscaler.","type":"spatial_upsampling","media":["image","video"],"realtime":true,"download_needed":true,"parameters":[{"name":"multiplier","type":"number","enum":[1.5,2],"required":true}]}],"video":[],"error":null}',
+        ))
+        page.locator(".mode-tab[data-mode='image']").click()
+        page.locator(".media-card", has_text="first.png").click()
+        page.locator("#image-enhance-menu .menu-trigger").click()
+        page.locator("#image-enhance-menu [data-image-action='upscale']").click()
+        page.wait_for_function("$('upscale-dialog').open && $('upscale-process').value === 'fsrcnn'")
+        self.assertEqual(page.locator("#upscale-run-btn").text_content(), "Download & run")
+        self.assertEqual(page.locator("[data-param-name='multiplier']").input_value(), "2")
+        page.select_option("[data-param-name='multiplier']", "1.5")
+        self.assertEqual(page.locator("[data-param-name='multiplier']").input_value(), "1.5")
         self.assertFalse(self.errors)

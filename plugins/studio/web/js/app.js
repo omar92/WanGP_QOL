@@ -944,6 +944,8 @@ function inputsChanged() {
     }
   }
   renderAttachmentChips();
+  syncVideoEditMode();
+  saveDraft();
   renderActiveModelBar();
   renderReadout();
 }
@@ -1109,6 +1111,9 @@ function renderActiveModelBar() {
   $('neg-prompt-input').disabled = !negative;
   const missing = CAP_REQUIREMENTS.filter(([slot]) => task[1].includes(slot) && !hasInput(slot))
     .map(row => audioSource?.slots[row[0]] ? [row[0],row[1],audioSource.slots[row[0]]] : row);
+  if (m && m.capabilities?.ref_needed && task?.[2]?.includes('image_refs') && !hasInput('image_refs')) {
+    missing.push(['image_refs', '', 'a reference image']);
+  }
   if (m?.audio_controls?.required && !$('music-style').value.trim()) missing.push(['','','voice description']);
   const conflict = m && modelCompatibility(m).missing.join(' · ');
   const missingMask = state.attachments.video_mask?.missing;
@@ -7126,6 +7131,36 @@ function initAudio(schema, profile, snapshot) {
   changeSource();
 }
 
+function syncVideoEditMode() {
+  const name = task?.[0] || '';
+  if (name !== 'Edit a video' && name !== 'Image to image') return;
+  const sel = $('video-edit-mode');
+  const prev = sel.value || sel.dataset.pending || '';
+  const modes = name === 'Image to image'
+    ? (getActiveModelRecord()?.image_edit_modes || [])
+    : (getActiveModelRecord()?.video_edit_modes || []);
+  const fallbackLabel = name === 'Image to image' ? 'Control Image' : 'Control Video';
+  const options = modes.length ? modes : [{ label: fallbackLabel, value: 'V' }];
+  sel.replaceChildren(...options.map(m => new Option(m.label, m.value)));
+  const hasRefs = Boolean(state.attachments.image_refs?.length);
+  const hasUvPair = name !== 'Image to image'
+    && options.some(m => m.value === 'UV')
+    && options.some(m => m.value === 'UVI');
+  const mismatchedPrev = hasUvPair && ((prev === 'UVI' && !hasRefs) || (prev === 'UV' && hasRefs));
+  if (prev && !mismatchedPrev && options.some(m => m.value === prev)) {
+    sel.value = prev;
+    delete sel.dataset.pending;
+  } else if (hasUvPair) {
+    sel.value = hasRefs ? 'UVI' : 'UV';
+    delete sel.dataset.pending;
+  } else {
+    const preferred = name === 'Image to image' ? ['V', 'VG', 'UV'] : ['GV', 'VGI', 'UVI', 'VU', 'VG', 'V'];
+    const def = preferred.find(v => options.some(m => m.value === v));
+    sel.value = def || options[0].value;
+  }
+  $('video-edit-strength-val').textContent = Number($('video-edit-strength').value || 0.75).toFixed(2);
+}
+
 function renderTaskControls() {
   renderPromptHistory();
   const name = task?.[0] || '';
@@ -7168,23 +7203,7 @@ function renderTaskControls() {
   if (editKind()) renderEditor();
 
   if (isEditTask) {
-    const sel = $('video-edit-mode');
-    const prev = sel.value || sel.dataset.pending || '';
-    const modes = name === 'Image to image'
-      ? (getActiveModelRecord()?.image_edit_modes || [])
-      : (getActiveModelRecord()?.video_edit_modes || []);
-    const fallbackLabel = name === 'Image to image' ? 'Control Image' : 'Control Video';
-    const options = modes.length ? modes : [{ label: fallbackLabel, value: 'V' }];
-    sel.replaceChildren(...options.map(m => new Option(m.label, m.value)));
-    if (prev && options.some(m => m.value === prev)) {
-      sel.value = prev;
-      delete sel.dataset.pending;
-    } else {
-      const preferred = name === 'Image to image' ? ['V', 'VG', 'UV'] : ['GV', 'VGI', 'UVI', 'VU', 'VG', 'V'];
-      const def = preferred.find(v => options.some(m => m.value === v));
-      sel.value = def || options[0].value;
-    }
-    $('video-edit-strength-val').textContent = Number($('video-edit-strength').value || 0.75).toFixed(2);
+    syncVideoEditMode();
   }
   renderImageWorkflow();
   if (isOutpaintTask) {

@@ -288,6 +288,15 @@ def _guide_choices_enabled(choices_def: Any) -> bool:
     return bool(selection) and all(str(code or "").strip() for code in selection)
 
 
+def _forced_video_ref_mode(model_def: dict[str, Any], value: str) -> str:
+    val = str(value or "").strip()
+    if not val or "I" in val:
+        return val
+    if (model_def.get("one_image_ref_needed") or model_def.get("at_least_one_image_ref_needed")) and "I" in _declared_choice_values(model_def.get("image_ref_choices")):
+        return val + "I"
+    return val
+
+
 def _video_edit_choices(model_def: dict[str, Any]) -> list[dict[str, str]]:
     if model_def.get("image_outputs") or str(model_def.get("model_type", "")).startswith("viggle_remake"):
         return []
@@ -303,9 +312,14 @@ def _video_edit_choices(model_def: dict[str, Any]) -> list[dict[str, str]]:
 
     custom = model_def.get("guide_custom_choices")
     if _guide_choices_enabled(custom):
+        forced_hidden = isinstance(custom, dict) and (
+            custom.get("visible") is False
+            or (len(custom.get("choices") or ()) == 1 and bool(str(custom.get("default") or "").strip()))
+        )
         for entry in custom.get("choices") or ():
             if isinstance(entry, (list, tuple)) and len(entry) >= 2:
-                add(entry[0], entry[1])
+                val = _forced_video_ref_mode(model_def, entry[1]) if forced_hidden else entry[1]
+                add(entry[0], val)
     prep = model_def.get("guide_preprocessing")
     if _guide_choices_enabled(prep):
         labels = prep.get("labels") or {}
@@ -367,8 +381,10 @@ def _default_outpaint_video_prompt_type(model_def: dict[str, Any]) -> str:
     return ""
 
 
-def _default_edit_video_prompt_type(model_def: dict[str, Any]) -> str:
+def _default_edit_video_prompt_type(model_def: dict[str, Any], *, has_refs: bool = False) -> str:
     values = [item["value"] for item in _video_edit_choices(model_def)]
+    if "UV" in values and "UVI" in values:
+        return "UVI" if has_refs else "UV"
     for preferred in ("GV", "VGI", "UVI", "VU", "VG", "V"):
         if preferred in values:
             return preferred
@@ -584,7 +600,7 @@ def _reference_limit_info(md, image, architecture, kind, route) -> tuple[int, bo
         return 10, True
     for prefix, count in (("fibo2", 4), ("qwen_image_21", 10), ("krea2", 2),
                           ("minimax_p_h3_image", 8), ("flux3_", 10), ("moss_image", 4),
-                          ("flux_dev_uso", 3), ("ming_image_", 1)):
+                          ("flux_dev_uso", 3), ("ming_image_", 1), ("vidu_s3_editing_mini", 2)):
         if architecture.startswith(prefix):
             return count, True
     return MAX_REFERENCE_IMAGES, False
@@ -665,7 +681,9 @@ def _capabilities_for(model_def: dict[str, Any], metadata: dict[str, Any]) -> di
         "end_frame": image.get("end", "E" in flags),
         "source_video": video.get("continue", "V" in flags),
         "ref_images": image.get("reference", False),
-        "single_reference": image.get("single_reference", False),
+        "single_reference": bool(image.get("single_reference") or model_def.get("one_image_ref_needed")
+                                 or model_def.get("one_image_ref_only")),
+        "ref_needed": bool(model_def.get("one_image_ref_needed") or model_def.get("at_least_one_image_ref_needed")),
         "music": media_type == "audio" and _music_model(model_def, metadata),
         "music_text": media_type == "audio" and _music_model(model_def, metadata) and
                       (not audio or "" in audio or "0" in audio),
@@ -1958,12 +1976,17 @@ class StudioService:
             choices = _video_edit_choices(model_def)
             allowed_modes = {item["value"] for item in choices}
             edit_mode = str(payload.get("video_edit_mode") or "").strip()
+            has_refs_input = bool(attachments.get("image_refs"))
             if edit_mode:
-                if allowed_modes and edit_mode not in allowed_modes:
+                forced_mode = _forced_video_ref_mode(model_def, edit_mode)
+                if forced_mode in allowed_modes and edit_mode not in allowed_modes:
+                    chosen_mode = forced_mode
+                elif allowed_modes and edit_mode not in allowed_modes:
                     raise ValueError(f"Unsupported video edit mode: {edit_mode}")
-                chosen_mode = edit_mode
+                else:
+                    chosen_mode = edit_mode
             else:
-                chosen_mode = _default_edit_video_prompt_type(model_def)
+                chosen_mode = _default_edit_video_prompt_type(model_def, has_refs=has_refs_input)
                 if not chosen_mode:
                     raise ValueError("This model does not expose a video edit mode.")
             settings["video_prompt_type"] = chosen_mode
@@ -2017,9 +2040,16 @@ class StudioService:
         if attachments.get("image_refs"):
             if caps["ref_images"]:
                 refs = attachments["image_refs"]
-                limit = _editor(model_def, meta).get("limit", MAX_REFERENCE_IMAGES)
+                image_input = (meta.get("media_inputs") or {}).get("image") or {}
+                arch = str(model_def.get("architecture") or model_type)
+                editor_info = _editor(model_def, meta)
+                limit = _reference_limit(
+                    model_def, image_input, arch,
+                    editor_info.get("kind") or "general", editor_info.get("route") or "",
+                )
                 if not isinstance(refs, (list, tuple)) or len(refs) > limit or not all(isinstance(p, str) for p in refs):
-                    raise ValueError(f"Reference images must be a list of at most {limit} files.")
+                    noun = "file" if limit == 1 else "files"
+                    raise ValueError(f"Reference images must be a list of at most {limit} {noun}.")
                 settings["image_refs"] = [attachment_path("image_refs", p) for p in refs if p]
                 ref_mode = payload.get("reference_mode")
                 if task_name == "Edit with references" and not ref_mode:
@@ -2028,6 +2058,17 @@ class StudioService:
                     settings["video_prompt_type"] = ref_mode
             else:
                 unsupported_attachments.append("image_refs")
+        if attachments.get("video_guide") and not caps["remake"] and not is_video_outpaint:
+            video_choices = {item["value"] for item in _video_edit_choices(model_def)}
+            has_refs = bool(settings.get("image_refs"))
+            vpt = str(settings.get("video_prompt_type") or "")
+            mask_suffix = "A" if vpt.endswith("A") else ""
+            core_vpt = vpt[:-1] if mask_suffix else vpt
+            if "UV" in video_choices and "UVI" in video_choices and core_vpt in ("UV", "UVI", ""):
+                settings["video_prompt_type"] = ("UVI" if has_refs else "UV") + mask_suffix
+            elif has_refs and (model_def.get("one_image_ref_needed") or model_def.get("at_least_one_image_ref_needed")):
+                if "I" in _declared_choice_values(model_def.get("image_ref_choices")) and "I" not in core_vpt and core_vpt:
+                    settings["video_prompt_type"] = core_vpt + "I" + mask_suffix
         if not is_audio and attachments.get("audio_guide"):
             if caps["audio_drive"]:
                 settings["audio_guide"] = attachment_path("audio_guide", attachments["audio_guide"])

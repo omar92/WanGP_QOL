@@ -4,6 +4,14 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.50.6 (2026-12-17)
+
+- Upstream compatibility crash-proofing (`service.py`, `web/js/app.js`, `tests/test_studio.py`, `tests/test_studio_ui.py`):
+  - **WearAct video-edit mode (`UV` → `UVI`)**: `_video_edit_choices` emits `"UVI"` when a hidden/forced guide choice requires a reference image and declares `"I"` in `image_ref_choices`; `_prepare_settings` enforces `"UVI"` when references are attached (preserving any `"A"` mask suffix) even if `"UV"` was submitted; added `capabilities.ref_needed` so `Edit a video` requires the garment reference before enabling Generate.
+  - **Vidu S3 Edit (`UV` ↔ `UVI`)**: Default to `"UV"` when no reference images are attached and `"UVI"` when references are attached; auto-correct `#video-edit-mode` when references are added or removed and enforce matching `"UV"`/`"UVI"` on the backend.
+  - **Reference-count guards**: Added verified `("vidu_s3_editing_mini", 2)` handler fallback, aligned `capabilities.single_reference` with `one_image_ref_needed`, and enforced `_reference_limit(...)` in `_prepare_settings` for video-edit models (failing early with the exact limit instead of falling back to 16).
+  - **FSRCNN & tests**: Verified dynamic post-process catalog handling ignores extra fields (`realtime`), normalizes `[1.5, 2.0]` multipliers, and handles checkpoint inventories cleanly; added unit and Playwright regressions under simulated sessions.
+
 ## v0.50.5 (2026-12-17)
 
 - Backend & API fixes (`plugin.py`, `api.py`, `video.py`, `soundtrack.py`, `service.py`):

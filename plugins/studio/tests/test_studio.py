@@ -2632,3 +2632,123 @@ class StudioTests(TestCase):
             finally:
                 unsub()
             self.assertTrue(any(e["type"] == "gallery" for e in events))
+
+    def test_upstream_wearact_vidu_s3_and_fsrcnn_compatibility(self):
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            root = Path(directory)
+            (root / "garment.png").write_bytes(_png_bytes())
+            (root / "ref2.png").write_bytes(_png_bytes())
+            (root / "ref3.png").write_bytes(_png_bytes())
+            from shared.tinyvae.media import encode_video
+            vid = root / "clip.mp4"
+            vid.write_bytes(encode_video([Image.new("RGB", (32, 32), "red")] * 6, 6, lambda: False).video)
+
+            wearact_meta = {
+                "model_type": "wearact_demo", "name": "WearAct 480p",
+                "main_output": ["video"], "availability": {"status": "available"},
+                "media_inputs": {"video": {"control": True}, "image": {"reference": True}},
+            }
+            wearact_def = {
+                "metadata": wearact_meta, "architecture": "wearact",
+                "lock_inference_steps": True, "no_lora": True, "one_image_ref_needed": True,
+                "guide_custom_choices": {
+                    "choices": [("Virtual Try-On", "UV")], "default": "UV", "visible": False,
+                },
+                "image_ref_choices": {
+                    "choices": [("Match Garment Photo Aspect Ratio", "KI"), ("Use Selected Resolution", "I")],
+                    "default": "I",
+                },
+            }
+            vidu_meta = {
+                "model_type": "vidu_edit_demo", "name": "Vidu S3 Editing Mini",
+                "main_output": ["video"], "availability": {"status": "available"},
+                "media_inputs": {"video": {"control": True}, "image": {"reference": True}},
+            }
+            vidu_def = {
+                "metadata": vidu_meta, "architecture": "vidu_s3_editing_mini",
+                "lock_inference_steps": True, "no_lora": True,
+                "guide_custom_choices": {
+                    "choices": [("Edit the Control Video", "UV"), ("Edit the Control Video with Reference Images", "UVI")],
+                    "default": "UV",
+                },
+            }
+            self.session.list_model_metadata.return_value = [wearact_meta, vidu_meta]
+            self.session.get_model_def.side_effect = lambda mt: {"wearact_demo": wearact_def, "vidu_edit_demo": vidu_def}.get(mt)
+
+            catalog = {m["model_type"]: m for m in service.list_catalog()["models"]}
+            self.assertEqual(catalog["wearact_demo"]["video_edit_modes"], [{"label": "Virtual Try-On", "value": "UVI"}])
+            self.assertEqual(catalog["wearact_demo"]["reference_limit"], 1)
+            self.assertTrue(catalog["wearact_demo"]["capabilities"]["single_reference"])
+            self.assertTrue(catalog["wearact_demo"]["capabilities"]["ref_needed"])
+            self.assertEqual(catalog["vidu_edit_demo"]["reference_limit"], 2)
+
+            # WearAct: 1 ref submits UVI even if client sends UV; 0 refs or 2 refs fail clearly.
+            settings, _, _ = service._prepare_settings(self.session, {
+                "model_type": "wearact_demo", "task_name": "Edit a video",
+                "video_edit_mode": "UV",
+                "attachments": {"video_guide": vid.name, "image_refs": ["garment.png"]},
+            })
+            self.assertEqual(settings["video_prompt_type"], "UVI")
+            with self.assertRaisesRegex(ValueError, "requires a reference image"):
+                service._prepare_settings(self.session, {
+                    "model_type": "wearact_demo", "task_name": "Edit a video",
+                    "attachments": {"video_guide": vid.name},
+                })
+            with self.assertRaisesRegex(ValueError, "at most 1 file"):
+                service._prepare_settings(self.session, {
+                    "model_type": "wearact_demo", "task_name": "Edit a video",
+                    "attachments": {"video_guide": vid.name, "image_refs": ["garment.png", "ref2.png"]},
+                })
+
+            # Vidu S3 Edit: 0 refs -> UV (even if UVI sent); 1-2 refs -> UVI (even if UV sent); >2 fails.
+            s_no_refs, _, _ = service._prepare_settings(self.session, {
+                "model_type": "vidu_edit_demo", "task_name": "Edit a video",
+                "video_edit_mode": "UVI",
+                "attachments": {"video_guide": vid.name},
+            })
+            self.assertEqual(s_no_refs["video_prompt_type"], "UV")
+            s_with_refs, _, _ = service._prepare_settings(self.session, {
+                "model_type": "vidu_edit_demo", "task_name": "Edit a video",
+                "video_edit_mode": "UV",
+                "attachments": {"video_guide": vid.name, "image_refs": ["garment.png", "ref2.png"]},
+            })
+            self.assertEqual(s_with_refs["video_prompt_type"], "UVI")
+            with self.assertRaisesRegex(ValueError, "at most 2 files"):
+                service._prepare_settings(self.session, {
+                    "model_type": "vidu_edit_demo", "task_name": "Edit a video",
+                    "attachments": {"video_guide": vid.name, "image_refs": ["garment.png", "ref2.png", "ref3.png"]},
+                })
+
+            # FSRCNN catalog compatibility: extra 'realtime' key + float/int multiplier enum + checkpoint inventory.
+            from postprocessing import catalog as pp_catalog
+            from postprocessing import spatial_upsamplers
+            fsrcnn_proc = {
+                "id": "fsrcnn", "label": "FSRCNN", "description": "Lightweight neural upscaler.",
+                "type": pp_catalog.PROCESS_TYPE_SPATIAL_UPSAMPLING, "media": ["image", "video"],
+                "realtime": True, "status": "enabled",
+                "parameters": [{"name": "multiplier", "type": "number", "enum": [1.5, 2.0], "required": True}],
+            }
+            fake_handler = SimpleNamespace(query_checkpoint_inventory=lambda: [{
+                "name": "FSRCNN", "variant": "×2 FP16",
+                "download_defs": [{"repoId": "DeepBeepMeep/Wan2.1", "sourceFolderList": ["FSRCNN"],
+                                   "fileList": [["FSRCNN_x2_fp16.safetensors"]]}],
+            }])
+            with patch.object(pp_catalog, "query_processes", return_value=[fsrcnn_proc]), \
+                 patch.object(pp_catalog, "find_processes", return_value=[fsrcnn_proc]), \
+                 patch.object(spatial_upsamplers, "build_upsampling_value", side_effect=lambda pid, mult: f"{pid}*{mult:g}"), \
+                 patch.object(spatial_upsamplers, "upsampler_handlers", return_value=[fake_handler]):
+                listed = service.list_postprocesses()
+                self.assertIsNone(listed["error"])
+                entry = next(p for p in listed["image"] if p["id"] == "fsrcnn")
+                self.assertTrue(entry["download_needed"])
+                _, norm_half, val_half, _, _ = service._processor_settings(root / "garment.png", "image", {
+                    "process_id": "fsrcnn", "parameters": {"multiplier": "1.5"},
+                })
+                self.assertEqual(norm_half["multiplier"], 1.5)
+                self.assertEqual(val_half, "fsrcnn*1.5")
+                _, norm_two, val_two, _, _ = service._processor_settings(root / "garment.png", "image", {
+                    "process_id": "fsrcnn", "parameters": {"multiplier": "2"},
+                })
+                self.assertEqual(norm_two["multiplier"], 2.0)
+                self.assertEqual(val_two, "fsrcnn*2")
