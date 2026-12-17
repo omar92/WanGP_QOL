@@ -7872,7 +7872,6 @@ async function openLipRead(item) {
     openReader(item, api);
   } catch (err) { toast(err.message, 'error'); }
 }
-$('lip-open').onclick = () => openLipRead();
 
 async function openCut(item, recipe) {
   try {

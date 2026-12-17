@@ -292,7 +292,7 @@ Open **Generation preset** to inspect a preset before applying it. Use **Refresh
 
 Estimate English speech from **lip motion only** (audio is ignored even when present) on any Studio video or local video upload:
 
-- **Open in Studio**: Open a gallery video → **Tools ▾ → Lip Reading…** in Preview or Lightbox, choose **Enhance → Lip Reading…** in the History card context menu, or click **Lip Reading…** in the History header to open an uploaded local clip or resume an active tab draft.
+- **Open in Studio**: Open a gallery video → **Tools ▾ → Lip Reading…** in Preview or Lightbox, or choose **Enhance → Lip Reading…** in the video History card context menu (you can also switch to an uploaded local clip inside the dialog).
 - **Range & Speaker**: Ranges must fall within **0.52–16 s** inside the source (longer clips preselect the first 16 s; use **+ Add range** to step forward). Leave **Automatic · one face** for single-speaker clips, or pause on a clear frame, click **Select face**, and click a detected face or drag a box around the speaker to track that person forward and backward across the range.
 - **Review, Edit & Export**: Preview the midpoint aligned mouth crop, replay individual cues, edit timestamps or plain text inline, copy to the clipboard, or export chronological UTF-8 `.txt` or numbered `.srt` subtitles. Drafts and active job IDs stay scoped to the browser tab (`sessionStorage`).
 - **Setup**: Checks readiness via `GET /api/video/lipread/status` without modifying server imports. On a fresh installation, run the setup command below once from `plugins/studio/`. Restart WanGP (and reload Studio) after updating Studio routes or frontend assets.

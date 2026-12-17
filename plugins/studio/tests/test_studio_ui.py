@@ -619,6 +619,7 @@ class StudioBrowserTests(TestCase):
                                    estimated_transcript="Estimate", face_coverage=.95, elapsed_s=1)}
         worker.side_effect = simulate
         page.goto(page.url + "studio-dev/")
+        self.assertEqual(page.locator("#lip-open").count(), 0)
         card = page.locator(".media-card", has_text=path.name)
         card.press("Enter")
         page.click("#lb-video-tools-menu .menu-trigger")
