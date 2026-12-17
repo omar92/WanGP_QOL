@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -382,6 +382,18 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
             raise HTTPException(403, str(error)) from None
         except FileNotFoundError as error:
             raise HTTPException(404, str(error)) from None
+
+    @app.get("/api/3d/view")
+    async def view_3d(path: str, revision: str, angle: str = "front", mode: str = "shaded", resolution: int = 512):
+        try:
+            data = await run_in_threadpool(service.render_3d_view, path, revision, angle, mode, resolution)
+            return Response(content=data, media_type="image/png", headers={"Cache-Control": "no-cache"})
+        except PermissionError as error:
+            raise HTTPException(403, str(error)) from None
+        except FileNotFoundError:
+            raise HTTPException(404, "3D asset no longer available.") from None
+        except (ValueError, OSError) as error:
+            raise HTTPException(400, str(error)) from None
 
     @app.websocket("/api/events")
     async def events(socket: WebSocket):

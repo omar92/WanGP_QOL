@@ -4,6 +4,14 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.51.0 (2026-12-17)
+
+- 3D gallery preview, paired sidecar management & trash cleanup (`service.py`, `api.py`, `web/js/app.js`, `web/css/studio.css`):
+  - Paired WanGP's `<stem>.png` thumbnail and `<stem>_cameras.json` sidecars with `.glb`/`.ply` outputs: hid `<stem>.png` from duplicate standalone image cards, rendered `<stem>.png` thumbnails on 3D History cards, and moved/restored `.png` and `_cameras.json` together in `.studio-trash` / `restore_trash`.
+  - Probed `mesh_summary` (`asset_summary`) and `viewer_options` (`splat_viewer_options`) on 3D gallery items and surfaced mesh/splat geometry stats in Preview, Lightbox Details, and `GET /api/media-meta`.
+  - Added cached on-demand 3D angle rendering via `GET /api/3d/view` (`render_asset_views`) and `.mesh-preview` angle controls (`Preview`, `Front`, `3/4`, `Left`, `Right`, `Back`, `Top`, `Download`) in Preview and Lightbox.
+  - Added backend (`test_3d_gallery_pairing_trash_and_view_endpoint`) and Playwright (`test_3d_preview_and_sidecar_pairing`) regressions under mocked 3D rendering.
+
 ## v0.50.6 (2026-12-17)
 
 - Upstream compatibility crash-proofing (`service.py`, `web/js/app.js`, `tests/test_studio.py`, `tests/test_studio_ui.py`):

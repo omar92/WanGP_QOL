@@ -2422,3 +2422,49 @@ kbd {
 #sound-audio { display:block; width:100%; margin-top:6px; }
 #sound-actions { justify-content:flex-end; }
 #sound-actions .primary-btn { width:auto; padding:8px 14px; }
+
+.mesh-preview {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  justify-items: center;
+}
+.mesh-preview-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  min-height: 180px;
+  overflow: hidden;
+}
+.mesh-preview-stage img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 8px;
+}
+.mesh-preview-status {
+  position: absolute;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--elev);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+.mesh-angle-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  justify-content: center;
+  padding: 2px 4px;
+}
+.mesh-angle-btn.active {
+  background: var(--accent);
+  color: var(--accent-fg);
+  border-color: var(--accent);
+}

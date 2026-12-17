@@ -2752,3 +2752,56 @@ class StudioTests(TestCase):
                 })
                 self.assertEqual(norm_two["multiplier"], 2.0)
                 self.assertEqual(val_two, "fsrcnn*2")
+
+    def test_3d_gallery_pairing_trash_and_view_endpoint(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            glb = root / "robot.glb"
+            glb.write_bytes(b"glTF\x02\x00\x00\x00")
+            png = root / "robot.png"
+            png.write_bytes(_png_bytes())
+            cams = root / "robot_cameras.json"
+            cams.write_text("[]", encoding="utf-8")
+            standalone = root / "solo.png"
+            standalone.write_bytes(_png_bytes())
+
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            fake_summary = {"kind": "mesh", "faces": 1200, "vertices": 650, "textured": True, "frame_count": 1}
+            with patch("shared.utils.mesh_outputs.asset_summary", return_value=fake_summary):
+                page = service.list_gallery_page(limit=20)
+                names = [item["name"] for item in page["items"]]
+                self.assertIn("robot.glb", names)
+                self.assertIn("solo.png", names)
+                self.assertNotIn("robot.png", names)
+                self.assertEqual(page["total"], 2)
+                robot = next(item for item in page["items"] if item["name"] == "robot.glb")
+                self.assertEqual(robot["preview_path"], "robot.png")
+                self.assertTrue(robot["has_cameras"])
+                self.assertEqual(robot["mesh_summary"], fake_summary)
+
+            # Deleting robot.glb moves .glb, .png, and _cameras.json together; restore_trash restores all three.
+            deleted = service.delete_image("robot.glb", robot["revision"])
+            self.assertFalse(glb.exists())
+            self.assertFalse(png.exists())
+            self.assertFalse(cams.exists())
+            service.restore_trash(deleted["trash_id"])
+            self.assertTrue(glb.is_file())
+            self.assertTrue(png.is_file())
+            self.assertTrue(cams.is_file())
+
+            # /api/3d/view validates inputs and returns PNG bytes via render_asset_views.
+            client = TestClient(create_app(service))
+            rev = str(glb.stat().st_mtime_ns)
+            with patch("shared.utils.mesh_outputs.render_asset_views", return_value=[Image.new("RGBA", (64, 64), (10, 20, 30, 255))]) as render_mock:
+                res = client.get("/api/3d/view", params={"path": "robot.glb", "revision": rev, "angle": "front", "resolution": 256})
+                self.assertEqual(res.status_code, 200)
+                self.assertEqual(res.headers["content-type"], "image/png")
+                self.assertTrue(res.content.startswith(b"\x89PNG"))
+                self.assertEqual(render_mock.call_count, 1)
+                # Second request hits cache.
+                res2 = client.get("/api/3d/view", params={"path": "robot.glb", "revision": rev, "angle": "front", "resolution": 256})
+                self.assertEqual(res2.status_code, 200)
+                self.assertEqual(render_mock.call_count, 1)
+
+            bad = client.get("/api/3d/view", params={"path": "robot.glb", "revision": rev, "angle": "diagonal"})
+            self.assertEqual(bad.status_code, 400)

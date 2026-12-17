@@ -1935,3 +1935,32 @@ class StudioBrowserTests(TestCase):
         page.select_option("[data-param-name='multiplier']", "1.5")
         self.assertEqual(page.locator("[data-param-name='multiplier']").input_value(), "1.5")
         self.assertFalse(self.errors)
+
+    def test_3d_preview_and_sidecar_pairing(self):
+        page = self.page
+        out_dir = self.service.outputs_dir()
+        (out_dir / "model.glb").write_bytes(b"glTF\x02\x00\x00\x00")
+        Image.new("RGB", (64, 64), "navy").save(out_dir / "model.png")
+        (out_dir / "model_cameras.json").write_text("[]", encoding="utf-8")
+        with patch("shared.utils.mesh_outputs.asset_summary", return_value={"kind": "mesh", "faces": 400, "vertices": 220, "textured": True, "frame_count": 1}), \
+             patch("shared.utils.mesh_outputs.render_asset_views", return_value=[Image.new("RGBA", (64, 64), (40, 120, 200, 255))]):
+            self.service.publish({"type": "gallery", "image": "model.glb"})
+            page.locator(".media-card", has_text="model.glb").wait_for()
+            # Paired model.png is hidden from gallery cards and rendered as model.glb thumbnail.
+            self.assertEqual(page.locator(".media-card", has_text="model.png").count(), 0)
+            self.assertEqual(page.locator(".media-card[data-id='model.glb'] img").count(), 1)
+
+            page.wait_for_function("document.querySelector('#preview .mesh-preview') !== null")
+            self.assertIn("400 faces", page.locator("#preview-video-info").text_content())
+
+            # Clicking Front fetches /api/3d/view cleanly.
+            with page.expect_response("**/api/3d/view*") as view_res:
+                page.locator("#preview .mesh-angle-btn", has_text="Front").click()
+            self.assertEqual(view_res.value.status, 200)
+
+            # Lightbox also renders .mesh-preview and 3D Geometry details.
+            page.locator("#inspect").click()
+            page.wait_for_function("$('lightbox').open && document.querySelector('#lightbox-media .mesh-preview') !== null")
+            self.assertIn("400 faces", page.locator("#lightbox-details").text_content())
+            page.keyboard.press("Escape")
+        self.assertFalse(self.errors)

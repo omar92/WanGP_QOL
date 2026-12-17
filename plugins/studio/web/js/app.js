@@ -2507,6 +2507,10 @@ function preview(item) {
   const sources = [...new Set([compareItem, item])].filter(Boolean);
   const videoPair = sources.length === 2 && sources.every(s => s.kind === 'video');
   for (const source of sources) {
+    if (source.kind === '3d' && sources.length === 1) {
+      renderMeshPreview(source, panel);
+      continue;
+    }
     const url = 'api/file?path=' + encodeURIComponent(source.path);
     const kind = { image: 'img', audio: 'audio', video: 'video' }[source.kind];
     const element = document.createElement(kind || 'a');
@@ -2966,6 +2970,16 @@ function renderGallery() {
       img.alt = item.name;
       img.loading = 'lazy';
       thumb.appendChild(img);
+    } else if (item.kind === '3d' && item.preview_path) {
+      const img = document.createElement('img');
+      img.src = `api/file?path=${encodeURIComponent(item.preview_path)}`;
+      img.draggable = false;
+      img.alt = item.name;
+      img.loading = 'lazy';
+      img.onerror = () => {
+        if (img.parentNode === thumb) img.replaceWith(Object.assign(document.createElement('span'), { className: 'badge', textContent: '3D' }));
+      };
+      thumb.appendChild(img);
     } else {
       thumb.innerHTML = `<span class="badge">${escapeHtml(item.kind.toUpperCase())}</span>`;
     }
@@ -3174,6 +3188,8 @@ function openLightbox(item) {
     a.src = url;
     a.controls = true;
     media.appendChild(a);
+  } else if (item.kind === '3d') {
+    renderMeshPreview(item, media);
   } else {
     media.innerHTML = `<span class="badge">${escapeHtml(item.name)}</span>`;
   }
@@ -3186,10 +3202,13 @@ function openLightbox(item) {
   const srcLabel = lin?.source_name
     ? `${lin.source_name}${lin.source_exists ? (lin.source_is_upload ? ' (upload)' : '') : ' (deleted)'}`
     : '';
+  const meshDesc = item.kind === '3d' ? meshSummaryText(item) : '';
   $('lightbox-details').innerHTML = `
     ${lin?.task ? `<div><strong>Task:</strong> ${escapeHtml(lin.task)}</div>` : ''}
     ${srcLabel ? `<div><strong>Source:</strong> ${escapeHtml(srcLabel)}</div>` : ''}
     <div><strong>Model:</strong> ${escapeHtml(s.model_type || lin?.postprocess?.label || 'Unknown')}</div>
+    ${meshDesc ? `<div><strong>3D Geometry:</strong> ${escapeHtml(meshDesc)}</div>` : ''}
+    ${item.viewer_options?.navigation ? `<div><strong>Navigation:</strong> ${escapeHtml(item.viewer_options.navigation)}</div>` : ''}
     ${(item.dimensions || s.resolution) ? `<div><strong>Dimensions:</strong> ${escapeHtml(item.dimensions || s.resolution)}</div>` : ''}
     ${item.duration_s != null ? `<div><strong>Duration:</strong> ${escapeHtml(`${Number(item.duration_s).toFixed(2)}s`)}</div>` : ''}
     ${item.fps != null ? `<div><strong>FPS:</strong> ${escapeHtml(String(item.fps))}</div>` : ''}
@@ -8597,7 +8616,98 @@ function addStreamDetails(item) {
   };
 }
 
+function meshSummaryText(item) {
+  if (item?.kind !== '3d') return '';
+  const m = item.mesh_summary;
+  const parts = [];
+  if (m?.kind === 'splats') {
+    parts.push('Gaussian Splats');
+    if (m.gaussians != null) parts.push(`${Number(m.gaussians).toLocaleString()} gaussians`);
+  } else if (m?.kind === 'mesh') {
+    parts.push('3D Mesh');
+    if (m.faces != null) parts.push(`${Number(m.faces).toLocaleString()} faces`);
+    if (m.vertices != null) parts.push(`${Number(m.vertices).toLocaleString()} vertices`);
+    if (m.textured) parts.push('Textured');
+    if (m.frame_count > 1) parts.push(`${m.frame_count} frames${m.fps ? ` · ${m.fps} fps` : ''}`);
+  } else {
+    parts.push('3D Asset');
+  }
+  if (item.has_cameras) parts.push('Cameras');
+  if (item.size) parts.push(formatBytes(item.size));
+  return parts.join(' · ');
+}
+
+function renderMeshPreview(item, container) {
+  const wrap = document.createElement('div');
+  wrap.className = 'mesh-preview';
+  const stage = document.createElement('div');
+  stage.className = 'mesh-preview-stage';
+  const img = document.createElement('img');
+  img.alt = item.name;
+  img.draggable = false;
+  const status = document.createElement('div');
+  status.className = 'mesh-preview-status muted hidden';
+  stage.append(img, status);
+
+  const bar = document.createElement('div');
+  bar.className = 'mesh-angle-bar';
+  bar.setAttribute('role', 'toolbar');
+  bar.setAttribute('aria-label', '3D view angles');
+  const angles = [];
+  if (item.preview_path) angles.push({ id: 'preview', label: 'Preview' });
+  angles.push(
+    { id: 'front', label: 'Front' },
+    { id: 'three_quarter', label: '3/4' },
+    { id: 'left', label: 'Left' },
+    { id: 'right', label: 'Right' },
+    { id: 'back', label: 'Back' },
+    { id: 'top', label: 'Top' },
+  );
+  const buttons = [];
+  const selectAngle = (id) => {
+    for (const btn of buttons) {
+      const active = btn.dataset.angle === id;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+    const nextUrl = id === 'preview' && item.preview_path
+      ? `api/file?path=${encodeURIComponent(item.preview_path)}`
+      : `api/3d/view?path=${encodeURIComponent(item.path)}&revision=${encodeURIComponent(item.revision || '')}&angle=${encodeURIComponent(id)}&resolution=512`;
+    status.textContent = id === 'preview' ? '' : 'Rendering 3D view…';
+    status.classList.toggle('hidden', id === 'preview');
+    img.classList.remove('hidden');
+    img.onload = () => { status.textContent = ''; status.classList.add('hidden'); };
+    img.onerror = () => {
+      img.classList.add('hidden');
+      status.textContent = `3D angle preview unavailable (${item.name}). Use Download to open locally.`;
+      status.classList.remove('hidden');
+    };
+    img.src = nextUrl;
+  };
+  for (const ang of angles) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'small-btn mesh-angle-btn';
+    btn.dataset.angle = ang.id;
+    btn.textContent = ang.label;
+    btn.onclick = () => selectAngle(ang.id);
+    buttons.push(btn);
+    bar.append(btn);
+  }
+  const dl = document.createElement('a');
+  dl.className = 'small-btn';
+  dl.href = `api/file?path=${encodeURIComponent(item.path)}&download=1`;
+  dl.download = item.name;
+  dl.textContent = 'Download';
+  bar.append(dl);
+
+  wrap.append(stage, bar);
+  container.append(wrap);
+  selectAngle(item.preview_path ? 'preview' : 'front');
+}
+
 function videoSummary(item) {
+  if (item?.kind === '3d') return meshSummaryText(item);
   if (item?.kind !== 'video') return '';
   const audio = item.audio_codec === null ? 'No audio' : item.audio_codec;
   return [item.dimensions, item.fps && item.fps + ' fps', item.duration_s && item.duration_s + ' s',

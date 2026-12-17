@@ -865,6 +865,7 @@ class StudioService:
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
         self._gallery_meta_cache: dict[tuple[Path, tuple], dict[str, Any]] = {}
         self._media_meta_cache: dict[tuple[str, int, int], dict[str, Any]] = {}
+        self._mesh_view_cache: dict[tuple[str, str, str, str, int], bytes] = {}
 
     def _session(self):
         if self._session_override is not None:
@@ -1287,6 +1288,18 @@ class StudioService:
                         meta["duration_s"] = round(dur, 2)
             except Exception:
                 pass
+        elif kind == "3d":
+            try:
+                from shared.utils.mesh_outputs import asset_summary, splat_viewer_options
+                summary = asset_summary(str(path))
+                if isinstance(summary, dict):
+                    meta["mesh_summary"] = summary
+                if path.suffix.lower() == ".ply":
+                    opts = splat_viewer_options(str(path))
+                    if isinstance(opts, dict):
+                        meta["viewer_options"] = opts
+            except Exception:
+                pass
         with self._lock:
             if len(self._media_meta_cache) >= 1000:
                 self._media_meta_cache.pop(next(iter(self._media_meta_cache)))
@@ -1302,7 +1315,36 @@ class StudioService:
     def media_meta(self, raw_path: str) -> dict[str, Any]:
         path = self.resolve_safe_file(raw_path)
         meta = self._probe_media_meta(path)
-        return {k: meta[k] for k in ("dimensions", "duration_s", "fps", "frames", "has_audio") if k in meta}
+        return {k: meta[k] for k in ("dimensions", "duration_s", "fps", "frames", "has_audio", "mesh_summary", "viewer_options") if k in meta}
+
+    def render_3d_view(self, name: str, revision: str, angle: str = "front", mode: str = "shaded", resolution: int = 512) -> bytes:
+        path, _ = self._gallery_media(name, revision, allowed_kinds=("3d",))
+        if path.suffix.lower() not in (".glb", ".ply"):
+            raise ValueError("3D angle rendering is only supported for GLB meshes and PLY splats.")
+        angle_key = "three_quarter" if str(angle or "").strip().lower() in ("iso", "three_quarter", "3/4") else str(angle or "front").strip().lower()
+        if angle_key not in ("front", "back", "left", "right", "top", "bottom", "three_quarter"):
+            raise ValueError("Unsupported 3D view angle.")
+        mode_key = str(mode or "shaded").strip().lower()
+        if mode_key not in ("shaded", "normal", "depth"):
+            raise ValueError("Unsupported 3D render mode.")
+        res = max(128, min(int(resolution), 1024))
+        cache_key = (str(path), str(revision), angle_key, mode_key, res)
+        with self._lock:
+            cached = self._mesh_view_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        from shared.utils.mesh_outputs import render_asset_views
+        views = render_asset_views(str(path), [angle_key], res, mode=mode_key)
+        if not views:
+            raise ValueError("Could not render 3D view.")
+        buf = io.BytesIO()
+        views[0].save(buf, format="PNG")
+        data = buf.getvalue()
+        with self._lock:
+            if len(self._mesh_view_cache) >= 64:
+                self._mesh_view_cache.pop(next(iter(self._mesh_view_cache)))
+            self._mesh_view_cache[cache_key] = data
+        return data
 
     # Uploads & Safe File Access ---------------------------------------------------------------------------------------------
     def upload_attachment(self, filename: str, data: bytes) -> dict[str, Any]:
@@ -2998,6 +3040,10 @@ class StudioService:
         links = self._source_links(path)
         if links.is_file() and not links.is_symlink():
             files.append(links)
+        if _kind_from_suffix(path) == "3d":
+            for extra in (path.with_suffix(".png"), path.with_name(f"{path.stem}_cameras.json")):
+                if extra.is_file() and not extra.is_symlink():
+                    files.append(extra)
         return files
 
     def delete_image(self, name: str, revision: str) -> dict:
@@ -3759,6 +3805,12 @@ class StudioService:
                         entries.append((stat.st_mtime, stat.st_mtime_ns, stat.st_size, entry, entry_kind))
                     except OSError:
                         continue
+        mesh_stems = {entry.stem for _, _, _, entry, entry_kind in entries if entry_kind == "3d"}
+        if mesh_stems:
+            entries = [
+                item for item in entries
+                if not (item[4] == "image" and item[3].suffix.lower() == ".png" and item[3].stem in mesh_stems)
+            ]
         entries.sort(key=lambda item: item[0], reverse=True)
         total = len(entries)
         needle = str(query or "").strip().lower()
@@ -3796,9 +3848,9 @@ class StudioService:
                         }
                 except Exception:
                     meta = {}
-                if entry_kind in ("image", "video", "audio"):
+                if entry_kind in ("image", "video", "audio", "3d"):
                     probed = self._probe_media_meta(path)
-                    for k in ("dimensions", "duration_s", "fps", "frames", "codec", "audio_codec", "has_audio"):
+                    for k in ("dimensions", "duration_s", "fps", "frames", "codec", "audio_codec", "has_audio", "mesh_summary", "viewer_options"):
                         if k in probed:
                             meta[k] = probed[k]
                 cached_sources = self._read_sources(path) if links_mtime_ns else {}
@@ -3821,6 +3873,16 @@ class StudioService:
         for mtime, mtime_ns, size, path, entry_kind, meta, cached_sources in matched[:eff_limit]:
             rel = path.relative_to(out_root).as_posix()
             lineage = self._extract_lineage(path, cached_sources) if cached_sources else None
+            extra_fields: dict[str, Any] = {
+                k: meta.pop(k)
+                for k in ("codec", "audio_codec", "has_audio", "mesh_summary", "viewer_options")
+                if k in meta
+            }
+            if entry_kind == "3d":
+                preview_file = path.with_suffix(".png")
+                cameras_file = path.with_name(f"{path.stem}_cameras.json")
+                extra_fields["preview_path"] = preview_file.relative_to(out_root).as_posix() if preview_file.is_file() else None
+                extra_fields["has_cameras"] = cameras_file.is_file()
             items.append(
                 {
                     "id": rel,
@@ -3834,7 +3896,7 @@ class StudioService:
                     "duration_s": meta.pop("duration_s", None),
                     "fps": meta.pop("fps", None),
                     "frames": meta.pop("frames", None),
-                    **{k: meta.pop(k) for k in ("codec", "audio_codec", "has_audio") if k in meta},
+                    **extra_fields,
                     "lineage": lineage,
                     "settings": meta,
                 }

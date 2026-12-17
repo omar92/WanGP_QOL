@@ -230,7 +230,7 @@ For speech, keep the words separate from the voice description or delivery instr
 
 For API clients, `POST /api/generate` accepts `model_mode`, `alt_prompt`, `audio_prompt_type`, `audio_duration` and `audio_scale`. Use the catalog’s `audio_controls` for source codes and required attachment keys (`audio_guide`, `audio_guide2`, `audio_guide3`, `custom_guide`). Append the independent option flag when enabled. Omit `negative_prompt` to inherit or send an empty string to clear it.
 
-Play supported audio and speech results in the preview. Studio provides a download link for mesh files. Open the downloaded file in a compatible 3D viewer.
+Play supported audio and speech results in the preview. For 3D outputs (`.glb`/`.ply`), Studio pairs WanGP's `<stem>.png` preview thumbnail and `<stem>_cameras.json` sidecars cleanly (moving and restoring them together on Delete/Undo), shows mesh/splat geometry stats in Preview and Details, and provides angle view buttons (`Front`, `3/4`, `Left`, `Right`, `Back`, `Top`) alongside a `Download` link.
 
 ---
 
@@ -422,7 +422,8 @@ For **AI Upscale**, send `task_name="AI Upscale"`, `model_type`, `attachments.im
 | `POST /api/video/export-options`, `POST /api/video/export` | Check available formats or queue an export from the selected file revision |
 | `POST /api/video/cut` | Queue one crop, trim and resize render from a revision-checked video |
 | `GET /api/video/details` | Inspect a gallery video by path and revision using ffprobe |
-| `GET /api/media-meta` | Safely probes and returns cached `dimensions`, `duration_s`, `fps`, and `frames` for an output or upload path |
+| `GET /api/media-meta` | Safely probes and returns cached `dimensions`, `duration_s`, `fps`, `frames`, `has_audio`, `mesh_summary`, and `viewer_options` for an output or upload path |
+| `GET /api/3d/view` | Renders a cached PNG view (`angle`: `front`, `three_quarter`/`iso`, `left`, `right`, `back`, `top`, `bottom`; `mode`: `shaded`, `normal`, `depth`) for a `.glb`/`.ply` gallery item |
 | `POST /api/gallery/crop` | Crops an image in `outputs/` and saves a new PNG with a `.studio-sources` link and `edit_source`. Optional `flip` mirrors horizontally before clockwise `rotate` (0, 90, 180 or 270 degrees). Optional `output_width` and `output_height` resize after transforming (100 MP maximum). Specify one to preserve aspect ratio |
 | `POST /api/gallery/{action}` | `settings` (restore, including postprocess lineage), `delete` (trash, returning `trash_id`), `link` (relink refs), `last-frame`, `frame` (timestamped frame extraction) |
 | `POST /api/gallery/delete-batch` | Moves multiple selected outputs and sidecars into a single `.studio-trash/<trash_id>` folder for atomic one-click Undo |
