@@ -1631,6 +1631,7 @@ class StudioService:
                     if stop.is_set():
                         raise InterruptedError("Cancelled")
                     set_status(int((idx / max(1, len(cues))) * 75), f"Synthesizing cue {idx + 1}/{len(cues)}")
+                    prefix = f"studioDub_{job_id}_{idx:03d}"
                     cue_artifacts: list[Path] = []
                     cue_payload = {**base_payload, "prompt": cue["text"].strip()}
                     if seed >= 0:
@@ -1639,6 +1640,7 @@ class StudioService:
                         settings, _, _ = self._prepare_settings(
                             session, cue_payload, write_temp_media=True, temp_artifacts=cue_artifacts,
                         )
+                        settings["output_filename"] = prefix
                         tts_handle = session.submit_task(settings)
                         done_evt = threading.Event()
                         def watch_cancel():
@@ -1656,35 +1658,35 @@ class StudioService:
                         finally:
                             done_evt.set()
                             watcher.join(timeout=1.0)
+                        if stop.is_set():
+                            raise InterruptedError("Cancelled")
+                        if not getattr(tts_result, "success", False):
+                            errs = getattr(tts_result, "errors", None) or ["Speech synthesis failed."]
+                            raise ValueError(str(errs[0]))
+                        gen_files = [Path(str(p)) for p in (getattr(tts_result, "generated_files", None) or [])]
+                        audio_out = next((p for p in gen_files if _kind_from_suffix(p) == "audio"), None)
+                        if audio_out is None:
+                            raise ValueError("Speech model did not produce an audio file.")
+                        resolved_audio = self.resolve_safe_file(str(audio_out))
+                        local_audio = tmp_path / f"cue_{idx}{resolved_audio.suffix}"
+                        shutil.copy2(resolved_audio, local_audio)
+                        cue_files.append((cue, local_audio))
                     finally:
                         for artifact in cue_artifacts:
                             artifact.unlink(missing_ok=True)
-                    if stop.is_set():
-                        raise InterruptedError("Cancelled")
-                    if not getattr(tts_result, "success", False):
-                        errs = getattr(tts_result, "errors", None) or ["Speech synthesis failed."]
-                        raise ValueError(str(errs[0]))
-                    gen_files = [Path(str(p)) for p in (getattr(tts_result, "generated_files", None) or [])]
-                    audio_out = next((p for p in gen_files if _kind_from_suffix(p) == "audio"), None)
-                    if audio_out is None:
-                        raise ValueError("Speech model did not produce an audio file.")
-                    resolved_audio = audio_out if audio_out.is_absolute() else self.outputs_dir() / audio_out
-                    local_audio = tmp_path / f"cue_{idx}{resolved_audio.suffix}"
-                    shutil.copy2(resolved_audio, local_audio)
-                    # Remove intermediate cue output from Gallery outputs if the session wrote it there.
-                    try:
-                        if resolved_audio.resolve().parent == self.outputs_dir().resolve():
-                            resolved_audio.unlink(missing_ok=True)
-                            resolved_audio.with_suffix(".json").unlink(missing_ok=True)
-                    except OSError:
-                        pass
-                    cue_files.append((cue, local_audio))
+                        # The private cue prefix also covers sidecars and cancelled renders.
+                        for artifact in self.outputs_dir().glob(prefix + "*"):
+                            if artifact.is_file():
+                                artifact.unlink(missing_ok=True)
 
                 if stop.is_set():
                     raise InterruptedError("Cancelled")
                 set_status(80, "Aligning speech timeline")
                 dub_wav = tmp_path / "dub.wav"
-                build_dub_timeline(ffmpeg, cue_files, duration_ms, dub_wav, stop)
+                warnings = build_dub_timeline(ffmpeg, cue_files, duration_ms, dub_wav, stop)
+                if warnings:
+                    with self._lock:
+                        self._jobs[job_id]["warnings"] = warnings
 
                 srt_path = None
                 if attach_subtitles:
@@ -1697,7 +1699,10 @@ class StudioService:
                     ffmpeg, source, dub_wav, srt_path, staged_mp4,
                     duration_ms / 1000.0, mix_mode, original_volume, has_audio, codec, stop,
                 )
-                destination = source.parent / staged_mp4.name
+                if stop.is_set():
+                    raise InterruptedError("Cancelled")
+                self.lip_source(spec["path"], spec["revision"])
+                destination = self.outputs_dir() / staged_mp4.name
                 publish_file(staged_mp4, destination)
                 return destination
 
@@ -3202,6 +3207,8 @@ class StudioService:
                         cur["status"] = "cancelled" if cancelled and not success else "done" if success else "error"
                         cur["progress"] = 100 if success else cur.get("progress", 0)
                         cur["status_text"] = (size_warning or "Completed") if success else ("Cancelled" if cancelled else (errors[0] if errors else "Failed"))
+                        if success and cur.get("task_name") == "Dub video" and cur.get("warnings"):
+                            cur["status_text"] = "Completed · " + " ".join(cur["warnings"]) + " Shorten the text or extend the cue."
                         cur["outputs"] = files
                         cur["error"] = None if success else ("; ".join(errors) or cur["status_text"])
                         snap = copy.deepcopy(cur)
@@ -4390,7 +4397,7 @@ class StudioService:
         out_root = self.outputs_dir()
         entries: list[tuple[float, int, int, Path, str]] = []
         for entry in out_root.iterdir():
-            if entry.name in EXCLUDED_DIRS or entry.name.startswith(".") or re.match(r"studio(?:Tile|Outpaint|Sound)_[0-9a-f]{32}", entry.name):
+            if entry.name in EXCLUDED_DIRS or entry.name.startswith(".") or re.match(r"studio(?:Tile|Outpaint|Sound|Dub)_[0-9a-f]{32}", entry.name):
                 continue
             if entry.is_file():
                 entry_kind = _kind_from_suffix(entry)

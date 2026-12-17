@@ -67,19 +67,22 @@ def build_dub_timeline(
     for idx, (cue, audio_path) in enumerate(cue_files):
         args.extend(["-protocol_whitelist", "file", "-i", str(audio_path)])
         actual_s = probe_audio_duration(audio_path)
-        slot_s = max(0.2, (int(cue["end_ms"]) - int(cue["start_ms"])) / 1000.0)
+        slot_s = (int(cue["end_ms"]) - int(cue["start_ms"])) / 1000.0
+        if slot_s <= 0:
+            raise ValueError("Cue end must follow its start.")
         ratio = actual_s / slot_s
         tempo_filter = ""
-        if ratio > 1.05:
+        if ratio > 1:
             applied = min(1.25, max(0.85, ratio))
             tempo_filter = "," + atempo_chain(applied)
-            if actual_s / applied > slot_s * 1.05:
-                warnings.append(f"Cue {idx + 1} speech exceeded its slot.")
+            if ratio > applied:
+                warnings.append(f"Cue {idx + 1} exceeded its slot and was trimmed.")
         delay = max(0, int(cue["start_ms"]))
         label = f"[a{idx}]"
         chains.append(
             f"[{idx}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
-            f"{tempo_filter},adelay={delay}|{delay}{label}"
+            f"{tempo_filter},asetpts=PTS-STARTPTS,atrim=duration={slot_s:.3f},"
+            f"afade=t=out:st={max(0, slot_s-.012):.3f}:d=0.012,adelay={delay}|{delay}{label}"
         )
         labels.append(label)
     mix_inputs = "".join(labels)

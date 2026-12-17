@@ -1,6 +1,7 @@
 """Standalone Studio experiment. Run with the WanGP Python environment."""
 import argparse
 import hashlib
+from functools import lru_cache
 from importlib.util import find_spec
 import json
 from pathlib import Path
@@ -71,8 +72,32 @@ def setup():
     part.replace(WEIGHTS)
 
 
+@lru_cache(maxsize=64)
+def _component_ok(path, size, revision):
+    if not size:
+        return False
+    try:
+        if path.suffix == ".json":
+            return bool(json.loads(path.read_text(encoding="utf8")))
+        if path.suffix == ".safetensors":
+            from safetensors import safe_open
+            with safe_open(str(path), framework="numpy") as weights:
+                return bool(weights.keys())
+        return bool(path.read_text(encoding="utf8").strip())
+    except Exception:
+        return False
+
+
+def component_ok(path):
+    try:
+        stat = path.stat()
+        return _component_ok(path, stat.st_size, stat.st_mtime_ns)
+    except OSError:
+        return False
+
+
 def has_local_whisper_weights():
-    return (LOCAL_WHISPER_DIR / "model.safetensors").is_file() and (LOCAL_WHISPER_DIR / "config.json").is_file()
+    return all(component_ok(LOCAL_WHISPER_DIR / name) for name in ("model.safetensors", "config.json"))
 
 
 def whisper_dirs():
@@ -89,17 +114,16 @@ def whisper_ready():
         if not find_spec(name):
             missing.append(name)
     reuses_local = has_local_whisper_weights()
-    if reuses_local:
-        ready_files = ((WHISPER_PROC_DIR / "preprocessor_config.json").is_file()
-                       and (WHISPER_PROC_DIR / "tokenizer_config.json").is_file())
-        if not ready_files:
-            missing.append("Whisper processor")
-        return not missing, missing, 0 if ready_files else 3_500_000, True
-    ready_files = ((WHISPER_MODEL_DIR / "model.safetensors").is_file()
-                   and (WHISPER_MODEL_DIR / "preprocessor_config.json").is_file())
-    if not ready_files:
+    model_dir, proc_dir = whisper_dirs()
+    required = ("preprocessor_config.json", "tokenizer_config.json", "vocab.json",
+                "merges.txt", "generation_config.json")
+    absent = [name for name in required if not component_ok(proc_dir / name)]
+    if absent:
+        missing.append("Whisper processor: " + ", ".join(absent))
+    if not reuses_local and not all(component_ok(model_dir / name) for name in ("model.safetensors", "config.json")):
         missing.append("Whisper model (whisper-large-v3-turbo)")
-    return not missing, missing, 0 if ready_files else 1_620_000_000, False
+    estimate = 3_500_000 if reuses_local else 1_620_000_000
+    return not missing, missing, estimate if missing else 0, reuses_local
 
 
 def setup_audio(emit=None):
@@ -112,17 +136,23 @@ def setup_audio(emit=None):
         WHISPER_PROC_DIR.mkdir(parents=True, exist_ok=True)
         for name in WHISPER_PROC_FILES:
             dest = WHISPER_PROC_DIR / name
-            if dest.is_file():
+            if component_ok(dest):
                 continue
             try:
-                hf_hub_download(repo_id="openai/whisper-large-v3", filename=name, local_dir=str(WHISPER_PROC_DIR))
+                hf_hub_download(repo_id="openai/whisper-large-v3", filename=name, local_dir=str(WHISPER_PROC_DIR),
+                                force_download=dest.exists())
             except Exception:
-                if name in ("preprocessor_config.json", "tokenizer_config.json", "vocab.json", "merges.txt"):
+                if name in ("preprocessor_config.json", "tokenizer_config.json", "vocab.json", "merges.txt", "generation_config.json"):
                     raise
         return
     if emit:
         emit(stage="Downloading Whisper model")
     WHISPER_MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    # Remove only damaged files in the plugin-owned download cache before retry.
+    for name in (*WHISPER_PROC_FILES, "model.safetensors", "config.json"):
+        target = WHISPER_MODEL_DIR / name
+        if target.is_file() and not component_ok(target):
+            target.unlink()
     snapshot_download(
         repo_id="openai/whisper-large-v3-turbo",
         local_dir=str(WHISPER_MODEL_DIR),

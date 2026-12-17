@@ -78,7 +78,7 @@ def readiness():
                 "reuses_local_weights": reuses_local,
             },
             "audiovisual": {
-                "label": "Audio + Lips",
+                "label": "Audio with face tracking",
                 "ready": lip_ok and audio_ok,
                 "missing": av_missing,
                 "download_bytes": lip_bytes + audio_bytes,
@@ -207,7 +207,7 @@ class LipJobs:
                 self.records.pop(next(iter(self.records)))
             jid = self.active = uuid.uuid4().hex
             self.cancel = {}
-            self.records[jid] = dict(id=jid, status="running", stage="Preparing download",
+            self.records[jid] = dict(id=jid, status="running", stage="Preparing download", setup_target=target,
                                      revision="", path="")
         payload = {"setup_target": target}
         threading.Thread(target=self._run, args=(jid, {}, False, payload), daemon=True).start()
@@ -249,6 +249,10 @@ class LipJobs:
             result = worker(payload, update, self.cancel)
             if is_setup:
                 _checked_checkpoint.cache_clear()
+                target = payload["setup_target"]
+                info = readiness()["modes"][target]
+                if not info["ready"]:
+                    raise ValueError("Setup incomplete. Still missing: " + ", ".join(info["missing"]))
             else:
                 self.service.lip_source(spec["path"], spec["revision"])
             final = dict(result or {}, status="completed")

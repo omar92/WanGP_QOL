@@ -252,7 +252,7 @@ class LipReadTests(TestCase):
             "modes": {
                 "lip": {"label": "Lip motion only", "ready": True, "missing": [], "download_bytes": 0},
                 "audio": {"label": "Audio only", "ready": False, "missing": ["Whisper processor"], "download_bytes": 3500000},
-                "audiovisual": {"label": "Audio + Lips", "ready": False, "missing": ["Whisper processor"], "download_bytes": 3500000},
+                "audiovisual": {"label": "Audio with face tracking", "ready": False, "missing": ["Whisper processor"], "download_bytes": 3500000},
             },
         }
         with TemporaryDirectory() as folder, patch("plugins.studio.service.inspect_video") as inspect_mock:
@@ -276,7 +276,11 @@ class LipReadTests(TestCase):
             worker.assert_not_called()
 
             self.assertEqual(client.post("/api/video/lipread/setup", json={"target": "bad"}).status_code, 422)
-            worker.return_value = {"result": {"setup_target": "audio", "ready": True}}
+            def install(*args):
+                readiness.return_value["modes"]["audio"]["ready"] = True
+                return {"result": {"setup_target": "audio", "ready": True}}
+
+            worker.side_effect = install
             setup_res = client.post("/api/video/lipread/setup", json={"target": "audio"})
             self.assertEqual(setup_res.status_code, 200)
             jid = setup_res.json()["id"]
@@ -285,6 +289,7 @@ class LipReadTests(TestCase):
                     break
                 time.sleep(0.01)
             self.assertEqual(client.get(f"/api/video/lipread/{jid}").json()["status"], "completed")
+            self.assertEqual(client.get(f"/api/video/lipread/{jid}").json()["setup_target"], "audio")
             self.assertEqual(worker.call_args.args[0], {"setup_target": "audio"})
 
             events = []
@@ -305,6 +310,53 @@ class LipReadTests(TestCase):
             self.assertEqual(res["alternatives"], ["أهلا"])
             self.assertEqual(res["language"], "ar")
             self.assertIn("Low visible mouth movement", res["warnings"][0])
+
+    def test_whisper_partial_install(self):
+        from plugins.studio import lipread
+        with TemporaryDirectory() as folder, patch.object(lipread, "has_local_whisper_weights", return_value=True), \
+                patch.object(lipread, "WHISPER_PROC_DIR", Path(folder)):
+            for name in lipread.WHISPER_PROC_FILES:
+                (Path(folder)/name).write_text('{"test":1}')
+            vocab = Path(folder)/"vocab.json"
+            vocab.write_text('{"incomplete"')
+            self.assertIn("vocab.json", str(lipread.whisper_ready()[1]))
+            vocab.write_text('{"fixed":1}')
+            (Path(folder)/"merges.txt").unlink()
+            self.assertIn("merges.txt", str(lipread.whisper_ready()[1]))
+
+    def test_lip_pause_and_overlap(self):
+        import numpy as np
+        from plugins.studio.lipread import plan_chunks
+        from plugins.studio.lipread_tracking import speech_ranges, audio_activity, remove_overlap
+        sound = np.ones(20*16000, dtype=np.float32)
+        sound[9*16000:9*16000+6400] = 0
+        spans = speech_ranges(plan_chunks(1000, 21000), audio_activity(sound))
+        self.assertTrue(10100 <= spans[0][1] <= 10300)
+        self.assertEqual(spans[0][3], spans[1][2])
+        for duration in (16001, 30000, 32000, 600000):
+            spans = speech_ranges(plan_chunks(100, duration+100), np.full(15000, 2.))
+            self.assertEqual((spans[0][0], spans[-1][1]), (100, duration+100))
+            self.assertTrue(all(520 <= right-left <= 16000 for _,_,left,right in spans))
+            for first, second in zip(spans, spans[1:]):
+                self.assertEqual(first[1], second[0])
+                self.assertEqual(first[3]-second[2], 480)
+        self.assertEqual(remove_overlap("in the room", "THE ROOM today"), "today")
+        self.assertEqual(remove_overlap("please stop", "stop now"), "stop now")
+
+    def test_whisper_skips_silent_tail(self):
+        import numpy as np
+        from plugins.studio.lipread_tracking import run
+        samples = np.zeros(18 * 16000, dtype=np.float32)
+        samples[:4 * 16000] = .2
+        decoder = Mock(return_value=("Speech", []))
+        with patch("plugins.studio.lipread_tracking.emit") as events:
+            run(None, dict(start_ms=0, end_ms=18000, mode="audio"), None, None, None, None,
+                read_audio=lambda *_: samples, decode_whisper=decoder)
+        decoder.assert_called_once()
+        result = events.call_args.kwargs["result"]
+        self.assertEqual(result["estimated_transcript"], "Speech")
+        self.assertEqual(len(result["cues"]), 1)
+        self.assertIn("silent", result["warnings"][0])
 
     def test_lip_reading_chunking_and_multi_chunk_tracking(self):
         import numpy as np
@@ -394,6 +446,9 @@ class LipReadTests(TestCase):
             warnings = build_dub_timeline(ffmpeg, [({"start_ms": 200, "end_ms": 1000, "text": "Hi"}, w1)], 3000, dub_wav, Event())
             self.assertTrue(dub_wav.is_file())
             self.assertTrue(warnings)
+            with wave.open(str(dub_wav), "rb") as wav:
+                wav.setpos(int(1.1 * wav.getframerate()))
+                self.assertFalse(np.frombuffer(wav.readframes(2400), dtype=np.int16).any())
 
             srt_file = root / "sub.srt"
             srt_file.write_text(srt, encoding="utf-8")
@@ -416,8 +471,8 @@ class LipReadTests(TestCase):
             session.merge_settings_with_defaults.side_effect = lambda s: dict(s)
 
             def fake_submit(settings):
-                out_w = root / "tts_temp.wav"
-                write_wav(out_w, 0.8)
+                out_w = root / (settings["output_filename"].rstrip("_") + ".wav")
+                write_wav(out_w, 1.9)
                 h = Mock()
                 h.result.return_value = SimpleNamespace(success=True, generated_files=[str(out_w)], errors=[])
                 return h
@@ -434,8 +489,9 @@ class LipReadTests(TestCase):
             })
             self.assertEqual(bad.status_code, 400)
 
+            upload = service.upload_attachment("clip.mp4", src.read_bytes())
             ok = client.post("/api/video/lipread/dub", json={
-                "path": src.name, "revision": rev,
+                "path": upload["path"], "revision": upload["revision"],
                 "cues": [
                     {"start_ms": 0, "end_ms": 1200, "text": "Hello world"},
                     {"start_ms": 1200, "end_ms": 2800, "text": "Second line"},
@@ -452,7 +508,12 @@ class LipReadTests(TestCase):
                 time.sleep(0.05)
             self.assertEqual(j["status"], "done", j)
             self.assertTrue(any(f.endswith(".mp4") and "Dubbed-" in f for f in j["outputs"]))
-            self.assertFalse((root / "tts_temp.wav").exists())
+            self.assertFalse(list(root.glob("studioDub_*")))
+            self.assertIn("trimmed", j["status_text"])
+            result = Path(j["outputs"][0])
+            self.assertEqual(result.parent, root)
+            self.assertIn(result.name, [item["path"] for item in service.list_gallery()])
+            self.assertEqual(service._read_sources(result)["video_source"], upload["path"])
 
 
 class DownloadSizeTests(TestCase):

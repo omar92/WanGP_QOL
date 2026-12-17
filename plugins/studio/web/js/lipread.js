@@ -34,7 +34,7 @@ function modeInfo(mode) {
     };
   }
   return {
-    label: mode === 'audio' ? 'Audio only (Whisper)' : 'Audio + Lips',
+    label: mode === 'audio' ? 'Audio only (Whisper)' : 'Audio with face tracking',
     ready: false,
     missing: ['Whisper'],
     download_bytes: 0,
@@ -65,7 +65,7 @@ function syncModeOptions() {
   const langLabel = el('lang').selectedOptions[0]?.textContent || 'Auto-detect';
   el('badge').textContent = mode === 'lip'
     ? 'English · Lip motion only'
-    : (langLabel + (mode === 'audio' ? ' · Audio only' : ' · Audio + Lips'));
+    : (langLabel + (mode === 'audio' ? ' · Audio only' : ' · Audio with face tracking'));
 }
 function update() {
   syncModeOptions();
@@ -75,7 +75,11 @@ function update() {
   const {start_ms:a,end_ms:b} = range();
   const playable = current && video.readyState >= 1 && current.duration;
   const ok = playable && valid(a,b);
-  const chunks = ok && b - a > chunkMs() ? Math.ceil((b - a) / chunkMs()) : 1;
+  const chunks = ok && b - a > chunkMs() ? Math.ceil((b - a) / 15000) : 1;
+  if (statusInfo) {
+    const engine = mode === 'lip' ? 'Auto-AVSR' : 'Whisper';
+    el('device').textContent = info.ready ? engine + ' · ' + statusInfo.device : engine + ' · Setup required';
+  }
   el('controls').disabled = busy || !playable;
   el('select').disabled = !statusInfo || !ok || mode === 'audio';
   el('clear').disabled = mode === 'audio';
@@ -98,11 +102,14 @@ function update() {
   } else if (!info.ready) {
     el('mode-note').textContent = 'Download needed (' + formatBytes(info.download_bytes) + ') on first run';
   } else if (mode === 'lip' && current?.has_audio) {
-    el('mode-note').textContent = 'Audio detected — Audio + Lips or Audio only available';
+    el('mode-note').textContent = 'Audio detected. Switch modes to transcribe sound.';
   } else if (current && current.has_audio === false) {
     el('mode-note').textContent = 'Silent video · lip motion only';
   } else {
     el('mode-note').textContent = '';
+  }
+  if (mode === 'audiovisual') {
+    el('mode-note').textContent += ' Whisper transcribes the whole soundtrack. Face selection tracks movement only and cannot isolate a voice.';
   }
   const noRows = !current?.rows.length;
   for (const id of ['copy','txt','srt','to-speech','dub-open']) el(id).disabled = noRows;
@@ -155,7 +162,10 @@ function select(item) {
     if (item.job && !item.job.id) delete item.job;
     video.src = 'api/file?' + new URLSearchParams(item.source);
     probeSource(item);
-    if (item.job?.id) poll(item);
+    if (item.job?.id) {
+      if (item.job.setup) watchSetup(item);
+      else poll(item);
+    }
   } else video.removeAttribute('src');
   update();
 }
@@ -273,9 +283,6 @@ async function refreshStatus() {
   const prevLang = el('lang').value;
   const langs = status.languages || [{code:'auto',label:'Auto-detect'},{code:'en',label:'English'},{code:'ar',label:'Arabic'}];
   el('lang').replaceChildren(...langs.map(l => new Option(l.label, l.code, false, l.code === (prevLang || 'auto'))));
-  el('device').textContent = status.ready
-    ? 'Auto-AVSR · ' + status.device
-    : (status.modes?.audio?.ready ? 'Whisper · ' + status.device : 'Models download on demand · ' + status.device);
   return status;
 }
 function confirmDownload(target) {
@@ -311,29 +318,48 @@ async function ensureModelReady(target) {
   loading = true; update(); message('Preparing download…');
   try {
     const started = await post(base + '/setup', {target});
-    draft.job = started;
+    draft.job = {...started,setup:target};
+    save();
+    if (serial !== token) return false;
     loading = false; update();
+    return watchSetup(draft);
+  } catch (err) {
+    delete draft.job;
+    save();
+    if (token === serial) { loading = false; update(); message(err.message,true); }
+    return false;
+  }
+}
+
+async function watchSetup(draft) {
+  const token = serial, {id,setup} = draft.job;
+  el('retry').hidden = true;
+  try {
     while (true) {
-      const record = await api(base + '/' + started.id);
-      if (serial !== token || draft.job?.id !== started.id) return false;
+      const record = await api(base + '/' + id);
+      if (serial !== token || draft.job?.id !== id) return false;
+      if (record.setup_target !== setup) throw Error('Unexpected download job.');
       if (!['running', 'cancelling'].includes(record.status)) {
-        delete draft.job;
-        update();
         if (record.status !== 'completed') {
+          delete draft.job; save(); update();
           message(record.error || 'Download cancelled.', !!record.error);
           return false;
         }
         await refreshStatus();
-        update();
+        if (serial !== token || draft.job?.id !== id) return false;
+        delete draft.job; save(); update();
+        if (!modeInfo(setup).ready) { message('Setup incomplete. Check missing files and retry.',true); return false; }
+        message('Model ready. You can analyze the selected range.');
         return true;
       }
       message((record.stage || 'Downloading') + '…');
       await new Promise(r => setTimeout(r, 650));
     }
   } catch (err) {
-    delete draft.job;
-    loading = false; update();
-    if (current === draft) message(err.message, true);
+    if (serial !== token) return false;
+    if (err.message.includes('expired')) { delete draft.job; save(); update(); }
+    else el('retry').hidden = false;
+    message(err.message, true);
     return false;
   }
 }
@@ -469,7 +495,11 @@ async function poll(draft) {
     message(err.message,true); el('retry').hidden=false;
   }
 }
-el('retry').onclick = () => { el('retry').hidden=true; poll(current); };
+el('retry').onclick = () => {
+  el('retry').hidden=true;
+  if (current.job?.setup) watchSetup(current);
+  else poll(current);
+};
 el('run').onclick = async () => {
   const draft = current, r = range(), mode = selectedMode(), language = selectedLang();
   if (draft.rows.some(row => row.end_ms>r.start_ms && row.start_ms<r.end_ms) &&

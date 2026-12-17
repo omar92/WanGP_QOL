@@ -112,6 +112,58 @@ def _plan_chunks(start_ms, end_ms):
     return plan_chunks(start_ms, end_ms)
 
 
+def speech_ranges(chunks, activity):
+    """Move internal boundaries toward 240 ms pauses, with context at hard cuts.
+
+    Activity is sampled every 40 ms. Return non-overlapping subtitle ranges
+    and separate decoder ranges, each bounded by the model's 16 second limit.
+    """
+    start, end = chunks[0][0], chunks[-1][1]
+    if len(chunks) == 1:
+        return [(start, end, start, end)]
+    # Reserve headroom for edits even when the original duration is a
+    # multiple of 16 seconds. Never emit an extra tiny trailing cue.
+    count = (end-start+14999)//15000
+    edges = [start]
+    pads = [0]
+    for i in range(1, count):
+        ideal = start + round((end-start)*i/count)
+        remaining = count-i
+        lo = max(edges[-1]+520, end-remaining*15520, ideal-1600)
+        hi = min(edges[-1]+15520, end-remaining*520, ideal+1600)
+        candidates = []
+        for k in range(max(3,(lo-start+39)//40), min(len(activity)-2,(hi-start)//40+1)):
+            window = activity[k-3:k+3]
+            if np.isfinite(window).all() and np.max(window) <= 1:
+                candidates.append(start+k*40)
+        if candidates:
+            edges.append(min(candidates, key=lambda t:abs(t-ideal)))
+            pads.append(0)
+        else:
+            edges.append(max(lo, min(ideal, hi)))
+            pads.append(240)
+    edges.append(end)
+    pads.append(0)
+    return [(a,b,a-pads[i],b+pads[i+1]) for i,(a,b) in enumerate(zip(edges, edges[1:]))]
+
+
+def remove_overlap(previous, text):
+    # Only remove exact multi-word matches at overlapping decoder windows.
+    a, b = previous.split(), text.split()
+    for n in range(min(4, len(a), len(b)-1), 1, -1):
+        if [w.casefold() for w in a[-n:]] == [w.casefold() for w in b[:n]]:
+            return " ".join(b[n:])
+    return text
+
+
+def audio_activity(audio):
+    samples = audio[:len(audio)//640*640].reshape(-1,640)
+    if not len(samples):
+        return np.array([])
+    rms = np.sqrt(np.mean(samples**2, axis=1))
+    return rms / max(.0001, float(np.percentile(rms, 80))*.12)
+
+
 def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
         read_audio=None, decode_whisper=None, load_whisper=None):
     start = perf_counter()
@@ -125,54 +177,16 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
     import torch
     device = "cuda" if torch.cuda.is_available() else "cpu"
     chunks = _plan_chunks(spec["start_ms"], spec["end_ms"])
+    # Keep internal video reads aligned to the 25 fps sampling grid.
+    origin = spec["start_ms"]
+    boundaries = [origin] + [origin + 40*round((b-origin)/40) for _, b in chunks[:-1]] + [spec["end_ms"]]
+    chunks = list(zip(boundaries, boundaries[1:]))
     total = len(chunks)
 
-    if mode == "audio":
-        whisper_loaded = None
-        cues = []
-        for idx, (c_start, c_end) in enumerate(chunks):
-            chunk_spec = dict(spec, start_ms=c_start, end_ms=c_end)
-            emit(stage=_chunk_label(idx, total, "Extracting audio"))
-            audio = read_audio(path, chunk_spec)
-            if whisper_loaded is None:
-                emit(stage=_chunk_label(idx, total, "Loading Whisper"))
-                if load_whisper is not None:
-                    whisper_loaded = load_whisper(torch, device)
-            emit(stage=_chunk_label(idx, total, "Decoding speech"))
-            with torch.inference_mode():
-                if whisper_loaded is not None:
-                    text, alternatives = decode_whisper(torch, audio, device, language, loaded=whisper_loaded)
-                else:
-                    text, alternatives = decode_whisper(torch, audio, device, language)
-            cues.append(dict(
-                start_ms=c_start,
-                end_ms=c_end,
-                estimated_transcript=text,
-                alternatives=alternatives,
-                mode="audio",
-                language=language or "auto",
-                track=[],
-                face_coverage=None,
-                warnings=[],
-            ))
-        if device == "cuda":
-            torch.cuda.synchronize()
-        merged = " ".join(c["estimated_transcript"] for c in cues if c["estimated_transcript"] and c["estimated_transcript"] != "[unclear]")
-        emit(result=dict(
-            estimated_transcript=merged or "[unclear]",
-            alternatives=cues[0]["alternatives"] if total == 1 else [],
-            mode="audio",
-            language=language or "auto",
-            start_ms=spec["start_ms"],
-            end_ms=spec["end_ms"],
-            track=[],
-            face_coverage=None,
-            cues=cues,
-            elapsed_s=round(perf_counter() - start, 3),
-            peak_cuda_mib=round(torch.cuda.max_memory_allocated() / 2**20) if device == "cuda" else None,
-            warnings=[],
-        ))
-        return
+    audio = None
+    if mode != "lip":
+        emit(stage="Finding audio pauses")
+        audio = read_audio(path, spec)
 
     # Lip or audiovisual mode: track chunks around the anchored speaker when given.
     anchor_idx = 0
@@ -184,7 +198,7 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
                 break
 
     tracked = [None] * total
-    require_motion = mode == "lip"
+    require_motion = mode == "lip" and total == 1
 
     def track_one(idx, chunk_speaker):
         c_start, c_end = chunks[idx]
@@ -197,85 +211,93 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
         emit(stage=_chunk_label(idx, total, "Face tracked"), mouth=preview)
         tracked[idx] = (crops, coverage, chunk_spec)
 
-    track_one(anchor_idx, speaker)
-    for idx in range(anchor_idx + 1, total):
-        prev_box = _edge_box(tracked[idx - 1][2].get("track") or [], from_end=True) if speaker else None
-        seed = {"at_ms": chunks[idx][0], "box": prev_box} if prev_box else None
-        track_one(idx, seed)
-    for idx in range(anchor_idx - 1, -1, -1):
-        next_box = _edge_box(tracked[idx + 1][2].get("track") or [], from_end=False) if speaker else None
-        seed = {"at_ms": max(chunks[idx][0], chunks[idx][1] - 40), "box": next_box} if next_box else None
-        track_one(idx, seed)
+    if mode != "audio":
+        track_one(anchor_idx, speaker)
+        for idx in range(anchor_idx + 1, total):
+            prev_box = _edge_box(tracked[idx - 1][2].get("track") or [], from_end=True) if speaker else None
+            seed = {"at_ms": chunks[idx][0], "box": prev_box} if prev_box else None
+            track_one(idx, seed)
+        for idx in range(anchor_idx - 1, -1, -1):
+            next_box = _edge_box(tracked[idx + 1][2].get("track") or [], from_end=False) if speaker else None
+            seed = {"at_ms": max(chunks[idx][0], chunks[idx][1] - 40), "box": next_box} if next_box else None
+            track_one(idx, seed)
 
+    first_ms = spec["start_ms"]
+    track = []
+    if mode != "audio":
+        track = [box for _, _, chunk in tracked for box in chunk.get("track", [])]
+        crops = np.concatenate([entry[0] for entry in tracked]) if total > 1 else tracked[0][0]
+        if total > 1 and mode == "lip" and all(entry[2].get("low_motion") for entry in tracked):
+            raise ValueError("Too little visible mouth movement to estimate speech.")
+        # Frame-to-frame changes in the aligned central mouth region. Ignore gaps.
+        center = crops[:, 30:58, 20:68]
+        activity = np.mean(np.abs(np.diff(center.astype(np.int16),axis=0)), axis=tuple(range(1,center.ndim)))
+        if len(activity):
+            activity = activity / max(1., float(np.percentile(activity,75))*.45)
+            if len(track) == len(crops):
+                activity[[box is None for box in track[1:]]] = np.inf
+        low_motion = any(entry[2].get("low_motion") for entry in tracked)
+        del tracked
+    if audio is not None:
+        activity = audio_activity(audio)
+    ranges = speech_ranges(chunks, activity)
+    total = len(ranges)
     cues = []
     all_warnings = []
-    avsr_loaded = None
-    whisper_loaded = None
-    for idx, (c_start, c_end) in enumerate(chunks):
-        crops, coverage, chunk_spec = tracked[idx]
-        if mode == "audiovisual":
-            emit(stage=_chunk_label(idx, total, "Extracting audio"))
-            audio = read_audio(path, chunk_spec)
-            if whisper_loaded is None:
-                emit(stage=_chunk_label(idx, total, "Loading Whisper"))
-                if load_whisper is not None:
-                    whisper_loaded = load_whisper(torch, device)
-            emit(stage=_chunk_label(idx, total, "Decoding speech"))
+    loaded = None
+    for idx, (a,b,left,right) in enumerate(ranges):
+        warnings = []
+        if audio is not None:
+            segment = audio[(left-first_ms)*16:(right-first_ms)*16]
+            if not len(segment) or (total > 1 and np.max(np.abs(segment)) < 1e-5):
+                all_warnings.append("Skipped a silent or empty audio range.")
+                continue
+            if loaded is None and load_whisper is not None:
+                emit(stage=_chunk_label(idx,total,"Loading Whisper"))
+                loaded = load_whisper(torch, device)
+            emit(stage=_chunk_label(idx,total,"Decoding speech"))
             with torch.inference_mode():
-                if whisper_loaded is not None:
-                    text, alternatives = decode_whisper(torch, audio, device, language, loaded=whisper_loaded)
-                else:
-                    text, alternatives = decode_whisper(torch, audio, device, language)
-            warnings = []
-            if chunk_spec.get("low_motion"):
-                warnings.append("Low visible mouth movement for selected speaker; transcript came from audio.")
+                kwargs = {"loaded":loaded} if loaded is not None else {}
+                text, alternatives = decode_whisper(torch, segment, device, language, **kwargs)
+            if mode == "audiovisual" and low_motion:
+                warnings.append("Low visible mouth movement. Transcript came from the full soundtrack.")
+        else:
+            if loaded is None:
+                emit(stage=_chunk_label(idx,total,"Loading Auto-AVSR"))
+                with torch.inference_mode():
+                    loaded = load_model(torch, device)
+            emit(stage=_chunk_label(idx,total,"Decoding speech"))
+            start_frame = round((left-first_ms)/40)
+            end_frame = min(start_frame+400, round((right-first_ms)/40))
+            with torch.inference_mode():
+                text, *alternatives = decode_candidates(torch, *loaded, crops[start_frame:end_frame], device)
+        if left < a:
+            previous = cues[-1]["estimated_transcript"]
+            text = remove_overlap(previous, text)
+            alternatives = [remove_overlap(previous, alt) for alt in alternatives]
+        boxes = track[round((a-first_ms)/40):round((b-first_ms)/40)]
+        coverage = None
+        if mode != "audio":
+            coverage = round(sum(box is not None for box in boxes)/len(boxes),3) if boxes else 1.
             if coverage < 1:
                 warnings.append("Some landmarks were interpolated.")
-            all_warnings.extend(warnings)
-            cues.append(dict(
-                start_ms=c_start,
-                end_ms=c_end,
-                estimated_transcript=text,
-                alternatives=alternatives,
-                mode="audiovisual",
-                language=language or "auto",
-                track=chunk_spec.get("track", []),
-                face_coverage=round(coverage, 3),
-                warnings=warnings,
-            ))
-        else:
-            if avsr_loaded is None:
-                emit(stage=_chunk_label(idx, total, "Loading Auto-AVSR"))
-                with torch.inference_mode():
-                    avsr_loaded = load_model(torch, device)
-            model, tokens = avsr_loaded
-            emit(stage=_chunk_label(idx, total, "Decoding speech"))
-            with torch.inference_mode():
-                candidates = decode_candidates(torch, model, tokens, crops, device)
-            warnings = ["Some landmarks were interpolated."] if coverage < 1 else []
-            all_warnings.extend(warnings)
-            cues.append(dict(
-                start_ms=c_start,
-                end_ms=c_end,
-                estimated_transcript=candidates[0],
-                alternatives=candidates[1:],
-                mode="lip",
-                language="en",
-                track=chunk_spec.get("track", []),
-                face_coverage=round(coverage, 3),
-                warnings=warnings,
-            ))
+        all_warnings.extend(warnings)
+        cues.append(dict(start_ms=a, end_ms=b, estimated_transcript=text, alternatives=alternatives,
+                         mode=mode, language="en" if mode=="lip" else language or "auto",
+                         track=boxes, face_coverage=coverage, warnings=warnings))
 
+    if not cues:
+        raise ValueError("No audible speech in this range. Try lip motion only.")
     if device == "cuda":
         torch.cuda.synchronize()
     merged = " ".join(c["estimated_transcript"] for c in cues if c["estimated_transcript"] and c["estimated_transcript"] != "[unclear]")
-    avg_cov = round(sum(c["face_coverage"] for c in cues) / len(cues), 3)
+    avg_cov = round(sum(box is not None for box in track)/len(track),3) if track else None
     dedup_warnings = list(dict.fromkeys(all_warnings))
     emit(result=dict(
         estimated_transcript=merged or "[unclear]",
         alternatives=cues[0]["alternatives"] if total == 1 else [],
         mode=mode,
-        language=language or "auto" if mode == "audiovisual" else "en",
+        language=cues[0]["language"],
         start_ms=spec["start_ms"],
         end_ms=spec["end_ms"],
         track=cues[0]["track"] if total == 1 else [],

@@ -4,6 +4,14 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.59.1 (2026-12-18)
+
+- Dubs of uploaded videos now appear in History with source links. Recheck the source before publishing and clean only job-owned cue files. Bound each voice to its cue with a short fade and report overlong lines in the queue.
+- Renamed the Whisper tracking option to **Audio with face tracking**. Show the active decoder and explain that selecting a face does not isolate its voice.
+- On long selections, prefer pauses in audio or aligned mouth motion near cue boundaries. Use overlapping decoder windows at hard cuts, remove matching multi-word overlaps and skip silent audio chunks.
+- Check Whisper model and processor components, repair incomplete downloads and resume setup separately from transcription after reopening or reloading the tab.
+- Added backend and browser regressions for timing, publishing, installation, setup recovery, labels, silence and segmentation. Native ZONOS3 testing confirmed a two-cue uploaded MP4 in History with subtitles, a warning for the trimmed second cue and silence after it. Two side-by-side LRS2 clips gave distinct lip-only estimates. The repeated 20.64-second fixture still produced inaccurate words.
+
 ## v0.59.0 (2026-12-18)
 
 - **Automatic multi-chunk long-range analysis & Milestone 4 Speech Reconstruction / Dubbing** (`lipread.py`, `lipread_tracking.py`, `lipread_jobs.py`, `lipread_dub.py`, `service.py`, `api.py`, `web/index.html`, `web/js/app.js`, `web/js/lipread.js`, `web/css/studio.css`):

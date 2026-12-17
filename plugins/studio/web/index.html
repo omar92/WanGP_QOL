@@ -936,7 +936,7 @@
             <div class="lr-bar">
               <select id="lip-mode" aria-label="Recognition mode">
                 <option value="lip">Lip motion only</option>
-                <option value="audiovisual">Audio + Lips</option>
+                <option value="audiovisual">Audio with face tracking</option>
                 <option value="audio">Audio only (Whisper)</option>
               </select>
               <select id="lip-lang" aria-label="Speech language" hidden></select>
@@ -1008,6 +1008,7 @@
         </label>
       </div>
       <label class="lr-check"><input id="lip-dub-srt" type="checkbox" checked> Embed SRT subtitles in MP4</label>
+      <div class="lr-note">Speech can speed up to 1.25×. Longer lines are trimmed to their cue and listed in the queue.</div>
       <div id="lip-dub-msg" class="lr-note error" role="status" aria-live="polite"></div>
       <div class="lr-bar lr-dl-actions">
         <button id="lip-dub-cancel" type="button" class="small-btn">Cancel</button>

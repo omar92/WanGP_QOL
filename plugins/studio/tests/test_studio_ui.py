@@ -693,6 +693,8 @@ class StudioBrowserTests(TestCase):
         talk.write_bytes(silent.read_bytes())
 
         audio_ready = False
+        resume_setup = threading.Event()
+        resume_setup.set()
 
         def get_status():
             return {
@@ -712,7 +714,7 @@ class StudioBrowserTests(TestCase):
                         "reuses_local_weights": True,
                     },
                     "audiovisual": {
-                        "label": "Audio + Lips",
+                        "label": "Audio with face tracking",
                         "ready": audio_ready,
                         "missing": [] if audio_ready else ["Whisper processor"],
                         "download_bytes": 0 if audio_ready else 3500000,
@@ -732,6 +734,7 @@ class StudioBrowserTests(TestCase):
             nonlocal audio_ready
             if spec.get("setup_target") == "audio":
                 update({"stage": "Downloading Whisper processor"})
+                resume_setup.wait(12)
                 audio_ready = True
                 return {"result": {"setup_target": "audio", "ready": True}}
             return {
@@ -789,6 +792,35 @@ class StudioBrowserTests(TestCase):
             self.assertEqual(page.locator("#lip-rows textarea").input_value(), "Primary transcript")
             page.locator("#lip-rows .lr-alt", has_text="Second candidate").click()
             self.assertEqual(page.locator("#lip-rows textarea").input_value(), "Second candidate")
+            page.select_option("#lip-mode", "audiovisual")
+            self.assertIn("whole soundtrack", page.inner_text("#lip-mode-note"))
+            self.assertIn("cannot isolate", page.inner_text("#lip-mode-note"))
+            self.assertIn("Whisper", page.inner_text("#lip-device"))
+            # A setup record has no source revision. Reopening must resume setup
+            # polling without passing the record through transcript completion.
+            page.once("dialog", lambda dlg: dlg.accept())
+            page.click("#lip-close")
+            audio_ready = False
+            resume_setup.clear()
+            page.click("#lb-video-tools-menu .menu-trigger")
+            page.click('#lb-video-tools-menu [data-video-action="lipread"]')
+            page.locator("#lip-run:enabled").wait_for()
+            page.select_option("#lip-mode", "audio")
+            page.once("dialog", lambda dlg: dlg.accept())
+            page.click("#lip-run")
+            page.click("#lip-dl-confirm")
+            page.locator("#lip-cancel:enabled").wait_for()
+            page.once("dialog", lambda dlg: dlg.accept())
+            page.click("#lip-close")
+            page.reload()
+            page.locator(".media-card", has_text="talk.mp4").press("Enter")
+            page.click("#lb-video-tools-menu .menu-trigger")
+            page.click('#lb-video-tools-menu [data-video-action="lipread"]')
+            page.locator("#lip-cancel:enabled").wait_for()
+            resume_setup.set()
+            page.locator("#lip-run:enabled").wait_for()
+            self.assertIn("Model ready", page.inner_text("#lip-message"))
+            self.assertEqual(page.locator("#lip-rows textarea").input_value(), "Second candidate")
             self.assertFalse(self.errors)
 
     @patch("plugins.studio.lipread_jobs.readiness", return_value={
@@ -797,7 +829,7 @@ class StudioBrowserTests(TestCase):
         "modes": {
             "lip": {"label": "Lip motion only", "ready": True, "missing": [], "download_bytes": 0},
             "audio": {"label": "Audio only (Whisper)", "ready": True, "missing": [], "download_bytes": 0},
-            "audiovisual": {"label": "Audio + Lips", "ready": True, "missing": [], "download_bytes": 0},
+            "audiovisual": {"label": "Audio with face tracking", "ready": True, "missing": [], "download_bytes": 0},
         },
         "languages": [{"code": "auto", "label": "Auto-detect"}, {"code": "en", "label": "English"}],
     })
