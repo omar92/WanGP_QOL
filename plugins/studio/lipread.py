@@ -87,7 +87,10 @@ def read_frames(path, spec=None):
 def mouth_frames(path, spec=None):
     import numpy as np
     from preparation.detectors.mediapipe.video_process import VideoProcess
-    from lipread_tracking import box_for, detect, selected_track, transform_box
+    try:
+        from .lipread_tracking import box_for, detect, selected_track, transform_box
+    except ImportError:
+        from lipread_tracking import box_for, detect, selected_track, transform_box
 
     frames = read_frames(path, spec)
     if not 13 <= len(frames) <= 400:

@@ -88,7 +88,13 @@ def worker(spec, update, cancel):
             proc.stdin.close()
             response = None
             for line in proc.stdout:
-                event = json.loads(line)
+                text = line.strip()
+                if not text.startswith("{"):
+                    continue
+                try:
+                    event = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
                 if "error" in event:
                     raise ValueError(event["error"])
                 if "result" in event or "boxes" in event:

@@ -4,6 +4,21 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.57.0 (2026-12-18)
+
+- **Lip Reading Phase 2 in Studio** (`lipread.py`, `lipread_tracking.py`, `lipread_jobs.py`, `service.py`, `api.py`, `web/index.html`, `web/js/app.js`, `web/js/lipread.js`, `web/css/studio.css`):
+  - **Isolated subprocess worker & speaker tracking**: Added `--worker` mode to `lipread.py` (preserving Phase 1 CLI output and adding standalone import fallback), `lipread_tracking.py` for normalized face detection (`preview`), bidirectional spatial + landmark tracking with overlap/scene-cut/loss rejection (`selected_track`), CUDA synchronization before timing/memory readouts, and `lipread_jobs.py` for bounded in-memory text-only jobs (`LipJobs`), cached checkpoint readiness (`readiness()`), non-JSON stdout filtering, generation-queue serialization, and child-process cancellation/cleanup.
+  - **Text-only Lip Reading API & source validation**: Added `StudioService.lip_source()` (validating gallery videos and `studio_uploads/` videos by path/revision, with PyAV duration fallback) and `GET /api/video/lipread/status`, `POST /api/video/lipread/faces`, `POST /api/video/lipread`, `GET /api/video/lipread/{job_id}`, and `POST /api/video/lipread/{job_id}/cancel`.
+  - **Lip Reading Studio dialog & exports**: Added **Tools ▾ → Lip Reading…** in Preview and Lightbox, **Enhance → Lip Reading…** in the History card context menu, and **Lip Reading…** in the History header; added `#lip-dialog` with 0.52–16 s range controls, **+ Add range**, frame-level **Select face** click/drag bounding box, live tracked face overlay during cue playback, midpoint mouth crop preview, inline cue editing, Copy, and chronological UTF-8 `.txt` / `.srt` export with session-scoped draft/job recovery and focus restoration on close.
+  - **Simulated tests**: Added backend (`LipReadTests` covering selection/discontinuities, API validation/cancel/upload/generation-guard, and real subprocess worker boundary) and Playwright UI (`test_lip_reading` covering all 3 entry points, cancel/retry, manual speaker selection, editing, copy, TXT/SRT downloads, focus return, and 390px/1366px light/dark layouts) regressions.
+  - **Real GPU inference checks (RTX 4080 SUPER, visual-only)**:
+    - Muted clip `00003.mkv` (0–1.72 s): `"THROUGH WHAT THEY CALL A KNIFE BLOCK"` (exact match to reference), 100.0% face coverage, 5.116 s, 1,150 MiB peak CUDA.
+    - Same clip with audio `00003.mp4` (0–1.72 s): identical `"THROUGH WHAT THEY CALL A KNIFE BLOCK"`, 100.0% coverage, 5.016 s, 1,150 MiB peak CUDA.
+    - Two-person clip `pair.mp4` (0.08–1.40 s, manual speaker box at 0.60 s): `"THROUGH WHAT THEY CALL A KNIFE"`, 100.0% coverage, 4.848 s, 1,075 MiB peak CUDA.
+    - Long >16 s clip `long.mp4` in Playwright: preselected `16.000` s, cancelled cleanly, analyzed `17.200`–`18.920` s across page reload/reconnect (`"THROUGH WHAT THEY CALL A KNIFE BLOCK"`, 100.0% coverage, 5.19 s, 0 JS errors).
+    - Local regression clip (0–8.667 s): completed with 99.5% face coverage (matching v0.56.1 single-duplicate tolerance), 8.228 s, 1,642 MiB peak CUDA.
+  - **Restart note**: Restart WanGP (and reload Studio) after pulling these changes so FastAPI mounts the new `/api/video/lipread*` endpoints and serves updated `web/` assets.
+
 ## v0.56.1 (2026-12-18)
 
 - Lip reading now tolerates one or two consecutive ambiguous frames and reports the time of sustained multiple detections. Added regression coverage for both cases after reproducing a single duplicate detection at 3.92 seconds.

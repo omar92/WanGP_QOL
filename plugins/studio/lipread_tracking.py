@@ -53,7 +53,7 @@ def match(box, candidates, initial=False):
 
 def selected_track(frames, detections, spec):
     choice = spec["speaker"]
-    anchor = min(len(frames)-1, round((choice["at_ms"] - spec["start_ms"]) / 40))
+    anchor = max(0, min(len(frames)-1, round((choice["at_ms"] - spec["start_ms"]) / 40)))
     box = transform_box(choice["box"], spec["display"])
     track = [None] * len(frames)
     first = track[anchor] = match(box, detections[anchor], True)
@@ -110,6 +110,8 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode):
         model, tokens = load_model(torch, device)
         emit(stage="Decoding speech")
         text = decode(torch, model, tokens, crops, device)
+    if device == "cuda":
+        torch.cuda.synchronize()
     emit(result=dict(estimated_transcript=text, start_ms=spec["start_ms"], end_ms=spec["end_ms"],
                      track=spec["track"],
                      face_coverage=round(coverage, 3), elapsed_s=round(perf_counter()-start, 3),

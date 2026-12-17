@@ -288,7 +288,16 @@ Open **Generation preset** to inspect a preset before applying it. Use **Refresh
 
 ---
 
-### Lip reading experiment (command line)
+### Lip Reading (Studio dialog & command line)
+
+Estimate English speech from **lip motion only** (audio is ignored even when present) on any Studio video or local video upload:
+
+- **Open in Studio**: Open a gallery video → **Tools ▾ → Lip Reading…** in Preview or Lightbox, choose **Enhance → Lip Reading…** in the History card context menu, or click **Lip Reading…** in the History header to open an uploaded local clip or resume an active tab draft.
+- **Range & Speaker**: Ranges must fall within **0.52–16 s** inside the source (longer clips preselect the first 16 s; use **+ Add range** to step forward). Leave **Automatic · one face** for single-speaker clips, or pause on a clear frame, click **Select face**, and click a detected face or drag a box around the speaker to track that person forward and backward across the range.
+- **Review, Edit & Export**: Preview the midpoint aligned mouth crop, replay individual cues, edit timestamps or plain text inline, copy to the clipboard, or export chronological UTF-8 `.txt` or numbered `.srt` subtitles. Drafts and active job IDs stay scoped to the browser tab (`sessionStorage`).
+- **Setup**: Checks readiness via `GET /api/video/lipread/status` without modifying server imports. On a fresh installation, run the setup command below once from `plugins/studio/`. Restart WanGP (and reload Studio) after updating Studio routes or frontend assets.
+
+#### Lip reading experiment (command line)
 
 Estimate English speech from **one clearly visible person** in a short local clip. From the Studio plugin folder in PowerShell, run the first command once on a fresh installation.
 
@@ -389,7 +398,9 @@ Use **More ▾ → Export copy…** in Preview, **Tools ▾ → Export copy…**
 | File | Purpose |
 |---|---|
 | [`__init__.py`](__init__.py) | Package marker for `plugins.studio` imports |
-| [`lipread.py`](lipread.py) | Optional standalone English visual speech experiment and local setup |
+| [`lipread.py`](lipread.py) | Optional standalone English visual speech experiment, worker CLI, and local setup |
+| [`lipread_tracking.py`](lipread_tracking.py) | Isolated MediaPipe face detection, manual speaker tracking, and Auto-AVSR worker runner |
+| [`lipread_jobs.py`](lipread_jobs.py) | Bounded in-memory text-only lip-reading job registry, subprocess worker lifecycle, and readiness checks |
 | [`plugin.py`](plugin.py) | Plugin registration, standalone route and embedded Gradio tab |
 | [`plugin_info.json`](plugin_info.json) | Plugin metadata & current Studio version |
 | [`api.py`](api.py) | FastAPI routes, Pydantic request schemas, WebSocket `/api/events` |
@@ -401,6 +412,7 @@ Use **More ▾ → Export copy…** in Preview, **Tools ▾ → Export copy…**
 | [`service.py`](service.py) | Catalog/capability discovery, settings resolution, mask/outpaint/crop/frame helpers, generation queue, trash/restore |
 | [`web/index.html`](web/index.html) | Workspace shell, composer panels, preview/lightbox bars, Model Picker, Presets, Mask Painter, Upscale/Post-Process, Crop/Trim, Frame Picker, Soundtrack Review, Export, Shortcuts and modal dialogs |
 | [`web/js/app.js`](web/js/app.js) | Client state, draft persistence, task compatibility, live framing previews, cropper, mask painter |
+| [`web/js/lipread.js`](web/js/lipread.js) | Lip Reading dialog state, video/face-box selection, range controls, cue editing, and TXT/SRT export |
 | [`web/css/studio.css`](web/css/studio.css) | Responsive light/dark studio styling |
 | [`AUDIO-AUDIT.md`](AUDIO-AUDIT.md) | Phase 0 model coverage, checks and limitations |
 | [`tests/test_studio.py`](tests/test_studio.py) | Unit and API regression suite |
@@ -446,6 +458,10 @@ For **AI Upscale**, send `task_name="AI Upscale"`, `model_type`, `attachments.im
 | `POST /api/video/export-options`, `POST /api/video/export` | Check available formats or queue an export from the selected file revision |
 | `POST /api/video/cut` | Queue one crop, trim and resize render from a revision-checked video |
 | `GET /api/video/details` | Inspect a gallery video by path and revision using ffprobe |
+| `GET /api/video/lipread/status` | Check local Auto-AVSR / MediaPipe / FFmpeg readiness, language, limits, and compute device |
+| `POST /api/video/lipread/faces` | Detect normalized selectable face boxes on a single frame at `at_ms` without running speech inference |
+| `POST /api/video/lipread` | Validate range and optional speaker box, enqueue text-only lip-reading analysis, and return job ID |
+| `GET /api/video/lipread/{job_id}` / `POST /api/video/lipread/{job_id}/cancel` | Poll lip-reading stage, mouth crop preview, and transcript result, or cancel only this analysis |
 | `GET /api/media-meta` | Safely probes and returns cached `dimensions`, `duration_s`, `fps`, `frames`, `has_audio`, `mesh_summary`, and `viewer_options` for an output or upload path |
 | `GET /api/3d/view` | Renders a cached PNG view (`angle`: `front`, `three_quarter`/`iso`, `left`, `right`, `back`, `top`, `bottom`; `mode`: `shaded`, `normal`, `depth`) for a `.glb`/`.ply` gallery item |
 | `POST /api/gallery/crop` | Crops an image in `outputs/` and saves a new PNG with a `.studio-sources` link and `edit_source`. Optional `flip` mirrors horizontally before clockwise `rotate` (0, 90, 180 or 270 degrees). Optional `output_width` and `output_height` resize after transforming (100 MP maximum). Specify one to preserve aspect ratio |
@@ -463,8 +479,9 @@ For **AI Upscale**, send `task_name="AI Upscale"`, `model_type`, `attachments.im
 Run these commands from the WanGP application root on Windows with the development plugin in `plugins/studio/`. The browser suite uses Playwright and Chrome or Playwright Chromium. It starts an isolated local server with a simulated model session. It checks the interface and submitted settings without running GPU inference.
 
 ```powershell
-env\Scripts\python.exe -m py_compile plugins\studio\__init__.py plugins\studio\plugin.py plugins\studio\service.py plugins\studio\api.py plugins\studio\upscale.py plugins\studio\outpaint.py plugins\studio\video.py plugins\studio\soundtrack.py plugins\studio\download_size.py plugins\studio\tests\test_studio.py plugins\studio\tests\test_studio_ui.py
+env\Scripts\python.exe -m py_compile plugins\studio\__init__.py plugins\studio\plugin.py plugins\studio\service.py plugins\studio\api.py plugins\studio\upscale.py plugins\studio\outpaint.py plugins\studio\video.py plugins\studio\soundtrack.py plugins\studio\download_size.py plugins\studio\lipread.py plugins\studio\lipread_tracking.py plugins\studio\lipread_jobs.py plugins\studio\tests\test_studio.py plugins\studio\tests\test_studio_ui.py
 node --check plugins\studio\web\js\app.js
+node --check plugins\studio\web\js\lipread.js
 env\Scripts\python.exe -m unittest plugins.studio.tests.test_studio
 env\Scripts\python.exe -u -m unittest plugins.studio.tests.test_studio_ui
 ```

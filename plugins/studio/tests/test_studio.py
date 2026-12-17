@@ -131,6 +131,105 @@ class LipReadTests(TestCase):
             with self.assertRaisesRegex(ValueError, "checksum"):
                 verify(path)
 
+    def test_lip_reading_worker_boundary(self):
+        import sys
+        import time
+        from threading import Event
+        from plugins.studio import lipread_jobs
+
+        with TemporaryDirectory() as folder:
+            script = Path(folder) / "fake_worker.py"
+            script.write_text(
+                "import json, sys, time\n"
+                "spec = json.load(sys.stdin)\n"
+                "mode = spec.get('mode')\n"
+                "print('noisy library log line', flush=True)\n"
+                "if mode == 'ok':\n"
+                "    print(json.dumps({'stage': 'Tracking face'}), flush=True)\n"
+                "    print(json.dumps({'stage': 'Loading Auto-AVSR', 'mouth': 'ZmFrZQ=='}), flush=True)\n"
+                "    print(json.dumps({'result': {'estimated_transcript': 'HELLO', 'start_ms': 0, 'end_ms': 1000}}), flush=True)\n"
+                "elif mode == 'err':\n"
+                "    print(json.dumps({'error': 'Boom inside worker'}), flush=True)\n"
+                "elif mode == 'sleep':\n"
+                "    print(json.dumps({'stage': 'Running'}), flush=True)\n"
+                "    time.sleep(30)\n",
+                encoding="utf8",
+            )
+            with patch.object(lipread_jobs, "WORKER", str(script)):
+                updates = []
+                res = lipread_jobs.worker({"mode": "ok"}, updates.append, {})
+                self.assertEqual([u["stage"] for u in updates], ["Tracking face", "Loading Auto-AVSR"])
+                self.assertEqual(updates[1]["mouth"], "ZmFrZQ==")
+                self.assertEqual(res["result"]["estimated_transcript"], "HELLO")
+
+                with self.assertRaisesRegex(ValueError, "Boom inside worker"):
+                    lipread_jobs.worker({"mode": "err"}, lambda _: None, {})
+
+                cancel = {}
+                started = Event()
+                errors = []
+
+                def on_update(evt):
+                    if evt.get("stage") == "Running":
+                        started.set()
+
+                def run_sleep():
+                    try:
+                        lipread_jobs.worker({"mode": "sleep"}, on_update, cancel)
+                    except Exception as exc:
+                        errors.append(exc)
+
+                import threading
+                t = threading.Thread(target=run_sleep, daemon=True)
+                t.start()
+                self.assertTrue(started.wait(5))
+                cancel["stop"] = True
+                proc = cancel.get("process")
+                self.assertIsNotNone(proc)
+                lipread_jobs.stop_process(proc)
+                t.join(timeout=5)
+                self.assertFalse(t.is_alive())
+                self.assertTrue(errors)
+
+    @patch("plugins.studio.lipread_jobs.readiness", return_value={"ready": True})
+    @patch("plugins.studio.lipread_jobs.worker")
+    def test_lip_reading_upload_and_generation_guard(self, worker, status):
+        from plugins.studio.service import StudioService
+
+        with TemporaryDirectory() as folder, patch("plugins.studio.service.inspect_video",
+                return_value=dict(video={"duration": "5"}, display_size=[640, 480])):
+            service = StudioService(session_override=Mock(), outputs_dir_override=folder)
+            upload_dir = service.uploads_dir()
+            vid = upload_dir / "clip.mp4"
+            vid.write_bytes(b"mp4")
+            nested = upload_dir / "sub" / "clip.mp4"
+            nested.parent.mkdir(parents=True, exist_ok=True)
+            nested.write_bytes(b"mp4")
+            img = upload_dir / "pic.png"
+            img.write_bytes(b"png")
+
+            resolved, size, duration = service.lip_source(f"studio_uploads/{vid.name}", str(vid.stat().st_mtime_ns))
+            self.assertEqual(resolved, vid.resolve())
+            self.assertEqual(size, [640, 480])
+            self.assertEqual(duration, 5000)
+
+            with self.assertRaises(PermissionError):
+                service.lip_source("studio_uploads/sub/clip.mp4", str(nested.stat().st_mtime_ns))
+            with self.assertRaises(PermissionError):
+                service.lip_source(f"studio_uploads/{img.name}", str(img.stat().st_mtime_ns))
+
+            client = TestClient(create_app(service))
+            with patch.object(service, "list_jobs", return_value=[{"status": "running"}]):
+                resp = client.post("/api/video/lipread", json={
+                    "path": f"studio_uploads/{vid.name}",
+                    "revision": str(vid.stat().st_mtime_ns),
+                    "start_ms": 0,
+                    "end_ms": 2000,
+                })
+                self.assertEqual(resp.status_code, 400)
+                self.assertIn("generation", resp.json()["detail"].lower())
+                worker.assert_not_called()
+
 
 class DownloadSizeTests(TestCase):
     def test_remaining_download(self):

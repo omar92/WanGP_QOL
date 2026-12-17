@@ -4,7 +4,7 @@ const base = 'api/video/lipread';
 const dialog = el('dialog'), video = el('video'), boxes = el('boxes');
 const storageKey = location.pathname + ':lip-drafts-v1';
 let drafts = [], current, api, ready = false, loading = false, polling, stopAt, drawing, serial = 0;
-let playback, animation;
+let playback, animation, returnFocus = null;
 try { drafts = JSON.parse(sessionStorage.getItem(storageKey) || '[]'); } catch {}
 const save = () => {
   try { sessionStorage.setItem(storageKey, JSON.stringify(drafts)); }
@@ -334,12 +334,21 @@ el('close').onclick = () => {
   dialog.close();
 };
 dialog.oncancel = e => { e.preventDefault(); el('close').click(); };
-dialog.onclose = () => { serial++; clearTimeout(polling); video.pause(); clearBoxes(); };
+dialog.onclose = () => {
+  serial++;
+  clearTimeout(polling);
+  cancelAnimationFrame(animation);
+  video.pause();
+  clearBoxes();
+  if (returnFocus?.isConnected) returnFocus.focus();
+  returnFocus = null;
+};
 dialog.onkeydown = e => e.stopPropagation();
 
 export async function openReader(item, request) {
   api = request;
   if (dialog.open) return;
+  returnFocus = document.activeElement;
   dialog.showModal();
   ready = false; choose(item);
   el('device').textContent = 'Checking model…';

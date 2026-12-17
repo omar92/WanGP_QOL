@@ -599,15 +599,22 @@ class StudioBrowserTests(TestCase):
     @patch("plugins.studio.lipread_jobs.readiness", return_value={"ready": True, "device": "CPU"})
     @patch("plugins.studio.lipread_jobs.worker")
     def test_lip_reading(self, worker, readiness):
+        from threading import Event
         page = self.page
         path = Path(self.service.outputs_dir()) / "speaker.mp4"
         path.write_bytes(encode_video([Image.new("RGB", (160, 96), "blue") for _ in range(18)],
                                       6, lambda: False).video)
         box = [.2, .1, .4, .7]
+        hold = None
+        entered = None
 
         def simulate(spec, update, cancel):
             if spec["preview"]:
                 return {"boxes": [box]}
+            if hold is not None and not hold.is_set():
+                update(dict(stage="Tracking face"))
+                entered.set()
+                hold.wait(5)
             return {"result": dict(start_ms=spec["start_ms"], end_ms=spec["end_ms"],
                                    estimated_transcript="Estimate", face_coverage=.95, elapsed_s=1)}
         worker.side_effect = simulate
@@ -617,6 +624,17 @@ class StudioBrowserTests(TestCase):
         page.click("#lb-video-tools-menu .menu-trigger")
         page.click('#lb-video-tools-menu [data-video-action="lipread"]')
         page.locator("#lip-run:enabled").wait_for()
+        # Cancel and retry flow.
+        hold, entered = Event(), Event()
+        page.click("#lip-run")
+        self.assertTrue(entered.wait(5))
+        page.locator("#lip-cancel:enabled").wait_for()
+        page.click("#lip-cancel")
+        hold.set()
+        page.wait_for_function("document.querySelector('#lip-cancel').hidden")
+        self.assertIn("cancelled", page.inner_text("#lip-message").lower())
+        hold = None
+
         page.fill("#lip-out", "0.2")
         self.assertTrue(page.is_disabled("#lip-run"))
         page.fill("#lip-out", "1.25")
@@ -633,14 +651,17 @@ class StudioBrowserTests(TestCase):
         page.click("#lip-run")
         page.locator("#lip-rows textarea").nth(1).wait_for()
         self.assertIsNone(worker.call_args.args[0]["speaker"])
+        page.click("#lip-copy")
         for kind, expected in (("txt", "Corrected\nEstimate\n"), ("srt",
                 "1\n00:00:00,000 --> 00:00:01,250\nCorrected\n\n2\n00:00:01,250 --> 00:00:03,000\nEstimate\n")):
             with page.expect_download() as download:
                 page.click("#lip-" + kind)
             self.assertEqual(download.value.path().read_text(encoding="utf8"), expected)
-        for width in (390, 1366):
-            page.set_viewport_size({"width": width, "height": 800})
-            self.assertTrue(page.locator(".lr-body").evaluate("d=>d.scrollWidth<=d.clientWidth"))
+        for theme in ("light", "dark"):
+            page.evaluate(f"document.documentElement.dataset.theme = '{theme}'")
+            for width in (390, 1366):
+                page.set_viewport_size({"width": width, "height": 800})
+                self.assertTrue(page.locator(".lr-body").evaluate("d=>d.scrollWidth<=d.clientWidth"))
         page.click("#lip-close")
         page.keyboard.press("Escape")
         card.click(button="right")
@@ -651,9 +672,13 @@ class StudioBrowserTests(TestCase):
         if page.locator("#lightbox").is_visible():
             page.keyboard.press("Escape")
         page.click("#video-enhance-menu .menu-trigger")
-        page.click('#video-enhance-menu [data-video-action="lipread"]')
+        trigger_id = "lipread-trigger"
+        page.evaluate(f"document.querySelector('#video-enhance-menu [data-video-action=\"lipread\"]').id = '{trigger_id}'")
+        page.click(f"#{trigger_id}")
         page.locator("#lip-run:enabled").wait_for()
         self.assertEqual(page.locator("#lip-rows textarea").first.input_value(), "Corrected")
+        page.click("#lip-close")
+        self.assertTrue(page.evaluate("document.activeElement && document.activeElement.isConnected"))
         self.assertFalse(self.errors)
 
     def test_video_cut(self):
