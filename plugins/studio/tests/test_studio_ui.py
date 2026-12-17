@@ -206,6 +206,96 @@ class StudioBrowserTests(TestCase):
         page.keyboard.press("Escape")
         self.assertFalse(self.errors)
 
+    def test_download_sizes_everywhere(self):
+        page = self.page
+        model_calls = []
+
+        def reply_model(route):
+            mt = route.request.url.split("/")[-2]
+            model_calls.append(mt)
+            size = 2 * (2**30) if mt == "missing_active" else 3 * (2**30)
+            route.fulfill(json={"model_type": mt, "download_size_bytes": size})
+
+        self.session.list_loras.return_value = {"loras": []}
+        self.session.get_model_settings.return_value = {
+            "settings": [{"id": "preset:Download Preset.json", "type": "accelerator profile"}],
+            "content": {"activated_loras": ["https://example.org/turbo.safetensors"], "loras_multipliers": "1.0"},
+        }
+        page.route("**/api/models/*/download-size", reply_model)
+        page.route("**/api/models/*/presets/**/download-size", lambda route: route.fulfill(
+            json={"model_type": "demo", "preset_id": "preset:Download Preset.json", "download_size_bytes": 512 * (1024**2)}
+        ))
+        page.route("**/api/postprocess/catalog", lambda route: route.fulfill(json={
+            "image": [{
+                "id": "seedvr2_test", "label": "SeedVR2 3B", "type": "spatial_upsampling",
+                "status": "enabled", "parameters": [], "download_needed": True, "download_size_bytes": None,
+            }],
+            "video": [], "audio": [], "error": None,
+        }))
+        page.route("**/api/postprocess/image/seedvr2_test/download-size", lambda route: route.fulfill(
+            json={"kind": "image", "process_id": "seedvr2_test", "download_size_bytes": 1536 * (1024**2)}
+        ))
+
+        page.evaluate("""() => {
+          const demo = state.models.find(m => m.model_type === 'demo');
+          const schema = state.schemas.get('demo');
+          for (const extra of [
+            {...demo, model_type: 'missing_active', name: 'Missing Active', family: 'AlphaFamily', family_label: 'AlphaFamily', availability: {status: 'missing'}},
+            {...demo, model_type: 'beta_ok', name: 'Beta OK', family: 'BetaFamily', family_label: 'BetaFamily', availability: {status: 'available'}},
+            {...demo, model_type: 'collapsed_missing', name: 'Collapsed Missing', family: 'ZebraFamily', family_label: 'ZebraFamily', availability: {status: 'missing'}},
+          ]) {
+            state.models.push(extra);
+            state.schemas.set(extra.model_type, structuredClone(schema));
+          }
+          schema.presets.push({
+            id: 'preset:Download Preset.json',
+            name: 'Download Preset',
+            type: 'accelerator profile',
+            values: {},
+            files: [{file: 'turbo_lora.safetensors', multiplier: '1.0', status: 'download', url: 'https://example.org/turbo.safetensors'}],
+            prompts: {},
+          });
+        }""")
+
+        # 1) Active model bar fetches and shows size without opening the model picker.
+        page.evaluate("selectModel('missing_active')")
+        page.wait_for_function("$('active-model-meta').textContent.includes('Download needed · 2.0 GB')")
+        self.assertIn("missing_active", model_calls)
+
+        # 2) Collapsed model family loads download size when expanded.
+        page.evaluate("selectModel('demo')")
+        page.click("#model-picker-btn")
+        page.uncheck("#installed")
+        self.assertNotIn("collapsed_missing", model_calls)
+        zebra_group = page.locator("#model-list details.model-group", has_text="ZebraFamily")
+        zebra_group.locator("summary").click()
+        zebra_group.locator(".model-card", has_text="Download needed · 3.0 GB").wait_for()
+        page.keyboard.press("Escape")
+
+        # 3) Postprocess / Upscale dialog fetches and displays size on badge and run button.
+        page.locator(".media-card", has_text="first.png").click()
+        page.locator("#image-enhance-menu .menu-trigger").click()
+        page.locator("#image-enhance-menu [data-image-action='upscale']").click()
+        page.wait_for_function("$('upscale-dialog').open")
+        page.locator("#upscale-cards .upscale-download", has_text="1.5 GB").wait_for()
+        page.wait_for_function("$('upscale-run-btn').textContent.includes('1.5 GB')")
+        page.keyboard.press("Escape")
+        page.wait_for_function("!$('upscale-dialog').open")
+
+        # 4) Preset download size shows in Preset Browser, Profile Bar, and Generate confirmation dialog.
+        page.click("#profile-open")
+        page.locator("#profile-list .profile-pick", has_text="Download Preset").filter(has_text="512 MB").wait_for()
+        page.locator("#profile-list .profile-pick", has_text="Download Preset").click()
+        page.click("#apply-profile")
+        page.wait_for_function("$('profile-state').textContent.includes('Download needed · 512 MB')")
+        page.fill("#prompt-input", "test download prompt")
+        page.click("#generate-btn")
+        page.locator("#studio-prompt-dialog").wait_for(state="visible")
+        self.assertIn("512 MB", page.locator("#studio-dialog-message").text_content())
+        page.click("#studio-dialog-cancel")
+        page.wait_for_function("!$('studio-prompt-dialog').open")
+        self.assertFalse(self.errors)
+
     def test_editor_outpaint_directions(self):
         self.open_image_action("outpaint")
         page = self.page

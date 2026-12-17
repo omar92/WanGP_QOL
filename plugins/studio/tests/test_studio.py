@@ -51,6 +51,223 @@ class DownloadSizeTests(TestCase):
             self.assertEqual(head.call_count, 3)
             self.assertTrue(head.call_args.kwargs["allow_redirects"])
 
+    def test_persistent_cache_and_fingerprint_invalidation(self):
+        from unittest.mock import MagicMock
+        from plugins.studio import download_size as sizes
+
+        with TemporaryDirectory() as tmp:
+            host = Mock()
+            host.get_model_def.return_value = {
+                "metadata": {"main_output": ["video"], "availability": {"status": "partial"}},
+            }
+            deps = host._get_dropdown_deps.return_value
+            deps.get_model_recursive_prop.return_value = []
+            deps.get_local_model_filename.return_value = "installed"
+            host.get_base_model_type.return_value = "demo"
+            handler = Mock()
+            handler.query_model_files.return_value = []
+            host.model_types_handlers = {"demo": handler}
+            session = Mock()
+            session._ensure_runtime.return_value.module = host
+            session.list_model_metadata.return_value = [
+                {"model_type": "demo", "name": "Demo", "main_output": ["video"], "availability": {"status": "partial"}}
+            ]
+            session.get_model_def.return_value = host.get_model_def.return_value
+
+            sizes.clear_caches()
+            self.addCleanup(sizes.clear_caches)
+
+            def make_head_resp(length):
+                resp = MagicMock()
+                resp.__enter__.return_value = SimpleNamespace(status_code=200, headers={"Content-Length": str(length)})
+                return resp
+
+            missing = [{"filename": "https://example.org/a"}, {"filename": "https://example.org/b"}]
+            with patch.object(sizes.constants, "HF_HUB_OFFLINE", False), patch.object(
+                    sizes.model_dropdowns, "get_missing_core_file_entries_for_status", side_effect=lambda *_: list(missing)
+            ), patch.object(sizes.requests, "head", side_effect=[make_head_resp(100), make_head_resp(250)]) as head:
+                svc1 = StudioService(session_override=session, outputs_dir_override=tmp)
+                client1 = TestClient(create_app(svc1))
+                self.assertEqual(client1.get("/api/models/demo/download-size").json()["download_size_bytes"], 350)
+                self.assertEqual(head.call_count, 2)
+                self.assertTrue((Path(tmp) / ".studio-download-sizes.json").is_file())
+
+            # Fresh StudioService instance after restart, offline: returns cached size with 0 HEAD calls.
+            with patch.object(sizes.constants, "HF_HUB_OFFLINE", True), patch.object(
+                    sizes.model_dropdowns, "get_missing_core_file_entries_for_status", side_effect=lambda *_: list(missing)
+            ), patch.object(sizes.requests, "head", side_effect=AssertionError("unexpected HEAD")):
+                svc2 = StudioService(session_override=session, outputs_dir_override=tmp)
+                client2 = TestClient(create_app(svc2))
+                self.assertEqual(client2.get("/api/models/demo/download-size").json()["download_size_bytes"], 350)
+                catalog = client2.get("/api/catalog").json()["models"]
+                self.assertEqual(catalog[0]["download_size_bytes"], 350)
+
+            # File 'a' installed -> fingerprint shrinks to ['b']. Still 0 network calls because 'b' URL size is cached!
+            missing = [{"filename": "https://example.org/b"}]
+            with patch.object(sizes.constants, "HF_HUB_OFFLINE", True), patch.object(
+                    sizes.model_dropdowns, "get_missing_core_file_entries_for_status", side_effect=lambda *_: list(missing)
+            ), patch.object(sizes.requests, "head", side_effect=AssertionError("unexpected HEAD")):
+                self.assertEqual(client2.get("/api/models/demo/download-size").json()["download_size_bytes"], 250)
+                self.assertEqual(client2.get("/api/catalog").json()["models"][0]["download_size_bytes"], 250)
+
+            # New file 'c' added -> only 'c' is fetched; 'b' comes from disk URL cache.
+            missing = [{"filename": "https://example.org/b"}, {"filename": "https://example.org/c"}]
+            with patch.object(sizes.constants, "HF_HUB_OFFLINE", False), patch.object(
+                    sizes.model_dropdowns, "get_missing_core_file_entries_for_status", side_effect=lambda *_: list(missing)
+            ), patch.object(sizes.requests, "head", side_effect=[make_head_resp(400)]) as head:
+                self.assertEqual(client2.get("/api/models/demo/download-size").json()["download_size_bytes"], 650)
+                self.assertEqual(head.call_count, 1)
+
+            # All files installed -> clears stale target and returns None.
+            missing = []
+            with patch.object(sizes.constants, "HF_HUB_OFFLINE", True), patch.object(
+                    sizes.model_dropdowns, "get_missing_core_file_entries_for_status", side_effect=lambda *_: list(missing)
+            ):
+                self.assertIsNone(client2.get("/api/models/demo/download-size").json()["download_size_bytes"])
+                self.assertIsNone(client2.get("/api/catalog").json()["models"][0]["download_size_bytes"])
+
+    def test_huggingface_x_linked_size_and_unlisted_folder(self):
+        from unittest.mock import MagicMock
+        from plugins.studio import download_size as sizes
+
+        with TemporaryDirectory() as tmp:
+            cache = sizes.DownloadSizeCache(Path(tmp) / ".studio-download-sizes.json")
+            host = Mock()
+            host.get_model_def.return_value = {"VAE_URLs": []}
+            deps = host._get_dropdown_deps.return_value
+            deps.get_model_recursive_prop.return_value = []
+            host.get_base_model_type.return_value = "demo"
+            handler = Mock()
+            handler.query_model_files.return_value = [
+                {
+                    "repoId": "DeepBeepMeep/Demo",
+                    "sourceFolderList": ["weights", "unlisted_dir"],
+                    "targetFolderList": [None, None],
+                    "fileList": [["main.safetensors"], []],
+                }
+            ]
+            host.model_types_handlers = {"demo": handler}
+            host.fl.locate_file.return_value = None
+            host.fl.locate_folder.return_value = None
+
+            sizes.clear_caches()
+            self.addCleanup(sizes.clear_caches)
+
+            head_resp = MagicMock()
+            head_resp.__enter__.return_value = SimpleNamespace(
+                status_code=302,
+                headers={"X-Linked-Size": "500"},
+            )
+            tree_resp = SimpleNamespace(
+                status_code=200,
+                json=lambda: [
+                    {"type": "file", "path": "unlisted_dir/a.bin", "size": 120},
+                    {"type": "file", "path": "unlisted_dir/b.bin", "size": 80},
+                ],
+            )
+            with patch.object(sizes.constants, "HF_HUB_OFFLINE", False), patch.object(
+                    sizes.model_dropdowns, "get_missing_core_file_entries_for_status", return_value=[]
+            ), patch.object(sizes.requests, "head", return_value=head_resp) as head, patch.object(
+                    sizes.requests, "get", return_value=tree_resp
+            ) as get:
+                total = sizes.remaining_bytes(host, "demo", cache=cache)
+                self.assertEqual(total, 700)
+                self.assertFalse(head.call_args.kwargs["allow_redirects"])
+                self.assertEqual(get.call_count, 1)
+
+            # Cached tree and sizes survive offline cache-only lookup.
+            with patch.object(sizes.constants, "HF_HUB_OFFLINE", True), patch.object(
+                    sizes.model_dropdowns, "get_missing_core_file_entries_for_status", return_value=[]
+            ), patch.object(sizes.requests, "head", side_effect=AssertionError("unexpected HEAD")), patch.object(
+                    sizes.requests, "get", side_effect=AssertionError("unexpected GET")
+            ):
+                self.assertEqual(sizes.remaining_bytes(host, "demo", cache=cache, cache_only=True), 700)
+
+    def test_soundtrack_postprocess_and_preset_download_sizes(self):
+        from unittest.mock import MagicMock
+        from plugins.studio import download_size as sizes
+
+        with TemporaryDirectory() as tmp:
+            session = Mock()
+            session.list_model_metadata.return_value = []
+            session.get_model_def.return_value = {
+                "metadata": {"main_output": ["video"]},
+                "no_lora": False,
+            }
+            session.get_default_settings.return_value = {"num_inference_steps": 8}
+            session.list_loras.return_value = {"loras": []}
+            session.get_model_settings.side_effect = lambda model, profile_id=None, **kw: (
+                {"content": {"activated_loras": ["https://example.org/fast_lora.safetensors"], "loras_multipliers": "1.0"}}
+                if profile_id else {"settings": [{"id": "preset:folder/fast.json"}]}
+            )
+            svc = StudioService(session_override=session, outputs_dir_override=tmp)
+            client = TestClient(create_app(svc))
+
+            sizes.clear_caches()
+            self.addCleanup(sizes.clear_caches)
+
+            def make_head_resp(length):
+                resp = MagicMock()
+                resp.__enter__.return_value = SimpleNamespace(status_code=200, headers={"Content-Length": str(length)})
+                return resp
+
+            # 1) Preset download size + model_schema cache hydration.
+            with patch.object(sizes.constants, "HF_HUB_OFFLINE", False), patch.object(
+                    sizes.requests, "head", return_value=make_head_resp(123456)
+            ) as head:
+                res = client.get("/api/models/demo/presets/preset:folder/fast.json/download-size")
+                self.assertEqual(res.status_code, 200, res.text)
+                self.assertEqual(res.json()["download_size_bytes"], 123456)
+                self.assertEqual(head.call_count, 1)
+
+            with patch.object(sizes.constants, "HF_HUB_OFFLINE", True), patch.object(
+                    sizes.requests, "head", side_effect=AssertionError("unexpected HEAD")
+            ):
+                schema = client.get("/api/models/demo").json()
+                self.assertEqual(schema["presets"][0]["download_size_bytes"], 123456)
+
+            # 2) Soundtrack download size.
+            fake_handler = Mock()
+            fake_handler.enabled.return_value = True
+            fake_handler.query_download_defs.return_value = [
+                {"repoId": "DeepBeepMeep/Wan2.1", "sourceFolderList": ["mmaudio"], "fileList": [["v1.pth"]]}
+            ]
+            with patch("postprocessing.audio_processors.find_processor", return_value=fake_handler), patch(
+                    "shared.utils.files_locator.locate_file", return_value=None
+            ), patch("shared.utils.files_locator.locate_folder", return_value=None), patch.object(
+                    sizes.constants, "HF_HUB_OFFLINE", False
+            ), patch.object(sizes.requests, "head", return_value=make_head_resp(777)):
+                res = client.get("/api/models/studio_mmaudio/download-size")
+                self.assertEqual(res.status_code, 200)
+                self.assertEqual(res.json()["download_size_bytes"], 777)
+
+            # 3) Postprocess download size + /api/postprocess/catalog cache hydration.
+            fake_proc = {"id": "realesrgan", "label": "RealESRGAN x4", "type": "spatial_upsampling", "status": "enabled"}
+            fake_upscaler = Mock()
+            fake_upscaler.query_checkpoint_inventory.return_value = [
+                {
+                    "name": "RealESRGAN x4",
+                    "variant": "",
+                    "download_defs": [{"repoId": "DeepBeepMeep/Upscalers", "sourceFolderList": ["sr"], "fileList": [["realesrgan.pth"]]}],
+                }
+            ]
+            with patch("postprocessing.catalog.query_processes", side_effect=lambda *_, **__: [dict(fake_proc)]), patch(
+                    "postprocessing.catalog.find_processes", side_effect=lambda *_, **__: [dict(fake_proc)]
+            ), patch("postprocessing.catalog.call_processes", side_effect=lambda ps: ps), patch(
+                    "postprocessing.spatial_upsamplers.upsampler_handlers", return_value=[fake_upscaler]
+            ), patch("shared.utils.files_locator.locate_file", return_value=None), patch(
+                    "shared.utils.files_locator.locate_folder", return_value=None
+            ), patch.object(sizes.constants, "HF_HUB_OFFLINE", False), patch.object(
+                    sizes.requests, "head", return_value=make_head_resp(999000)
+            ):
+                res = client.get("/api/postprocess/image/realesrgan/download-size")
+                self.assertEqual(res.status_code, 200, res.text)
+                self.assertEqual(res.json()["download_size_bytes"], 999000)
+
+                with patch.object(sizes.requests, "head", side_effect=AssertionError("unexpected HEAD")):
+                    cat = client.get("/api/postprocess/catalog").json()
+                    self.assertEqual(cat["image"][0]["download_size_bytes"], 999000)
+
 
 def _png_bytes(size=(8, 8)):
     """Real PNG bytes: upload_attachment decode-checks images since v0.8.1."""

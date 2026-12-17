@@ -189,6 +189,20 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
     async def download_size(model_type: str):
         return await run_in_threadpool(service.download_size, model_type)
 
+    @app.get("/api/postprocess/{kind}/{process_id}/download-size")
+    async def postprocess_download_size(kind: str, process_id: str):
+        try:
+            return await run_in_threadpool(service.postprocess_download_size, kind, process_id)
+        except KeyError as error:
+            raise HTTPException(404, error.args[0]) from None
+
+    @app.get("/api/models/{model_type}/presets/{preset_id:path}/download-size")
+    async def preset_download_size(model_type: str, preset_id: str):
+        try:
+            return await run_in_threadpool(service.preset_download_size, model_type, preset_id)
+        except KeyError as error:
+            raise HTTPException(404, error.args[0]) from None
+
     @app.get("/api/models/{model_type}")
     async def model_schema(model_type: str):
         try:

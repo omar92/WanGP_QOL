@@ -842,7 +842,10 @@ def _preset_catalog(session, model, defaults, loras):
                 local = _lora_name(file)
                 status = "installed" if local in installed else (
                     "download" if file.startswith(("http:", "https:")) else "missing")
-                files.append(dict(file=local, multiplier=weight, status=status))
+                entry_file = dict(file=local, multiplier=weight, status=status)
+                if status == "download":
+                    entry_file["url"] = file
+                files.append(entry_file)
             prompts = {key: content[key] for key in ("prompt", "negative_prompt", "alt_prompt")
                        if isinstance(content.get(key), str) and (content[key].strip() or key != "prompt")}
             values = {k: v for k, v in content.items()
@@ -885,7 +888,24 @@ class StudioService:
         self._gallery_meta_cache: dict[tuple[Path, tuple], dict[str, Any]] = {}
         self._media_meta_cache: dict[tuple[str, int, int], dict[str, Any]] = {}
         self._mesh_view_cache: dict[tuple[str, str, str, str, int], bytes] = {}
+        self._size_cache: Any = None
+        self._size_cache_path: Path | None = None
         self._storage_initialized = False
+
+    def _download_size_cache(self):
+        from collections.abc import Mapping
+        from .download_size import DownloadSizeCache
+
+        cfg = getattr(self.plugin, "server_config", None)
+        can_disk = self._outputs_dir_override is not None or (
+            self.plugin is not None and (cfg is None or isinstance(cfg, Mapping))
+        )
+        target_path = (self.outputs_dir() / ".studio-download-sizes.json") if can_disk else None
+        with self._lock:
+            if self._size_cache is None or self._size_cache_path != target_path:
+                self._size_cache_path = target_path
+                self._size_cache = DownloadSizeCache(target_path)
+            return self._size_cache
 
     def _can_persist_storage(self) -> bool:
         return self.plugin is not None or self._outputs_dir_override is not None
@@ -1046,7 +1066,12 @@ class StudioService:
 
     # Catalog & Schema -------------------------------------------------------------------------------------------------------
     def list_catalog(self) -> dict[str, Any]:
+        from .download_size import remaining_bytes, remaining_soundtrack_bytes
+
         session = self._session()
+        cache = self._download_size_cache()
+        host = None
+        host_loaded = False
         records = session.list_model_metadata(include_availability=True, include_selection=True)
         models: list[dict[str, Any]] = []
         for meta in records:
@@ -1064,6 +1089,20 @@ class StudioService:
                 model_def, image_input, str(model_def.get("architecture") or model_type),
                 editor.get("kind") or "general", editor.get("route") or "",
             )
+            availability = meta.get("availability") or {}
+            dl_bytes = None
+            if availability.get("status") in ("missing", "partial") and cache.has_target(f"model:{model_type}"):
+                if not host_loaded:
+                    host_loaded = True
+                    try:
+                        host = session._ensure_runtime().module
+                    except Exception:
+                        host = None
+                if host is not None:
+                    try:
+                        dl_bytes = remaining_bytes(host, model_type, cache=cache, cache_only=True)
+                    except Exception:
+                        dl_bytes = None
             models.append(
                 {
                     "model_type": model_type,
@@ -1077,8 +1116,8 @@ class StudioService:
                     "description": str(model_def.get("description") or "").strip(),
                     "accelerated": meta.get("accelerated") or "none",
                     "specialities": meta.get("specialities") or [],
-                    "availability": meta.get("availability") or {},
-                    "download_size_bytes": None,
+                    "availability": availability,
+                    "download_size_bytes": dl_bytes,
                     "capabilities": caps,
                     "video_edit_modes": _video_edit_choices(model_def),
                     "image_edit_modes": _image_edit_choices(model_def),
@@ -1099,35 +1138,96 @@ class StudioService:
                     "resolutions": model_def.get("resolutions") or [],
                 }
             )
-        models.extend(_soundtrack_models())
+        soundtrack_methods = _soundtrack_methods()
+        for sm in _soundtrack_models():
+            key = sm["model_type"]
+            method = soundtrack_methods.get(key)
+            dl_bytes = None
+            if (sm.get("availability") or {}).get("status") in ("missing", "partial") and method and cache.has_target(f"model:{key}"):
+                try:
+                    dl_bytes = remaining_soundtrack_bytes(method, key, cache=cache, cache_only=True)
+                except Exception:
+                    dl_bytes = None
+            sm["download_size_bytes"] = dl_bytes
+            models.append(sm)
         return {"models": models}
 
     def download_size(self, model_type: str) -> dict[str, Any]:
-        from .download_size import remaining_bytes
+        from .download_size import remaining_bytes, remaining_soundtrack_bytes
 
+        cache = self._download_size_cache()
         size = None
         try:
-            size = remaining_bytes(self._session()._ensure_runtime().module, model_type)
+            soundtrack_methods = _soundtrack_methods()
+            if model_type in soundtrack_methods:
+                size = remaining_soundtrack_bytes(soundtrack_methods[model_type], model_type, cache=cache)
+            else:
+                size = remaining_bytes(self._session()._ensure_runtime().module, model_type, cache=cache)
         except Exception:
             logging.getLogger(__name__).debug("Download estimate unavailable for %s", model_type, exc_info=True)
         return {"model_type": model_type, "download_size_bytes": size}
 
-    def model_schema(self, model_type: str) -> dict[str, Any]:
+    def preset_download_size(self, model_type: str, preset_id: str) -> dict[str, Any]:
+        from .download_size import remaining_preset_bytes
+
         session = self._session()
+        model_def = session.get_model_def(model_type)
+        if model_def is None or _transcription_only(model_def):
+            raise KeyError(f"Unknown model_type: {model_type}")
+        loras = [] if model_def.get("no_lora") else list(session.list_loras(model_type).get("loras") or [])
+        installed = {_lora_name(file) for file in loras}
+        try:
+            content = _profile(session, model_type, preset_id)
+        except Exception as error:
+            raise KeyError(f"Unknown preset: {preset_id}") from error
+        urls = [
+            file for file, _ in _profile_weights(content)
+            if _lora_name(file) not in installed and file.startswith(("http:", "https:"))
+        ]
+        size = None
+        try:
+            size = remaining_preset_bytes(model_type, preset_id, urls, cache=self._download_size_cache())
+        except Exception:
+            logging.getLogger(__name__).debug("Preset download estimate unavailable for %s/%s", model_type, preset_id, exc_info=True)
+        return {"model_type": model_type, "preset_id": preset_id, "download_size_bytes": size}
+
+    def model_schema(self, model_type: str) -> dict[str, Any]:
+        from .download_size import remaining_preset_bytes, remaining_soundtrack_bytes
+
+        session = self._session()
+        cache = self._download_size_cache()
         if model_type in _soundtrack_methods():
-            return dict(_soundtrack_model(model_type), defaults={}, fields=[], loras=[], presets=[])
+            sm = _soundtrack_model(model_type)
+            method = _soundtrack_methods().get(model_type)
+            if (sm.get("availability") or {}).get("status") in ("missing", "partial") and method and cache.has_target(f"model:{model_type}"):
+                try:
+                    sm["download_size_bytes"] = remaining_soundtrack_bytes(method, model_type, cache=cache, cache_only=True)
+                except Exception:
+                    sm["download_size_bytes"] = None
+            return dict(sm, defaults={}, fields=[], loras=[], presets=[])
         model_def = session.get_model_def(model_type)
         if model_def is None or _transcription_only(model_def):
             raise KeyError(f"Unknown model_type: {model_type}")
         defaults = session.get_default_settings(model_type)
         loras = [] if model_def.get("no_lora") else list(session.list_loras(model_type).get("loras") or [])
+        presets = _preset_catalog(session, model_type, defaults, loras)
+        for preset in presets:
+            dl_urls = [f["url"] for f in preset.get("files") or () if f.get("status") == "download" and f.get("url")]
+            pid = str(preset.get("id") or "")
+            if dl_urls and pid and cache.has_target(f"preset:{model_type}:{pid}"):
+                try:
+                    preset["download_size_bytes"] = remaining_preset_bytes(model_type, pid, dl_urls, cache=cache, cache_only=True)
+                except Exception:
+                    preset["download_size_bytes"] = None
+            else:
+                preset["download_size_bytes"] = None
         min_f, max_f, step_f, locked_f = _video_frame_bounds(model_def)
 
         return {
             "model_type": model_type,
             "name": model_def.get("name") or model_type,
             "defaults": defaults,
-            "presets": _preset_catalog(session, model_type, defaults, loras),
+            "presets": presets,
             "loras": loras,
             "fields": self._model_fields(model_def, defaults),
             "locked_audio_steps": (defaults.get("num_inference_steps") if model_def.get("lock_inference_steps")
@@ -3841,18 +3941,57 @@ class StudioService:
                         param.get("name") == "audio_media_id" for param in (p.get("parameters") or ())
                     ):
                         continue
-                    processes.append(p)
+                    processes.append(dict(p))
                 processes = pp_catalog.call_processes(processes)
+                from .download_size import remaining_postprocess_bytes
+                cache = self._download_size_cache()
                 for process in processes:
-                    process["download_needed"] = self._download_needed(
-                        str(process.get("label") or process.get("id") or ""),
-                        process_id=str(process.get("id") or ""),
-                        process_type=str(process.get("type") or ""),
-                    )
+                    pid = str(process.get("id") or "")
+                    ptype = str(process.get("type") or "")
+                    label = str(process.get("label") or pid or "")
+                    needed = self._download_needed(label, process_id=pid, process_type=ptype)
+                    process["download_needed"] = needed
+                    dl_bytes = None
+                    if needed is True and pid and cache.has_target(f"postprocess:{kind}:{pid}"):
+                        try:
+                            dl_bytes = remaining_postprocess_bytes(
+                                kind, pid, label, process_type=ptype, cache=cache, cache_only=True,
+                            )
+                        except Exception:
+                            dl_bytes = None
+                    process["download_size_bytes"] = dl_bytes
                 result[kind] = processes
             return result
         except Exception as error:
             return {"image": [], "video": [], "audio": [], "error": f"Could not load post-processing catalog: {error}"}
+
+    def postprocess_download_size(self, kind: str, process_id: str) -> dict[str, Any]:
+        from postprocessing import catalog as pp_catalog
+        from .download_size import remaining_postprocess_bytes
+
+        if kind not in ("image", "video", "audio"):
+            raise KeyError(f"Unknown post-process kind: {kind}")
+        matches = pp_catalog.find_processes(kind, process_id, enabled_only=True)
+        if not matches or matches[0].get("status") == "disabled":
+            raise KeyError(f"Unknown or disabled post-process for {kind}: {process_id}")
+        process = matches[0]
+        try:
+            called = pp_catalog.call_processes([process])
+            if called:
+                process = called[0]
+        except Exception:
+            pass
+        label = str(process.get("label") or process.get("id") or process_id)
+        ptype = str(process.get("type") or "")
+        size = None
+        if self._download_needed(label, process_id=process_id, process_type=ptype) is not False:
+            try:
+                size = remaining_postprocess_bytes(
+                    kind, process_id, label, process_type=ptype, cache=self._download_size_cache(),
+                )
+            except Exception:
+                logging.getLogger(__name__).debug("Postprocess download estimate unavailable for %s/%s", kind, process_id, exc_info=True)
+        return {"kind": kind, "process_id": process_id, "download_size_bytes": size}
 
     def _processor_settings(self, path, kind, payload):
         from postprocessing import catalog as pp_catalog

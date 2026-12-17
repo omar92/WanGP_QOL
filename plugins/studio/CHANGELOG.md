@@ -4,6 +4,14 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.55.0 (2026-12-17)
+
+- Universal download size estimates & persistent fingerprint caching (`download_size.py`, `service.py`, `api.py`, `web/js/app.js`, `tests/test_studio.py`, `tests/test_studio_ui.py`):
+  - **Persistent fingerprint cache (`outputs/.studio-download-sizes.json`)**: Added `DownloadSizeCache` storing per-URL byte sizes, HuggingFace repo tree listings, and target entries keyed by the SHA-256 fingerprint of the sorted missing URLs. Cached totals survive restarts and return immediately (even offline) as long as what will be downloaded has not changed; adding or installing files updates only the changed URLs. `list_catalog()`, `model_schema()`, and `list_postprocesses()` hydrate cached `download_size_bytes` without network calls.
+  - **Faster & broader backend resolution**: Read HuggingFace `X-Linked-Size` without redirects, resolved unlisted repository folders via the HuggingFace repo tree API, parallelized multi-file lookups with `ThreadPoolExecutor` (`BoundedSemaphore(4)` with brief wait), and added download-size resolution for soundtrack models (`studio_mmaudio`, `studio_prismaudio`, etc.), post-processors (`GET /api/postprocess/{kind}/{process_id}/download-size`), and preset LoRAs (`GET /api/models/{model_type}/presets/{preset_id:path}/download-size`).
+  - **Universal Studio UI display**: Automatically fetch and show download sizes on the Active Model Bar (`#active-model-meta`), Image Editor header (`#editor-model`), collapsed Model Picker groups on `toggle`, Upscale & Post-Process / Audio & Voice tools (`#upscale-dialog` badges and `#upscale-run-btn`), Preset Bar/Browser/quick-preset buttons (`#profile-state`, `#profile-list`, `#editor-fast`), and `Download needed` confirmation dialogs.
+  - Added backend (`DownloadSizeTests`) and Playwright (`test_download_sizes_everywhere`) regressions.
+
 ## v0.54.1 (2026-12-17)
 
 - Header now shows the Studio version next to the WanGP Studio name, read live from `plugin_info.json`, and the version badge links to the GitHub repo (https://github.com/omar92/WanGP-Studio) in a new tab.

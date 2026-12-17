@@ -844,10 +844,18 @@ function resetDownloadObserver() {
 }
 $('model-picker').addEventListener('close', resetDownloadObserver);
 
+function ensureModelDownloadSize(model) {
+  if (!model || !['missing', 'partial'].includes(model.availability?.status)
+      || model.download_size_bytes || loadingDownloads.has(model)
+      || model.retrySizeAfter > Date.now()) return;
+  loadingDownloads.add(model);
+  fetchDownloadSize(model);
+}
+
 function loadVisibleDownloads() {
   if (!$('model-picker').open) return;
   for (const card of visibleDownloads) {
-    if (loadingDownloads.size >= 2) break;
+    if (loadingDownloads.size >= 4) break;
     const model = downloadModels.get(card);
     if (!card.isConnected || !card.closest('details')?.open || loadingDownloads.has(model)
         || model.download_size_bytes || model.retrySizeAfter > Date.now()) continue;
@@ -865,8 +873,10 @@ async function fetchDownloadSize(model) {
         if (downloadModels.get(card) === model)
           card.querySelector('.model-badges .badge').textContent = availabilityLabel(model);
       }
-      if (state.activeModel === model.model_type)
+      if (state.activeModel === model.model_type) {
         $('active-model-meta').textContent = availabilityLabel(model);
+        if (editKind()) renderEditorPanel();
+      }
     }
   } catch {
     // A size estimate is optional and must never block selection.
@@ -1149,6 +1159,7 @@ function renderActiveModelBar() {
   $('model-picker-btn').title = m?.description || 'Choose a model';
   $('active-model-name').textContent = m?.name || 'Choose model';
   $('active-model-meta').textContent = m ? availabilityLabel(m) : '';
+  if (m) ensureModelDownloadSize(m);
 }
 
 let previewTimer, previewRequest = 0;
@@ -2284,6 +2295,9 @@ function renderModelPickerList() {
       query || $('installed').checked || $('favorites').checked
       || group.hasActive || group.installedCount > 0 || groups.length <= 2,
     );
+    details.addEventListener('toggle', () => {
+      if (details.open) requestAnimationFrame(() => loadVisibleDownloads());
+    });
     const summary = document.createElement('summary');
     summary.className = 'model-group-head';
     const countLabel = group.installedCount > 0
@@ -3462,8 +3476,10 @@ async function recoverGeneration(id, retry, adjustment) {
   submitting = true;
   try {
     if (retry) {
+      const retryModel = state.models.find(m => m.model_type === payload.model_type);
+      const retrySize = retryModel?.download_size_bytes > 0 ? ' (~' + formatBytes(retryModel.download_size_bytes) + ')' : '';
       if (payload.soundtrack_download && !await studioConfirm('Download needed',
-          'Retrying may download ' + (state.models.find(m => m.model_type === payload.model_type)?.name || 'soundtrack files') + ' and its dependencies. Continue?')) return;
+          'Retrying may download ' + (retryModel?.name || 'soundtrack files') + retrySize + ' and its dependencies. Continue?')) return;
       const paths = Object.values(payload.attachments).flat().filter(Boolean);
       await Promise.all(paths.map(path => api('api/media-meta?path=' + encodeURIComponent(path))));
       await queueRequest(saved);
@@ -4045,10 +4061,17 @@ async function submitGeneration() {
   const btn = $('generate-btn');
   if (btn.disabled || submitting) return;
   const selected = getActiveModelRecord();
-  if ((!isModelAvailable(selected) || activeProfile()?.files.some(f => f.status === 'download')) &&
+  const activePreset = activeProfile();
+  const presetNeedsDl = activePreset?.files.some(f => f.status === 'download');
+  if ((!isModelAvailable(selected) || presetNeedsDl) &&
       !(await studioConfirm('Download needed', task[0] === soundtrackTask
-        ? 'WanGP needs to download ' + selected.name + ' or its dependencies before generating a preview. Continue?'
-        : 'The model or preset may need downloads. Continue with generation?', 'Continue'))) return;
+        ? 'WanGP needs to download ' + selected.name + (selected.download_size_bytes > 0 ? ' (~' + formatBytes(selected.download_size_bytes) + ')' : '') + ' or its dependencies before generating a preview. Continue?'
+        : (() => {
+            const parts = [];
+            if (!isModelAvailable(selected)) parts.push('model' + (selected.download_size_bytes > 0 ? ' (~' + formatBytes(selected.download_size_bytes) + ')' : ''));
+            if (presetNeedsDl) parts.push('preset files' + (activePreset.download_size_bytes > 0 ? ' (~' + formatBytes(activePreset.download_size_bytes) + ')' : ''));
+            return 'The ' + parts.join(' and ') + ' may need downloads. Continue with generation?';
+          })(), 'Continue'))) return;
   if (selected !== getActiveModelRecord()) return;
   submitting = true;
   btn.disabled = true;
@@ -6241,6 +6264,7 @@ function profiles() {
     const unknown = Object.keys(p.fields || {}).filter(k => !schema.fields.some(field => field.key === k));
     const error = !base ? 'Base preset unavailable' : base.error || (unknown.length ? 'Unsupported settings: ' + unknown.join(', ') : '');
     return {...p, type:'personal', error, values:{...base?.values, ...p.fields}, files:[...base?.files || [], ...files],
+      download_size_bytes:base?.download_size_bytes || null,
       prompts:base?.prompts, accelerator:base?.type === "accelerator profile", baseName:base?.name, revision:base?.revision, inherited:base?.files || []};
   });
   return [...native,...mine];
@@ -6258,9 +6282,52 @@ function profileFailure(p) {
   return '';
 }
 
+const loadingPresetDownloads = new Set();
+const presetSizeRetryAfter = new Map();
+function presetDownloadBaseId(p) {
+  return p?.type === 'personal' ? p.base : p?.id;
+}
+function ensurePresetDownloadSize(modelType, profile) {
+  if (!modelType || !profile) return;
+  const files = profile.files.filter((f, index) => !profile.edits?.some(e => e.index === index && e.file === f.file && e.removed));
+  if (!files.some(f => f.status === 'download')) return;
+  const baseId = presetDownloadBaseId(profile);
+  if (!baseId) return;
+  const schema = state.schemas.get(modelType);
+  const target = schema?.presets?.find(row => row.id === baseId);
+  if (!target || target.download_size_bytes > 0 || profile.download_size_bytes > 0) return;
+  const key = `${modelType}::${baseId}`;
+  if (loadingPresetDownloads.has(key) || (presetSizeRetryAfter.get(key) || 0) > Date.now() || loadingPresetDownloads.size >= 3) return;
+  loadingPresetDownloads.add(key);
+  api('api/models/' + encodeURIComponent(modelType) + '/presets/' + encodeURIComponent(baseId) + '/download-size')
+    .then(res => {
+      if (res.download_size_bytes > 0) {
+        const freshTarget = state.schemas.get(modelType)?.presets?.find(row => row.id === baseId);
+        if (freshTarget) freshTarget.download_size_bytes = res.download_size_bytes;
+        target.download_size_bytes = res.download_size_bytes;
+        profile.download_size_bytes = res.download_size_bytes;
+        if (state.activeModel === modelType) {
+          renderProfileBar();
+          if (editKind()) renderEditorPanel();
+          if ($('profiles').open) renderProfileBrowser();
+        }
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      presetSizeRetryAfter.set(key, Date.now() + 30000);
+      loadingPresetDownloads.delete(key);
+    });
+}
+
 function fileStatus(p) {
   const files = p.files.filter((f,index) => !p.edits?.some(e=>e.index===index && e.file===f.file && e.removed));
-  return profileFailure(p) || (files.some(f=>f.status==='missing') ? 'Missing LoRA' : '') || (files.some(file => file.status === 'download') ? 'Download needed' : 'Ready');
+  if (profileFailure(p)) return profileFailure(p);
+  if (files.some(f => f.status === 'missing')) return 'Missing LoRA';
+  if (files.some(file => file.status === 'download')) {
+    return 'Download needed' + (p.download_size_bytes > 0 ? ' \u00b7 ' + formatBytes(p.download_size_bytes) : '');
+  }
+  return 'Ready';
 }
 
 function profileSummary(values, count) {
@@ -6284,6 +6351,7 @@ function renderProfileBar() {
   $('preset-actions').hidden = !p?.id || !diff.length;
   $('profile-state').textContent = p ? (diff.length ? diff.length + (diff.length===1?' override':' overrides') : fileStatus(p)) : '';
   $('profile-state').classList.toggle('notice',!!diff.length);
+  if (p && state.activeModel) ensurePresetDownloadSize(state.activeModel, p);
   const values = {...schema?.defaults,...p?.values,...overrides};
   $('profile-summary').textContent = p ? profileSummary(values,inheritedRows(p).filter(f=>!f.removed).length + state.loras.length) : '';
   for (const id of draftFields) {
@@ -6331,7 +6399,7 @@ function profileNotes(p) {
   if (steps && base && base !== steps) lines.push('Uses ' + steps + ' sampling steps instead of ' + base +
     (steps < base ? '. Fewer steps can shorten generation. Actual speed depends on the model and hardware.' : '. More sampling steps may take longer.'));
   if (p.type === 'accelerator profile' && p.files.length) lines.push('The accelerator pairs its sampling settings with the listed LoRAs. Changing the step count may affect results.');
-  if (p.files.some(f => f.status === 'download')) lines.push('WanGP may download these files when you generate.');
+  if (p.files.some(f => f.status === 'download')) lines.push('WanGP may download these files' + (p.download_size_bytes > 0 ? ' (~' + formatBytes(p.download_size_bytes) + ')' : '') + ' when you generate.');
   if (p.type === 'personal' && p.baseRevision && p.baseRevision !== p.revision) lines.push('The linked profile has changed since this copy was saved.');
   if (p.type === 'default') lines.push('Uses this model’s defaults. The Quality control can adjust the step count.');
   if (p.type === 'user settings') lines.push('This WanGP configuration may contain additional saved job settings.');
@@ -6387,6 +6455,7 @@ function renderProfileBrowser() {
   list.replaceChildren();
   if (!rows.length) list.textContent = 'No matching presets.';
   for (const row of rows) {
+    ensurePresetDownloadSize(state.activeModel, row);
     const card = document.createElement('div');
     card.className = 'profile-row' + (row.id === inspecting ? ' chosen' : '');
     const star = profileStars.has(profileKey(row.id));
@@ -6653,7 +6722,9 @@ async function loadSchema(model, refresh = false) {
   $('profile-refresh').disabled = $('apply-profile').disabled = true;
   try {
     const schema = await api('api/models/' + encodeURIComponent(model), {cache:'no-store'});
-    schema.presets = (schema.presets || []).filter(p => p.values && p.files);
+    const prevSizes = new Map((state.schemas.get(model)?.presets || []).filter(p => p.download_size_bytes > 0).map(p => [p.id, p.download_size_bytes]));
+    schema.presets = (schema.presets || []).filter(p => p.values && p.files).map(p =>
+      p.download_size_bytes > 0 ? p : {...p, download_size_bytes: prevSizes.get(p.id) ?? p.download_size_bytes ?? null});
     if (request !== schemaRequest || model !== state.activeModel) return;
     rememberProfiles(schema);
     state.schemas.set(model, schema);
@@ -7290,6 +7361,7 @@ function renderEditor() {
   fast.replaceChildren();
   if (general && currentSchema()) {
     for (const profile of profiles().filter(p => /viggle|pruna/i.test(p.name) && p.type !== 'personal')) {
+      ensurePresetDownloadSize(state.activeModel, profile);
       const btn = document.createElement('button');
       btn.className = 'small-btn';
       btn.type = 'button';
@@ -8905,7 +8977,7 @@ function renderUpscaleOptions(list, preferredProcessId = null, presetParams = nu
         : '';
       const best = guide.quality === 5 ? '<span class="upscale-best">BEST QUALITY</span>' : '';
       const download = proc.download_needed === true
-        ? '<span class="upscale-download">⬇ Download needed</span>'
+        ? '<span class="upscale-download">' + escapeHtml(postprocessDownloadLabel(proc)) + '</span>'
         : proc.download_needed === false ? '<span class="upscale-installed">Installed</span>'
         : upscaleTarget.kind === 'video' ? '<span class="upscale-tags">Unknown</span>' : '';
       const tags = guide.tags ? '<span class="upscale-tags">' + escapeHtml(guide.tags) + '</span>' : '';
@@ -9096,10 +9168,51 @@ async function openUpscaleDialog(item, preset = null, action = 'upscale') {
     renderUpscaleOptions(list, activePreset?.processId || activePreset?.process_id || null, activePreset?.parameters || null);
     filterProcessors();
     $('upscale-dialog').showModal();
+    fetchPostprocessDownloadSizes(item.kind, list);
     return true;
   } catch (err) {
     toast(err.message, 'error');
   }
+}
+
+const loadingPostprocessDownloads = new Set();
+function postprocessDownloadLabel(proc) {
+  return '\u2b07 Download needed' + (proc?.download_size_bytes > 0 ? ' \u00b7 ' + formatBytes(proc.download_size_bytes) : '');
+}
+async function fetchPostprocessDownloadSizes(kind, procs) {
+  if (!kind || !Array.isArray(procs)) return;
+  const pending = procs.filter(p => p?.download_needed === true && !p.download_size_bytes
+    && !(p.retrySizeAfter > Date.now()) && !loadingPostprocessDownloads.has(`${kind}:${p.id}`));
+  if (!pending.length) return;
+  const queue = [...pending];
+  const workers = Array.from({ length: Math.min(3, queue.length) }, async () => {
+    while (queue.length) {
+      const proc = queue.shift();
+      const key = `${kind}:${proc.id}`;
+      loadingPostprocessDownloads.add(key);
+      try {
+        const res = await api('api/postprocess/' + encodeURIComponent(kind) + '/' + encodeURIComponent(proc.id) + '/download-size');
+        if (res.download_size_bytes > 0) {
+          proc.download_size_bytes = res.download_size_bytes;
+          for (const card of $('upscale-cards').querySelectorAll('.upscale-card')) {
+            if (card.dataset.processId === proc.id) {
+              const badge = card.querySelector('.upscale-download');
+              if (badge) badge.textContent = postprocessDownloadLabel(proc);
+            }
+          }
+          if ($('upscale-process').value === proc.id) {
+            $('upscale-run-btn').textContent = 'Download (' + formatBytes(proc.download_size_bytes) + ') & run';
+          }
+        }
+      } catch {
+        // Optional size estimate
+      } finally {
+        proc.retrySizeAfter = Date.now() + 30000;
+        loadingPostprocessDownloads.delete(key);
+      }
+    }
+  });
+  await Promise.all(workers);
 }
 
 function renderUpscaleParams(list, presetParams = null) {
@@ -9108,7 +9221,9 @@ function renderUpscaleParams(list, presetParams = null) {
   const qualityLine = guide?.quality
     ? 'Quality ' + '★'.repeat(guide.quality) + '☆'.repeat(5 - guide.quality) + (guide.quality === 5 ? ' — among the best quality available. ' : '. ')
     : '';
-  $('upscale-run-btn').textContent = proc?.download_needed ? 'Download & run' : 'Run';
+  $('upscale-run-btn').textContent = proc?.download_needed
+    ? (proc.download_size_bytes > 0 ? 'Download (' + formatBytes(proc.download_size_bytes) + ') & run' : 'Download & run')
+    : 'Run';
   const motion = proc?.type === 'temporal_upsampling';
   $('upscale-desc').textContent = motion
     ? 'Adds frames between existing ones. Fast or complex motion may warp. For slow motion or a new clip from two stills, use a different workflow.'
