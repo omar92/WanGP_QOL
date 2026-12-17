@@ -866,6 +866,106 @@ class StudioService:
         self._gallery_meta_cache: dict[tuple[Path, tuple], dict[str, Any]] = {}
         self._media_meta_cache: dict[tuple[str, int, int], dict[str, Any]] = {}
         self._mesh_view_cache: dict[tuple[str, str, str, str, int], bytes] = {}
+        self._storage_initialized = False
+
+    def _can_persist_storage(self) -> bool:
+        return self.plugin is not None or self._outputs_dir_override is not None
+
+    def _ensure_storage_initialized_locked(self) -> None:
+        if self._storage_initialized:
+            return
+        self._storage_initialized = True
+        if not self._can_persist_storage():
+            return
+        try:
+            self._sweep_stale_temp_dirs(max_age_s=3600.0)
+        except OSError:
+            pass
+        try:
+            self._load_jobs_locked()
+        except (OSError, ValueError):
+            pass
+
+    def _sweep_stale_temp_dirs(self, max_age_s: float = 3600.0) -> int:
+        out_root = self.outputs_dir()
+        now = time.time()
+        removed = 0
+        temp_re = re.compile(r"^(?:\.studio-(?:verify|render|sound|outpaint|tile)-|studio(?:Tile|Outpaint|Sound)_[0-9a-f]{32}$)")
+        for entry in out_root.iterdir():
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            if not temp_re.match(entry.name):
+                continue
+            try:
+                if (now - entry.stat().st_mtime) >= max_age_s:
+                    shutil.rmtree(entry, ignore_errors=True)
+                    if not entry.exists():
+                        removed += 1
+            except OSError:
+                continue
+        work_dir = out_root / ".studio-work"
+        if work_dir.is_dir() and not work_dir.is_symlink():
+            for entry in work_dir.iterdir():
+                if entry.is_symlink() or not entry.is_file():
+                    continue
+                try:
+                    if (now - entry.stat().st_mtime) >= max_age_s:
+                        entry.unlink(missing_ok=True)
+                        removed += 1
+                except OSError:
+                    continue
+        return removed
+
+    def _jobs_store_path(self) -> Path:
+        return self.outputs_dir() / ".studio-jobs.json"
+
+    def _load_jobs_locked(self) -> None:
+        path = self._jobs_store_path()
+        if not path.is_file() or path.is_symlink():
+            return
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, list):
+            return
+        now = time.time()
+        dirty = False
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            jid = str(item.get("id") or "")
+            if not jid or jid in self._jobs:
+                continue
+            if item.get("status") in ("queued", "running", "cancelling"):
+                item["status"] = "error"
+                item["status_text"] = "Interrupted by server restart."
+                item["error"] = "Interrupted by server restart."
+                item["soundtrack_ready"] = False
+                item["finished_at"] = item.get("finished_at") or now
+                dirty = True
+            self._jobs[jid] = item
+        if dirty:
+            self._save_jobs_locked()
+
+    def _save_jobs_locked(self) -> None:
+        if not self._can_persist_storage():
+            return
+        try:
+            out_root = self.outputs_dir()
+            recent = sorted(self._jobs.values(), key=lambda job: job.get("created_at") or 0, reverse=True)
+            kept: list[dict[str, Any]] = []
+            terminal_count = 0
+            for job in recent:
+                if job.get("status") in TERMINAL_JOB_STATES:
+                    if terminal_count >= MAX_RETAINED_TERMINAL_JOBS:
+                        continue
+                    terminal_count += 1
+                clean = {k: copy.deepcopy(v) for k, v in job.items() if k != "preview"}
+                kept.append(clean)
+            store = out_root / ".studio-jobs.json"
+            tmp = out_root / f".studio-jobs-{uuid.uuid4().hex[:8]}.tmp"
+            tmp.write_text(json.dumps(kept, default=str), encoding="utf-8")
+            os.replace(tmp, store)
+        except OSError:
+            pass
 
     def _session(self):
         if self._session_override is not None:
@@ -2538,8 +2638,10 @@ class StudioService:
             if upscale:
                 record.update(upscale_source=payload["attachments"]["image_guide"], upscale_target=settings["resolution"])
             with self._lock:
+                self._ensure_storage_initialized_locked()
                 self._jobs[job_id] = record
                 self._prune_jobs_locked()
+                self._save_jobs_locked()
 
             try:
                 callbacks = self._job_callbacks(job_id, media_type)
@@ -2558,7 +2660,8 @@ class StudioService:
                 with self._lock:
                     self._previews.pop(job_id, None)
                     self._cancel_requested.discard(job_id)
-                    record.update(status="error", status_text=str(error), error=str(error))
+                    record.update(status="error", status_text=str(error), error=str(error), finished_at=time.time())
+                    self._save_jobs_locked()
                 self.publish({"type": "job", "job": copy.deepcopy(record)})
                 if created_jobs:
                     # Earlier batch items really are queued: report them
@@ -2783,7 +2886,13 @@ class StudioService:
                 self._job_handles.pop(job_id, None)
                 self._previews.pop(job_id, None)
                 self._cancel_requested.discard(job_id)
+                cur = self._jobs.get(job_id)
+                if cur is not None and cur.get("status") in TERMINAL_JOB_STATES:
+                    cur["finished_at"] = cur.get("finished_at") or time.time()
+                    if snap is not None:
+                        snap["finished_at"] = cur["finished_at"]
                 self._prune_jobs_locked()
+                self._save_jobs_locked()
             if snap is not None:
                 self.publish({"type": "job", "job": snap})
                 if snap["status"] == "done" and not snap.get("soundtrack_ready"):
@@ -2810,6 +2919,7 @@ class StudioService:
             record.update(soundtrack_ready=False, status_text="Saved" if output else "Discarded",
                           media_type=action if output else "video", outputs=[str(output)] if output else [])
             snapshot = copy.deepcopy(record)
+            self._save_jobs_locked()
         handle.close()
         self.publish({"type": "job", "job": snapshot})
         if output:
@@ -2818,6 +2928,7 @@ class StudioService:
 
     def list_jobs(self) -> list[dict[str, Any]]:
         with self._lock:
+            self._ensure_storage_initialized_locked()
             recent = sorted(self._jobs.values(), key=lambda job: job["created_at"], reverse=True)
             return [
                 {**copy.deepcopy(job), "preview": self._previews.get(job["id"])}
@@ -2827,6 +2938,7 @@ class StudioService:
 
     def cancel_job(self, job_id: str) -> dict[str, Any]:
         with self._lock:
+            self._ensure_storage_initialized_locked()
             cur = self._jobs.get(job_id)
             if cur is None:
                 raise KeyError(f"Unknown job: {job_id}")
@@ -2839,10 +2951,22 @@ class StudioService:
             cur["status_text"] = "Cancelling…"
             handle = self._job_handles.get(job_id)
             snap = copy.deepcopy(cur)
+            self._save_jobs_locked()
         if handle is not None:
             handle.cancel()
         self.publish({"type": "job", "job": snap})
         return snap
+
+    def cancel_all_jobs(self) -> dict[str, Any]:
+        with self._lock:
+            self._ensure_storage_initialized_locked()
+            active_ids = [
+                jid for jid, job in self._jobs.items()
+                if job.get("status") in ("queued", "running")
+            ]
+        for jid in active_ids:
+            self.cancel_job(jid)
+        return {"cancelled": active_ids, "count": len(active_ids), "jobs": self.list_jobs()}
 
     def _prune_jobs_locked(self) -> None:
         """Bound the job registry; caller must hold self._lock."""
@@ -3448,9 +3572,11 @@ class StudioService:
                       status_text="Processing", progress=0, outputs=[], error=None, created_at=time.time())
         handle = LocalRender(render)
         with self._lock:
+            self._ensure_storage_initialized_locked()
             self._jobs[job_id] = record
             self._job_handles[job_id] = handle
             snapshot = dict(record)
+            self._save_jobs_locked()
         self.publish({"type": "job", "job": snapshot})
         threading.Thread(target=self._watch_job, args=(job_id, handle, links),
                          name=f"StudioRender-{job_id}", daemon=True).start()
@@ -3770,8 +3896,10 @@ class StudioService:
             },
         }
         with self._lock:
+            self._ensure_storage_initialized_locked()
             self._jobs[job_id] = record
             self._prune_jobs_locked()
+            self._save_jobs_locked()
         try:
             handle = session.submit_media_postprocessing(str(path), callbacks=self._job_callbacks(job_id, kind), **kwargs)
         except Exception as error:

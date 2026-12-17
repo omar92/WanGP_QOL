@@ -2805,3 +2805,51 @@ class StudioTests(TestCase):
 
             bad = client.get("/api/3d/view", params={"path": "robot.glb", "revision": rev, "angle": "diagonal"})
             self.assertEqual(bad.status_code, 400)
+
+    def test_queue_persistence_cancel_all_and_temp_sweep(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            stale_verify = root / ".studio-verify-abc123"
+            stale_tile = root / ("studioTile_" + "a" * 32)
+            trash = root / ".studio-trash"
+            sources = root / ".studio-sources"
+            uploads = root / "studio_uploads"
+            for folder in (stale_verify, stale_tile, trash, sources, uploads):
+                folder.mkdir()
+
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            removed = service._sweep_stale_temp_dirs(max_age_s=0)
+            self.assertEqual(removed, 2)
+            self.assertFalse(stale_verify.exists())
+            self.assertFalse(stale_tile.exists())
+            self.assertTrue(trash.is_dir())
+            self.assertTrue(sources.is_dir())
+            self.assertTrue(uploads.is_dir())
+
+            # Cancel-all cancels every queued/running job via POST /api/jobs/cancel-all.
+            handles = []
+            def fake_submit(*args, **kwargs):
+                h = SimpleNamespace(result=lambda: SimpleNamespace(success=False, generated_files=[], errors=[]), cancel=Mock())
+                handles.append(h)
+                return h
+            self.session.submit_task.side_effect = fake_submit
+            client = TestClient(create_app(service))
+            with patch("plugins.studio.service.threading.Thread"):
+                res = service.generate({"model_type": "example", "batch_size": 2, "seed": 1})
+                self.assertEqual(len(res["jobs"]), 2)
+            cancelled = client.post("/api/jobs/cancel-all")
+            self.assertEqual(cancelled.status_code, 200)
+            self.assertEqual(cancelled.json()["count"], 2)
+            for h in handles:
+                h.cancel.assert_called_once()
+
+            # Restarting StudioService reloads terminal jobs and marks interrupted running jobs as error.
+            (root / ".studio-jobs.json").write_text(json.dumps([
+                {"id": "done1", "model_type": "example", "status": "done", "created_at": 10.0, "outputs": ["a.png"]},
+                {"id": "run1", "model_type": "example", "status": "running", "created_at": 20.0, "outputs": []},
+            ]), encoding="utf-8")
+            restarted = StudioService(session_override=self.session, outputs_dir_override=directory)
+            by_id = {j["id"]: j for j in restarted.list_jobs()}
+            self.assertEqual(by_id["done1"]["status"], "done")
+            self.assertEqual(by_id["run1"]["status"], "error")
+            self.assertEqual(by_id["run1"]["error"], "Interrupted by server restart.")

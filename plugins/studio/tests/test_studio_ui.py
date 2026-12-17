@@ -1964,3 +1964,59 @@ class StudioBrowserTests(TestCase):
             self.assertIn("400 faces", page.locator("#lightbox-details").text_content())
             page.keyboard.press("Escape")
         self.assertFalse(self.errors)
+
+    def test_persistent_queue_recovery_and_cancel_all(self):
+        page = self.page
+        page.locator("#queue-pill").click()
+        page.wait_for_function("document.querySelector('#queue-section') && !$('queue-section').closest('.inspector')?.classList.contains('hidden')")
+
+        # Cancel all stops active jobs cleanly.
+        handles = []
+        done_event = threading.Event()
+        self.addCleanup(done_event.set)
+        def fake_submit(*args, **kwargs):
+            def wait_res():
+                done_event.wait(5)
+                return SimpleNamespace(success=False, generated_files=[], errors=["Cancelled"])
+            h = SimpleNamespace(result=wait_res, cancel=done_event.set)
+            handles.append(h)
+            return h
+        self.session.submit_task.side_effect = fake_submit
+        page.select_option("#batch-select", "2")
+        page.fill("#prompt-input", "Cancel batch test")
+        page.locator("#generate-btn").click()
+        page.wait_for_function("!$('cancel-all-jobs').classList.contains('hidden') && !$('cancel-all-jobs').disabled")
+        with page.expect_response("**/api/jobs/cancel-all") as cancel_res:
+            page.locator("#cancel-all-jobs").click()
+        self.assertEqual(cancel_res.value.status, 200)
+        self.assertEqual(cancel_res.value.json()["count"], 2)
+
+        # Failed postprocess job persists recovery snapshot across page.reload().
+        from postprocessing import catalog
+        img_procs = [{"id": "lanczos", "label": "Lanczos", "description": "Fast resize",
+                      "type": catalog.PROCESS_TYPE_SPATIAL_UPSAMPLING, "media": ["image"], "download_needed": False,
+                      "parameters": [{"name": "multiplier", "type": "number", "enum": [2], "required": True}]}]
+        self.service.list_postprocesses = lambda: {"image": img_procs, "video": [], "error": None}
+        self.enterContext(patch.object(catalog, "find_processes", return_value=img_procs))
+        self.enterContext(patch.object(catalog, "build_process_value", return_value="lanczos2"))
+        self.session.submit_media_postprocessing.return_value = SimpleNamespace(
+            result=lambda: SimpleNamespace(success=False, generated_files=[], errors=["Simulated upscale error"]),
+            cancel=lambda: None,
+        )
+        page.locator(".mode-tab[data-mode='image']").click()
+        page.locator("#image-enhance-menu .menu-trigger").click()
+        page.locator("#image-enhance-menu [data-image-action='upscale']").click()
+        page.wait_for_function("$('upscale-dialog').open")
+        with page.expect_response("**/api/postprocess") as pp_res:
+            page.locator("#upscale-run-btn").click()
+        self.assertEqual(pp_res.value.status, 200)
+        pp_id = pp_res.value.json()["jobs"][0]["id"]
+        page.wait_for_function(f"state.jobs.find(j => j.id === {pp_id!r})?.status === 'error'")
+
+        page.reload()
+        page.wait_for_function("window.state?.schemas.size > 0")
+        page.locator("#queue-pill").click()
+        page.wait_for_function("document.querySelectorAll('#job-list .job-actions button').length >= 2")
+        page.locator("#job-list .job-actions button", has_text="Edit settings").first.click()
+        page.wait_for_function("$('upscale-dialog').open && $('upscale-process').value === 'lanczos'")
+        self.assertFalse(self.errors)

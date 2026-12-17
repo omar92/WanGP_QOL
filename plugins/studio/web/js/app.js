@@ -3,6 +3,7 @@ const STORAGE_MODELS = 'studio.lastModelByMode.v1';
 const STORAGE_THEME = 'studio.theme.v1';
 const STORAGE_PROMPT_HISTORY = 'studio.promptHistory.v1';
 const STORAGE_POSTPROCESS_LAST = 'studio.postprocess.last.v1';
+const STORAGE_JOB_RECOVERY = 'studio.jobRecovery.v1';
 
 const STANDARD_RES = {
   '16:9': { '480p': '832x480', '720p': '1280x720', '1080p': '1920x1088' },
@@ -3271,9 +3272,25 @@ async function openJobResult(job) {
 }
 
 // Jobs / Queue rendering
-// Recovery is scoped to this page. Never substitute another task's current draft.
-const recovery = new Map();
+const recovery = new Map(Object.entries(loadJson(STORAGE_JOB_RECOVERY, {}) || {}));
 const clearedJobs = new Set();
+let jobsLoaded = false;
+
+function saveRecovery() {
+  const entries = [...recovery.entries()].slice(-30);
+  if (entries.length < recovery.size) {
+    recovery.clear();
+    for (const [k, v] of entries) recovery.set(k, v);
+  }
+  saveJson(STORAGE_JOB_RECOVERY, Object.fromEntries(entries));
+}
+
+function recordLocalJobRecovery(jobs, entry) {
+  for (const job of jobs || []) {
+    if (job?.id) recovery.set(job.id, entry);
+  }
+  saveRecovery();
+}
 
 async function queueRequest(snapshot) {
   const result = await api('api/generate', {
@@ -3281,9 +3298,10 @@ async function queueRequest(snapshot) {
   });
   for (const [index, job] of (result.jobs || []).entries()) {
     const seed = job.seed ?? (snapshot.payload.seed >= 0 ? snapshot.payload.seed + index : -1);
-    recovery.set(job.id, {...snapshot, payload:{...snapshot.payload, seed, batch_size:1}});
+    recovery.set(job.id, { kind: 'generate', ...snapshot, payload:{...snapshot.payload, seed, batch_size:1} });
     upsertJob(job);
   }
+  saveRecovery();
   renderJobs();
   if (result.error) toast(result.error, 'error');
   else toast(`Queued ${result.jobs?.length || 1} job(s).`);
@@ -3292,6 +3310,63 @@ async function queueRequest(snapshot) {
 async function recoverGeneration(id, retry, adjustment) {
   const saved = recovery.get(id);
   if (!saved || submitting) return;
+  if (saved.kind === 'postprocess') {
+    if (retry) {
+      submitting = true;
+      try {
+        const res = await api('api/postprocess', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(saved.payload),
+        });
+        recordLocalJobRecovery(res.jobs, saved);
+        for (const job of res.jobs || []) upsertJob(job);
+        toast('Post-process queued.');
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        submitting = false;
+      }
+      return;
+    }
+    return openUpscaleDialog(saved.item, saved.preset, saved.action || 'upscale');
+  }
+  if (saved.kind === 'cut') {
+    if (retry) {
+      submitting = true;
+      try {
+        const res = await api('api/video/cut', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(saved.payload),
+        });
+        recordLocalJobRecovery(res.jobs, saved);
+        for (const job of res.jobs || []) upsertJob(job);
+        toast('Video cut queued.');
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        submitting = false;
+      }
+      return;
+    }
+    return openCut(saved.item, saved.payload);
+  }
+  if (saved.kind === 'export') {
+    if (retry) {
+      submitting = true;
+      try {
+        const res = await api('api/video/export', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(saved.payload),
+        });
+        recordLocalJobRecovery(res.jobs, saved);
+        for (const job of res.jobs || []) upsertJob(job);
+        toast('Export queued.');
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        submitting = false;
+      }
+      return;
+    }
+    return openExport(saved.item, saved.payload);
+  }
   const {payload, mode, draft, preset, tuning, overrides} = saved;
   submitting = true;
   try {
@@ -3334,11 +3409,28 @@ async function recoverGeneration(id, retry, adjustment) {
   }
 }
 
+$('cancel-all-jobs').onclick = async () => {
+  const btn = $('cancel-all-jobs');
+  btn.disabled = true;
+  try {
+    const res = await api('api/jobs/cancel-all', { method: 'POST' });
+    if (Array.isArray(res.jobs)) {
+      state.jobs = reconcileJobs(res.jobs, new Map(state.jobs.map(j => [j.id, j])), pendingPreviews);
+      renderJobs();
+    }
+    toast(res.count ? `Cancelled ${res.count} job(s).` : 'No active jobs to cancel.');
+  } catch (err) {
+    toast(err.message, 'error');
+    renderJobs();
+  }
+};
+
 $('clear-finished').onclick = () => {
   for (const job of state.jobs.filter(j => !isActiveJob(j) && !j.soundtrack_ready)) {
     clearedJobs.add(job.id);
     recovery.delete(job.id);
   }
+  saveRecovery();
   renderJobs();
 };
 
@@ -3357,6 +3449,9 @@ function renderJobs() {
   const list = $('job-list');
   list.innerHTML = '';
   const finished = state.jobs.filter(j => !isActiveJob(j) && !clearedJobs.has(j.id));
+  const cancelAllBtn = $('cancel-all-jobs');
+  cancelAllBtn.classList.toggle('hidden', activeCount === 0);
+  cancelAllBtn.disabled = !active.some(j => j.status !== 'cancelling');
   $('clear-finished').disabled = !finished.some(j => !j.soundtrack_ready);
   $('sound-last').classList.toggle('hidden', !finished.some(j => j.soundtrack_ready));
   if (!active.length && !finished.length) {
@@ -3364,8 +3459,17 @@ function renderJobs() {
     return;
   }
   const recent = finished.filter((j,i) => i < 8 || j.soundtrack_ready);
-  const retained = new Set([...active, ...recent].map(job => job.id));
-  for (const id of recovery.keys()) if (!retained.has(id)) recovery.delete(id);
+  if (jobsLoaded) {
+    const retained = new Set([...active, ...recent].map(job => job.id));
+    let pruned = false;
+    for (const id of [...recovery.keys()]) {
+      if (!retained.has(id)) {
+        recovery.delete(id);
+        pruned = true;
+      }
+    }
+    if (pruned) saveRecovery();
+  }
   for (const job of [...active, ...recent]) {
     const card = document.createElement('div');
     card.className = 'job-card';
@@ -3400,6 +3504,7 @@ function renderJobs() {
         e.stopPropagation();
         clearedJobs.add(job.id);
         recovery.delete(job.id);
+        saveRecovery();
         renderJobs();
       });
       card.querySelector('.job-head').appendChild(dismissBtn);
@@ -3433,10 +3538,10 @@ function renderJobs() {
       row.className = 'job-actions';
       const actions = [['Edit settings', false], ['Retry', true]];
       const saved = recovery.get(job.id);
-      if (/out of memory|oom|cuda|vram|allocation|memory|too large|exceeds/i.test(job.error || job.status_text)) {
+      if (saved?.draft && /out of memory|oom|cuda|vram|allocation|memory|too large|exceeds/i.test(job.error || job.status_text)) {
         if (saved.draft.upscale && !saved.draft.upscale['upscale-tiled'])
           actions.push(['Enable tiled upscale', false, 'tile']);
-        else if (saved.draft.values['res-tier-select'] === '1080p')
+        else if (saved.draft.values?.['res-tier-select'] === '1080p')
           actions.push(['Switch to 720p', false, '720p']);
       }
       for (const [label, retry, adjustment] of actions) {
@@ -3980,6 +4085,7 @@ function connectEvents() {
       const data = await api('api/jobs');
       if (ws.readyState !== WebSocket.OPEN) return;
       state.jobs = reconcileJobs(data.jobs, before, pendingPreviews);
+      jobsLoaded = true;
       renderJobs();
       if (reconnected) refreshGallery();
     } catch {
@@ -7805,6 +7911,7 @@ function openMediaEditor(item, info, recipe) {
       if ($('lightbox').open) $('lightbox').close();
       if (video) {
         const job=result.jobs[0];
+        recordLocalJobRecovery(result.jobs, { kind: 'cut', payload: spec, item: { path: item.path, revision: item.revision, name: item.name, kind: item.kind } });
         if (next) cutDestinations.set(job.id,next);
         upsertJob(job);
         const known=state.jobs.find(j=>j.id===job.id);
@@ -8049,7 +8156,9 @@ async function openExport(item, recipe) {
       e.preventDefault();
       run.disabled = true;
       try {
-        const result = await send('export',{preset:select.value,quality:quality.disabled ? null : Number(quality.value)||null});
+        const expSettings = { preset:select.value, quality:quality.disabled ? null : Number(quality.value)||null };
+        const result = await send('export', expSettings);
+        recordLocalJobRecovery(result.jobs, { kind: 'export', payload: { path: item.path, revision: item.revision, ...expSettings }, item: { path: item.path, revision: item.revision, name: item.name, kind: item.kind } });
         for (const job of result.jobs) upsertJob(job);
         dialog.close();
         if ($('lightbox').open) $('lightbox').close();
@@ -8476,6 +8585,7 @@ async function continueFromHere(item, fromLightbox, atEnd) {
       rotate:0, flip:false, audio:Boolean(info.audio?.length)};
     const result = await api('api/video/cut', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(spec)});
     const job = result.jobs[0];
+    recordLocalJobRecovery(result.jobs, { kind: 'cut', payload: spec, item: { path: item.path, revision: item.revision, name: item.name, kind: item.kind } });
     cutDestinations.set(job.id, 'extend');
     upsertJob(job);
     const known = state.jobs.find(j => j.id === job.id);
@@ -8970,21 +9080,29 @@ function setupUpscaleDialog() {
         if (upscaleTarget !== target || !$('upscale-dialog').open) return;
         (params[name] ??= []).push(uploaded.path);
       }
+      const ppPayload = {
+        path: target.path,
+        revision: target.revision,
+        process_id: processId,
+        parameters: params,
+        ...(secondary ? {secondary} : {}),
+      };
       const res = await api('api/postprocess', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          path: target.path,
-          revision: target.revision,
-          process_id: processId,
-          parameters: params,
-          ...(secondary ? {secondary} : {}),
-        }),
+        body: JSON.stringify(ppPayload),
       });
       const last = loadJson(STORAGE_POSTPROCESS_LAST, {});
       last[key] = { processId, parameters: params };
       if (secondary) last['video_' + second.type] = {processId:second.id,parameters:secondary.parameters};
       saveJson(STORAGE_POSTPROCESS_LAST, last);
+      recordLocalJobRecovery(res.jobs, {
+        kind: 'postprocess',
+        payload: ppPayload,
+        item: { path: target.path, revision: target.revision, name: target.name, kind: target.kind, dimensions: target.dimensions, fps: target.fps, duration_s: target.duration_s, codec: target.codec, audio_codec: target.audio_codec, size: target.size },
+        action: key === 'video_temporal_upsampling' ? 'interpolate' : 'upscale',
+        preset: { processId, parameters: params, ...(secondary ? { secondary } : {}) },
+      });
       for (const job of res.jobs || []) upsertJob(job);
       $('upscale-dialog').close();
       if ($('lightbox').open) $('lightbox').close();

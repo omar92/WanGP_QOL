@@ -239,6 +239,10 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
     def jobs():
         return {"jobs": service.list_jobs()}
 
+    @app.post("/api/jobs/cancel-all")
+    def cancel_all_jobs():
+        return service.cancel_all_jobs()
+
     @app.post("/api/jobs/{job_id}/cancel")
     def cancel_job(job_id: str):
         try:

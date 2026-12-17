@@ -4,6 +4,14 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.52.0 (2026-12-17)
+
+- Persistent Queue recovery, `Cancel all` & stale temp sweep (`service.py`, `api.py`, `web/index.html`, `web/js/app.js`):
+  - Added `.studio-jobs.json` job history persistence across server restarts (marking interrupted `queued`/`running`/`cancelling` jobs as `error` with `"Interrupted by server restart."`) and automatic startup cleanup of stale `.studio-*` / `studioTile_*` / `studioOutpaint_*` / `studioSound_*` temp directories (`_sweep_stale_temp_dirs`).
+  - Added `cancel_all_jobs()`, `POST /api/jobs/cancel-all`, and the Queue header **Cancel all** button to stop all active jobs at once.
+  - Persisted job recovery snapshots in `localStorage` (`studio.jobRecovery.v1`, guarded until `api/jobs` hydrates) so **Retry** and **Edit settings** survive page reloads, and extended recovery to `postprocess`, `cut`, and `export` jobs alongside generation jobs.
+  - Added backend (`test_queue_persistence_cancel_all_and_temp_sweep`) and Playwright (`test_persistent_queue_recovery_and_cancel_all`) regressions under simulated sessions.
+
 ## v0.51.0 (2026-12-17)
 
 - 3D gallery preview, paired sidecar management & trash cleanup (`service.py`, `api.py`, `web/js/app.js`, `web/css/studio.css`):
