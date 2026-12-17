@@ -7,7 +7,7 @@ import json
 import shutil
 
 from shared.utils.media_settings import has_wangp_settings, read_media_settings
-from .video import render_copy
+from .video import publish_file, render_copy
 
 
 class SoundtrackJob:
@@ -85,7 +85,7 @@ class SoundtrackJob:
                      "-map", "0:V:0", "-map", "[mix]"]
         else:
             args += ["-map", "0:V:0", "-map", "1:a:0"]
-        codec = ["-c:v", "copy"] if self.meta["codec"] == "h264" else [
+        codec = ["-c:v", "copy"] if self.meta.get("codec") == "h264" else [
             "-c:v", "libx264", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p", "-crf", "18"]
         render_copy(self.ffmpeg, args + codec + [
             "-map_metadata", "-1", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
@@ -107,9 +107,9 @@ class SoundtrackJob:
                 temp.write_text(json.dumps(values), encoding="utf-8")
                 if not has_wangp_settings(read_media_settings(str(staged), kind)):
                     raise ValueError("Cannot verify soundtrack metadata.")
-                sidecar.hardlink_to(temp)
+                publish_file(temp, sidecar)
                 linked = True
-            destination.hardlink_to(staged)
+            publish_file(staged, destination)
             try:
                 save_sources(destination, sources)
             except Exception:

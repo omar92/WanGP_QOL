@@ -114,8 +114,19 @@ async function api(path, opts = {}) {
 }
 
 function toast(message, kind = 'info', actions = []) {
+  const stack = $('toast-stack');
   const el = document.createElement('div');
   el.className = `toast ${kind === 'error' ? 'error' : ''}`;
+  const removeToast = () => {
+    el.remove();
+    if (!stack.childElementCount && typeof stack.hidePopover === 'function') {
+      try {
+        if (stack.matches(':popover-open')) stack.hidePopover();
+      } catch {
+        // ignore if popover is not open
+      }
+    }
+  };
   const text = document.createElement('span');
   text.textContent = message;
   el.appendChild(text);
@@ -128,20 +139,28 @@ function toast(message, kind = 'info', actions = []) {
       btn.className = 'small-btn toast-btn';
       btn.textContent = action.label;
       btn.addEventListener('click', () => {
-        el.remove();
+        removeToast();
         action.onClick?.();
       });
       row.appendChild(btn);
     }
     el.appendChild(row);
   }
-  $('toast-stack').appendChild(el);
+  stack.appendChild(el);
+  if (typeof stack.showPopover === 'function') {
+    try {
+      if (stack.matches(':popover-open')) stack.hidePopover();
+      stack.showPopover();
+    } catch {
+      // ignore if popover API is unsupported
+    }
+  }
   const ttl = actions.length ? 6800 : 4200;
-  let timer = setTimeout(() => el.remove(), ttl);
+  let timer = setTimeout(removeToast, ttl);
   el.addEventListener('mouseenter', () => clearTimeout(timer));
   el.addEventListener('mouseleave', () => {
     clearTimeout(timer);
-    timer = setTimeout(() => el.remove(), 2400);
+    timer = setTimeout(removeToast, 2400);
   });
   return el;
 }
@@ -647,12 +666,25 @@ function updateMentionBadgesAndHighlight() {
   }
   if (!statusEl) return;
   if (enabled && mentions.length && !modelSupportsRefs) {
-    statusEl.replaceChildren();
-    const tokens = [...new Set(mentions.map(m => `@Image${m.index}`))].join(', ');
+    const tokens = [...new Set(mentions.map(m => `@Image${m.index}`))];
     const modelLabel = getActiveModelRecord()?.name || 'Selected model';
-    const msg = document.createElement('span');
-    msg.textContent = `Broken mention${mentions.length > 1 ? 's' : ''}: ${modelLabel} does not accept reference images (${tokens} will not be resolved)`;
-    statusEl.append(msg);
+    const text = `Broken mention${mentions.length > 1 ? 's' : ''}: ${modelLabel} does not accept reference images (${tokens.join(', ')} will not be resolved)`;
+    const sig = `nomodel|${text}|${tokens.join(',')}`;
+    if (statusEl.dataset.sig !== sig) {
+      statusEl.dataset.sig = sig;
+      statusEl.replaceChildren();
+      const msg = document.createElement('span');
+      msg.textContent = text;
+      statusEl.append(msg);
+      for (const token of tokens) {
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'small-btn';
+        remove.textContent = 'Remove ' + token;
+        remove.onclick = () => removeToken(token);
+        statusEl.append(remove);
+      }
+    }
     statusEl.classList.remove('hidden');
     return;
   }
@@ -660,20 +692,30 @@ function updateMentionBadgesAndHighlight() {
   const unmentioned = (enabled && mentions.length && !dismissedUnmentioned)
     ? refs.map((r, i) => ({ r, pos: i + 1 })).filter(({ r, pos }) => !isRefPinned(pos - 1) && r.path && !counts.has(pos)).map(({ pos }) => `@Image${pos}`)
     : [];
-  statusEl.replaceChildren();
   if (!broken.length && !unmentioned.length && !counts.size) {
+    delete statusEl.dataset.sig;
+    statusEl.replaceChildren();
     statusEl.classList.add('hidden');
     return;
   }
-  const msg = document.createElement('span');
   const parts = [];
   if (!broken.length && counts.size) parts.push(counts.size + (counts.size === 1 ? ' reference used' : ' references used') + ' · All mentions linked');
   if (broken.length) parts.push(`Broken mention${broken.length > 1 ? 's' : ''}: ${broken.join(', ')} not attached`);
   if (unmentioned.length) parts.push(`Unmentioned reference${unmentioned.length > 1 ? 's' : ''}: ${unmentioned.join(', ')}`);
-  msg.textContent = parts.join(' · ');
+  const text = parts.join(' · ');
+  const sig = `status|${text}|${broken.join(',')}|${unmentioned.length}`;
+  if (statusEl.dataset.sig === sig) {
+    statusEl.classList.remove('hidden');
+    return;
+  }
+  statusEl.dataset.sig = sig;
+  statusEl.replaceChildren();
+  const msg = document.createElement('span');
+  msg.textContent = text;
   statusEl.append(msg);
   for (const token of broken) {
     const remove = document.createElement('button');
+    remove.type = 'button';
     remove.className = 'small-btn';
     remove.textContent = 'Remove ' + token;
     remove.onclick = () => removeToken(token);
@@ -1677,7 +1719,10 @@ function renderAttachmentChips() {
         if (isReorder) {
           const from = Number(dt.getData('application/x-studio-index'));
           const to = state.attachments.image_refs.indexOf(card.attachment);
-          moveReferenceCard(from, to);
+          const after = card.dataset.insertAfter === '1';
+          const dest = after ? to + 1 : to;
+          const finalTo = from < dest ? dest - 1 : dest;
+          moveReferenceCard(from, finalTo);
         } else if (isGallery) {
           const gPath = dt.getData('application/x-studio-gallery');
           const item = state.gallery.find(media => media.path === gPath);
@@ -2033,7 +2078,7 @@ function renderInspectorModel(schema) {
       const curMap = { ...(state.overridesByModel[tuningKey()] || {}) };
       if (nextVal === base || (Number.isNaN(nextVal) && field.type !== 'string')) {
         delete curMap[field.key];
-        if (Number.isNaN(nextVal)) input.value = base;
+        if (Number.isNaN(nextVal)) input.value = base == null ? '' : String(base);
         wrap.classList.remove('modified');
       } else {
         curMap[field.key] = nextVal;
@@ -2254,8 +2299,8 @@ function renderModelPickerList() {
       if (editKind()) {
         card.disabled = !compatible;
         if (compatible) {
-          badges.push('<span class="badge">' + model.editor.limit + ' images max</span>');
-          badges.push('<span class="badge">' + (model.upscale_limits.pixels / 1e6).toFixed(2) + ' MP</span>');
+          if (model.editor?.limit) badges.push('<span class="badge">' + model.editor.limit + ' images max</span>');
+          if (model.upscale_limits?.pixels) badges.push('<span class="badge">' + (model.upscale_limits.pixels / 1e6).toFixed(2) + ' MP</span>');
         }
       }
       if (isUpscale()) {
@@ -2268,7 +2313,7 @@ function renderModelPickerList() {
             limits.height && 'H ≤ ' + limits.height,
           ].filter(Boolean).join(' · ');
           if (budget) badges.push('<span class="badge">' + escapeHtml(budget) + '</span>');
-          badges.push('<span class="badge">' + (model.upscale_route.includes('G') ? 'Denoising' : 'Prompt guidance') + '</span>');
+          badges.push('<span class="badge">' + ((model.upscale_route || '').includes('G') ? 'Denoising' : 'Prompt guidance') + '</span>');
           const dims = upscaleDimensions.get(state.attachments.image_guide?.path);
           if (dims) {
             const block = model.vae_block_size;
@@ -2357,6 +2402,18 @@ function renderModelPickerList() {
 // Gallery & Lightbox
 let previewItem;
 let compareItem;
+function canCompareItem(item) {
+  return Boolean(item && ['image', 'video'].includes(item.kind));
+}
+function releaseMediaElements(container) {
+  if (!container) return;
+  for (const el of container.querySelectorAll('video, audio')) {
+    el.pause();
+    el.removeAttribute('src');
+    el.removeAttribute('poster');
+    el.load();
+  }
+}
 function isLivePreviewVisible() {
   return !$('live-preview').classList.contains('hidden') || !$('live-preview-video').classList.contains('hidden');
 }
@@ -2385,7 +2442,7 @@ function renderLivePreview() {
   document.querySelectorAll('.image-actions .video-only').forEach(button => {
     button.classList.toggle('hidden', kind !== 'video');
   });
-  if (kind !== 'video') closeActionMenus();
+  if (job) closeActionMenus();
   document.querySelectorAll('.image-actions .restore-image, .image-actions .delete-image').forEach(button => {
     button.classList.toggle('hidden', !!job || !previewItem);
   });
@@ -2397,7 +2454,8 @@ function renderLivePreview() {
   }
   $('preview-video-info').textContent = job ? '' : videoSummary(previewItem);
   $('preview-title').textContent = job ? `${job.phase === 'tiles' ? job.status_text : 'Generating'} · ${job.progress}%` : 'Preview';
-  $('inspect').disabled = $('compare').disabled = !!job || !previewItem;
+  $('inspect').disabled = !!job || !previewItem;
+  $('compare').disabled = !!job || (!compareItem && !canCompareItem(previewItem));
   updateView();
   if (!showVideo && liveVideo.hasAttribute('src')) {
     liveVideo.pause();
@@ -2419,7 +2477,9 @@ function renderLivePreview() {
 }
 
 function preview(item) {
+  const changedItem = previewItem?.path !== item?.path;
   previewItem = item;
+  if (changedItem) closeActionMenus();
   if (videoCompareController) {
     videoCompareController.destroy();
     videoCompareController = null;
@@ -2427,11 +2487,12 @@ function preview(item) {
   const panel = $('preview');
   resetComparison();
   $('divider').value = '50';
+  releaseMediaElements(panel);
   panel.replaceChildren();
   panel.classList.remove('wiping');
   fitView();
   renderLivePreview();
-  $('compare').disabled = isLivePreviewVisible() || (!compareItem && !item);
+  $('compare').disabled = isLivePreviewVisible() || (!compareItem && !canCompareItem(item));
   $('compare').textContent = compareItem ? 'Exit comparison' : 'Compare with another…';
   if (!item) {
     panel.textContent = state.gallery.length ? 'No matching media' : 'Your preview will appear here';
@@ -2446,8 +2507,8 @@ function preview(item) {
     const element = document.createElement(kind || 'a');
     if (kind) {
       element.src = url;
-      element.controls = true;
-      element.alt = source.name;
+      if (kind === 'audio' || kind === 'video') element.controls = true;
+      if (kind === 'img') element.alt = source.name;
     } else {
       element.href = url + '&download=1';
       element.textContent = source.name;
@@ -2631,9 +2692,11 @@ function toggleCardSelection(item, { range = false } = {}) {
 
 function closeCardContextMenu() {
   const menu = $('card-context-menu');
-  if (!menu) return;
+  if (!menu) return false;
+  const wasOpen = !menu.classList.contains('hidden');
   menu.classList.add('hidden');
   menu.replaceChildren();
+  return wasOpen;
 }
 
 function openCardContextMenu(item, x, y) {
@@ -2651,11 +2714,6 @@ function openCardContextMenu(item, x, y) {
       saveJson('studio.starred', [...starred]);
       if (previewItem?.path === item.path) $('star-result').textContent = starred.has(item.path) ? '★' : '☆';
       renderGallery();
-    }},
-    { label: compareItem?.path === item.path ? 'Exit comparison' : 'Compare with another\u2026', fn: () => {
-      if (compareItem?.path === item.path) { compareItem = null; preview(previewItem || item); }
-      else if (!previewItem || previewItem.path === item.path) { compareItem = item; preview(item); }
-      else { compareItem = item; preview(previewItem); }
     }},
     { label: 'Copy prompt', disabled: !item.settings?.prompt, fn: () => {
       navigator.clipboard.writeText(item.settings.prompt).then(() => toast('Prompt copied.'));
@@ -2714,7 +2772,7 @@ function openCardContextMenu(item, x, y) {
     { label: 'Load with new seed', disabled: !item.settings?.model_type, fn: () => imageAction(null, true, item) },
     { label: 'Load prompt + seed', disabled: !canRemix, fn: () => reusePromptAndSeed(item) },
     { head: 'Compare' },
-    { label: 'Compare with another\u2026', fn: () => {
+    { label: compareItem?.path === item.path ? 'Exit comparison' : 'Compare with another\u2026', disabled: compareItem?.path !== item.path && !canCompareItem(item), fn: () => {
       if (compareItem?.path === item.path) { compareItem = null; preview(previewItem || item); }
       else if (!previewItem || previewItem.path === item.path) { compareItem = item; preview(item); }
       else { compareItem = item; preview(previewItem); }
@@ -2934,6 +2992,7 @@ function renderGallery() {
     cmpBtn.className = 'card-quick-btn' + (isCompared ? ' active' : '');
     cmpBtn.title = isCompared ? 'Exit comparison' : 'Compare';
     cmpBtn.setAttribute('aria-label', cmpBtn.title);
+    cmpBtn.disabled = !isCompared && !canCompareItem(item);
     cmpBtn.textContent = '⇔';
     cmpBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -3082,10 +3141,12 @@ function openLightbox(item) {
   $('lb-star-btn').textContent = isStarred ? '★' : '☆';
   $('lb-star-btn').classList.toggle('is-starred', isStarred);
   $('lb-compare-btn').textContent = compareItem?.path === item.path ? 'Exit compare' : 'Compare';
+  $('lb-compare-btn').disabled = !compareItem && !canCompareItem(item);
   const url = `api/file?path=${encodeURIComponent(item.path)}`;
   $('lb-video-info').textContent = videoSummary(item);
   $('lightbox-title').textContent = item.name;
   const media = $('lightbox-media');
+  releaseMediaElements(media);
   media.innerHTML = '';
   if (item.kind === 'video') {
     const v = document.createElement('video');
@@ -3515,7 +3576,7 @@ function generationPayload() {
     if (keepRaw) payload.keep_frames_video_source = parseInt(keepRaw, 10);
   } else if (taskName === 'Edit a video') {
     if ($('video-edit-mode').value) payload.video_edit_mode = $('video-edit-mode').value;
-    payload.denoising_strength = parseFloat($('video-edit-strength').value || '0.75');
+    if ($('video-edit-mode').value.includes('G')) payload.denoising_strength = parseFloat($('video-edit-strength').value || '0.75');
   } else if (taskName === 'Edit with references' && !payload.reference_mode) {
     const mode = $('image-framing').value === 'manual' ? 'I' : 'KI';
     if (getActiveModelRecord().image_reference_modes?.includes(mode)) payload.reference_mode = mode;
@@ -3572,7 +3633,7 @@ function syncSongTools() {
   const tokens = $('music-style').value.toLowerCase().split(',').map(t => t.trim());
   for (const button of $('song-chips').querySelectorAll('button'))
     button.setAttribute('aria-pressed', tokens.includes(button.value.toLowerCase()));
-  $('song-write').disabled = enhancing || !$('song-idea').value.trim();
+  $('song-write').disabled = enhancing || !state.schemas.has(state.activeModel) || !$('song-idea').value.trim();
 }
 function initSongTools() {
   const style = $('music-style'), lyrics = $('prompt-input'), idea = $('song-idea');
@@ -3611,6 +3672,7 @@ function initSongTools() {
   style.addEventListener('input', syncSongTools);
   idea.oninput = syncSongTools;
   $('song-write').onclick = async () => {
+    if (!state.schemas.has(state.activeModel)) return;
     const original = idea.value, revision = draftRevision;
     const signature = JSON.stringify(generationPayload());
     const {prompt_parts, prompt_raw, ...request} = JSON.parse(signature);
@@ -3623,8 +3685,8 @@ function initSongTools() {
         body:JSON.stringify({...request, prompt:original.trim(), song_draft:true})});
       if (original !== idea.value || revision !== draftRevision || signature !== JSON.stringify(generationPayload()))
         return toast('Draft changed. Try writing again.');
-      set(style, song.alt_prompt);
-      set(lyrics, song.prompt);
+      set(style, song.alt_prompt ?? '');
+      set(lyrics, song.prompt ?? '');
       saveDraft();
     } catch (error) { toast(error.message); }
     finally {
@@ -3880,18 +3942,22 @@ function reconcileJobs(incoming, before, previews) {
   return [...jobs.values()].sort((a, b) => b.created_at - a.created_at);
 }
 
+let wsConnectedOnce = false;
 function connectEvents() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const basePath = location.pathname.endsWith('/') ? location.pathname : `${location.pathname}/`;
   const ws = new WebSocket(`${proto}//${location.host}${basePath}api/events`);
   let pendingPreviews = new Map();
   ws.addEventListener('open', async () => {
+    const reconnected = wsConnectedOnce;
+    wsConnectedOnce = true;
     const before = new Map(state.jobs.map(job => [job.id, job]));
     try {
       const data = await api('api/jobs');
       if (ws.readyState !== WebSocket.OPEN) return;
       state.jobs = reconcileJobs(data.jobs, before, pendingPreviews);
       renderJobs();
+      if (reconnected) refreshGallery();
     } catch {
       ws.close(); // Retry the snapshot on a new connection.
     } finally {
@@ -3942,6 +4008,7 @@ function saveTuning() {
 function removeGalleryImage(path) {
   if (state.lightboxItem?.path === path) $('lightbox').close();
   if (compareItem?.path === path) compareItem = null;
+  state.selectedPaths.delete(path);
   if (starred.delete(path)) saveJson('studio.starred', [...starred]);
   for (const ref of state.attachments.image_refs) {
     if (ref.path === path) {
@@ -3960,14 +4027,22 @@ function removeGalleryImage(path) {
     renderReadout();
     saveDraft();
   }
+  const existed = state.gallery.some(item => item.path === path);
   state.gallery = state.gallery.filter(item => item.path !== path);
+  if (existed) {
+    if (state.galleryTotal > 0) state.galleryTotal -= 1;
+    if (state.galleryFilteredTotal > 0) state.galleryFilteredTotal -= 1;
+  }
   renderGallery();
 }
 
 async function restoreSettings(saved, item) {
-  if (saved.task === soundtrackTask && saved.attachments.video_source) {
-    saved.attachments.video_source.soundMode = saved.soundtrack_mode;
-    saved.attachments.video_source.soundVolume = saved.soundtrack_volume;
+  const savedAttachments = saved.attachments || {};
+  const savedFields = saved.fields || {};
+  const savedLoras = Array.isArray(saved.loras) ? saved.loras : [];
+  if (saved.task === soundtrackTask && savedAttachments.video_source) {
+    savedAttachments.video_source.soundMode = saved.soundtrack_mode;
+    savedAttachments.video_source.soundVolume = saved.soundtrack_volume;
   }
   const model = state.models.find(m => m.model_type === saved.model_type);
   if (!model) throw new Error('The saved model is unavailable.');
@@ -4024,22 +4099,34 @@ async function restoreSettings(saved, item) {
     }
   }
   const overrides = {};
-  for (const field of schema.fields) {
-    if (!sliderOwns(field.key) && saved.fields[field.key] != null) overrides[field.key] = saved.fields[field.key];
+  for (const field of schema.fields || []) {
+    if (!sliderOwns(field.key) && savedFields[field.key] != null) overrides[field.key] = savedFields[field.key];
   }
   state.overridesByModel[model.model_type] = overrides;
   saveJson(STORAGE_OVERRIDES, state.overridesByModel);
-  const restored = { model: model.model_type, controls: saved.controls, referenceMode: saved.reference_mode };
+  const restored = { model: model.model_type, controls: saved.controls || {}, referenceMode: saved.reference_mode };
   if (targetMode === 'video') {
     restored.frames = saved.video_length;
     restored.duration = saved.duration_s;
   }
-  if (saved.attachments.image_refs?.length || ['Edit with references', 'Reference to video', 'Remake a video', 'Image to 3D'].includes(saved.task)) {
-    if (!saved.attachments.image_refs?.length) saved.attachments.image_refs = [{ missing: true, name: '' }];
-    if (saved.attachments.image_refs.some(ref => ref.missing)) {
+  const refsList = Array.isArray(savedAttachments.image_refs) ? savedAttachments.image_refs : [];
+  if (refsList.length || ['Edit with references', 'Reference to video', 'Remake a video', 'Image to 3D'].includes(saved.task)) {
+    const nextRefs = refsList.length ? refsList : [{ missing: true, name: '' }];
+    savedAttachments.image_refs = nextRefs;
+    if (nextRefs.some(ref => ref.missing)) {
       restored.source = { path: item.path, revision: item.revision };
     }
   }
+  const audioValues = { ...values };
+  if (saved.audio_scale != null) audioValues['audio-strength'] = saved.audio_scale;
+  if (saved.duration_s != null) audioValues['audio-duration'] = saved.duration_s;
+  const restoredAudio = {
+    model: saved.model_type,
+    flags: saved.audio_prompt_type,
+    mode: saved.model_mode,
+    negative: saved.negative_prompt != null,
+    values: audioValues,
+  };
   await setMode(targetMode, saved.task, {
     upscale: saved.task === 'AI Upscale' ? {
       'upscale-scale': [...$('upscale-scale').options].some(o => o.value === String(saved.upscale_scale))
@@ -4050,17 +4137,22 @@ async function restoreSettings(saved, item) {
       'upscale-tiled': saved.upscale_tiled,
       ...Object.fromEntries(preserveKeys.map(key => ['upscale-' + key, saved.upscale_preserve?.includes(key)])),
     } : undefined,
-    audio:{model:saved.model_type, flags:saved.audio_prompt_type, mode:saved.model_mode, negative:saved.negative_prompt != null, values:{...values, "audio-strength":saved.audio_scale, "audio-duration":saved.duration_s}},
-    customInstructions:saved.prompt_parts?.custom ?? !!saved.prompt, values, restored, outpaintMode: restoredOutpaintMode, attachments: { image_refs: [], ...saved.attachments },
+    audio: restoredAudio,
+    customInstructions: saved.prompt_parts?.custom ?? !!saved.prompt,
+    values,
+    restored,
+    outpaintMode: restoredOutpaintMode,
+    attachments: { image_refs: [], ...savedAttachments },
   });
   state.presetId = '';
   patch = presetBase(defaultProfile);
   patch.prompts.prompt = saved.prompt_parts?.preset || "";
-  state.loras = saved.loras.filter(lora => schema.loras.includes(lora.file));
+  if (model.audio_controls) initAudio(schema, defaultProfile, restoredAudio);
+  state.loras = savedLoras.filter(lora => (schema.loras || []).includes(lora.file));
   saveTuning();
   renderInspectorModel(schema);
   renderActiveModelBar();
-  const missing = saved.loras.filter(lora => !schema.loras.includes(lora.file));
+  const missing = savedLoras.filter(lora => !(schema.loras || []).includes(lora.file));
   const notices = [saved.variation ? 'Variation ready · Press Generate to use a random seed' : 'Settings restored'];
   if (needsRes && saved.resolution && resolution !== saved.resolution) notices.push('Using fallback size ' + resolution);
   if (missing.length) notices.push('Missing LoRAs: ' + missing.map(l => l.file).join(', '));
@@ -4196,14 +4288,26 @@ function bindEvents() {
   };
   $('compare').onclick = () => {
     closeActionMenus();
+    if (!compareItem && !canCompareItem(previewItem)) {
+      return toast('Comparison is only supported for image and video results.');
+    }
     compareItem = compareItem ? null : previewItem;
     if (compareItem) toast('Choose a second result below.');
     preview(previewItem);
   };
+  $('lightbox').addEventListener('cancel', (e) => {
+    const openTrigger = $('lightbox').querySelector('.action-menu .menu-trigger[aria-expanded="true"]');
+    if (openTrigger) {
+      e.preventDefault();
+      closeActionMenus();
+      openTrigger.focus();
+    }
+  });
   $('lightbox').onclose = () => {
     const video = $('lightbox-media').querySelector('video');
-    const preview = [...$('preview').querySelectorAll('video')].at(-1);
-    if (video && preview && state.lightboxItem?.path === previewItem?.path) preview.currentTime = video.currentTime;
+    const previewEl = [...$('preview').querySelectorAll('video')].at(-1);
+    if (video && previewEl && state.lightboxItem?.path === previewItem?.path) previewEl.currentTime = video.currentTime;
+    releaseMediaElements($('lightbox-media'));
     $('lightbox-media').replaceChildren();
   };
   $('upscale-controls').oninput = event => {
@@ -4620,8 +4724,11 @@ function showInspect(open) {
 }
 
 function mediaSize(media, item) {
-  const [w,h] = (item?.dimensions || '').split('x').map(Number);
-  return [media.naturalWidth || media.videoWidth || w, media.naturalHeight || media.videoHeight || h];
+  const [w, h] = (item?.dimensions || '').split('x').map(Number);
+  return [
+    media.naturalWidth || media.videoWidth || (Number.isFinite(w) ? w : 0) || 0,
+    media.naturalHeight || media.videoHeight || (Number.isFinite(h) ? h : 0) || 0,
+  ];
 }
 
 // The outer image defines the coordinate system. Undo the crop's rotation
@@ -4651,7 +4758,7 @@ function layoutPair(frames, sizes, geometry, mode) {
     const rotate = inner ? geometry.rotate : 0;
     const flip = inner && geometry.flip;
     const [x,y,w,h] = inner ? rect : [0,0,geometry?.w || cw,geometry?.h || ch];
-    const fit = Math.min(W/cw, H/ch);
+    const fit = cw > 0 && ch > 0 ? Math.min(W/cw, H/ch) : 1;
     // Keep the same point centered when switching layouts or fullscreen.
     const previous = frame._projection?.canvasFit;
     if (previous > 0 && fit > 0 && Number.isFinite(fit) && fit !== previous) {
@@ -4675,7 +4782,11 @@ function layoutPair(frames, sizes, geometry, mode) {
     frame.dataset.label = i ? 'B' : 'A';
     frame.classList.toggle('front', i === (swapped !== blinking ? 0 : 1));
     frame._clip = overlap && !inner ? [rect[0]/w,rect[1]/h,rect[2]/w,rect[3]/h] : null;
-    frame._projection = {rotate,flip,project,canvasFit:fit,fit:project ? width/sizes[i][0] : Math.min(W/sizes[i][0],H/sizes[i][1])};
+    const [sw, sh] = sizes[i];
+    const baseFit = project
+      ? (sw > 0 ? width / sw : 1)
+      : (sw > 0 && sh > 0 ? Math.min(W / sw, H / sh) : 1);
+    frame._projection = {rotate, flip, project, canvasFit: fit, fit: Number.isFinite(baseFit) && baseFit > 0 ? baseFit : 1};
   });
 }
 
@@ -4828,8 +4939,7 @@ function syncVideoPair(v1, v2) {
       if (!dst.paused) return updateBar();
       const srcDur = Number.isFinite(src.duration) && src.duration > 0 ? src.duration : 0;
       if ((src.ended || (srcDur && src.currentTime >= srcDur - 0.05)) && dst.ended) {
-        setVideoTime(src, 0);
-        setVideoTime(dst, 0);
+        rewind();
       } else {
         setVideoTime(dst, aligned(src,dst));
       }
@@ -4982,7 +5092,8 @@ function updateView() {
   if (!geometry && select.value === 'overlap') select.value = 'auto';
   const mode = select.value;
   const aligned = mode !== 'fit' && geometry;
-  const matches = !videoPair || Math.abs(sizes[0][0]/sizes[0][1]-sizes[1][0]/sizes[1][1]) < .01;
+  const validSizes = pair && sizes[0][0] > 0 && sizes[0][1] > 0 && sizes[1][0] > 0 && sizes[1][1] > 0;
+  const matches = !videoPair || !validSizes || Math.abs(sizes[0][0]/sizes[0][1]-sizes[1][0]/sizes[1][1]) < .01;
   const canWipe = pair && (matches || ['manual','aligned'].includes(mode));
   if (!canWipe) panel.classList.remove('wiping');
   const difference = pair && $('compare-difference').checked && !blinking;
@@ -5030,9 +5141,9 @@ function updateView() {
     img.style.transform = 'translate(' + view.x + 'px,' + view.y + 'px) scale(' + view.scale + ')';
   }
   const img = images.at(-1);
-  if (img?.naturalWidth) {
-    const fit = pair ? frames[1]._projection.fit : Math.min(img.clientWidth/img.naturalWidth,img.clientHeight/img.naturalHeight);
-    $('actual').textContent = Math.round(100 * fit * (pair ? secondView : view).scale) + '%';
+  if (img?.naturalWidth && img.naturalHeight && img.clientWidth && img.clientHeight) {
+    const fit = pair ? frames[1]?._projection?.fit : Math.min(img.clientWidth/img.naturalWidth,img.clientHeight/img.naturalHeight);
+    if (Number.isFinite(fit) && fit > 0) $('actual').textContent = Math.round(100 * fit * (pair ? secondView : view).scale) + '%';
   }
 }
 
@@ -5320,7 +5431,8 @@ function setupWorkspace() {
     grip.onpointerdown = e => grip.setPointerCapture(e.pointerId);
     grip.onpointermove = e => {
       if (!grip.hasPointerCapture(e.pointerId)) return;
-      const w = side === 'left' ? e.clientX : innerWidth - e.clientX;
+      const rect = workspace.getBoundingClientRect();
+      const w = side === 'left' ? e.clientX - rect.left : rect.right - e.clientX;
       workspace.style.setProperty(key, w + 'px');
     };
     grip.onlostpointercapture = () => saveJson('studio.' + key, workspace.style.getPropertyValue(key));
@@ -5395,7 +5507,7 @@ function setupWorkspace() {
     ctx.fillRect(0,0,192,192);
     for (const [index,pane] of panes.entries()) {
       const m = pane.firstElementChild, r = m.getBoundingClientRect();
-      if (!(m.naturalWidth || m.readyState>=2)) continue;
+      if (!(m.naturalWidth || m.readyState>=2) || !pane._projection) continue;
       const {rotate,flip,project,fit} = pane._projection;
       const [sw,sh] = mediaSize(m);
       const scale = pane === panel.firstElementChild ? view.scale : secondView.scale;
@@ -5471,7 +5583,10 @@ function setupWorkspace() {
       $('compare-options').focus();
       return;
     }
-    if (e.key === 'Escape') closeCardContextMenu();
+    if (e.key === 'Escape') {
+      if (closeCardContextMenu()) return;
+      if (!document.querySelector('dialog[open]') && closeActionMenus()) return;
+    }
     if ($('crop-dialog').open || $('frame-picker').open || $('video-cut').open || $('video-export').open) return;
     if ($('lightbox').open && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (e.target.closest('input,textarea,select,video,audio,[contenteditable]')) return;
@@ -6580,10 +6695,48 @@ function setupMaskPainter() {
 
 // Video Tools, Framing & Action Menus ----------------------------------------------------------------------------
 function closeActionMenus() {
+  let closed = false;
   for (const menu of document.querySelectorAll('.action-menu')) {
-    menu.querySelector('.menu-trigger')?.setAttribute('aria-expanded', 'false');
-    menu.querySelector('.menu-popover')?.classList.add('hidden');
+    const trigger = menu.querySelector('.menu-trigger');
+    const popover = menu.querySelector('.menu-popover');
+    if (popover && !popover.classList.contains('hidden')) closed = true;
+    trigger?.setAttribute('aria-expanded', 'false');
+    if (popover) {
+      popover.classList.add('hidden');
+      popover.style.position = '';
+      popover.style.left = '';
+      popover.style.top = '';
+      popover.style.right = '';
+      popover.style.bottom = '';
+    }
   }
+  return closed;
+}
+
+function positionMenuPopover(trigger, popover) {
+  popover.style.position = 'fixed';
+  popover.style.left = '0px';
+  popover.style.top = '0px';
+  popover.style.right = 'auto';
+  popover.style.bottom = 'auto';
+  const tr = trigger.getBoundingClientRect();
+  const pr = popover.getBoundingClientRect();
+  const spaceBelow = window.innerHeight - tr.bottom - 8;
+  const spaceAbove = tr.top - 8;
+  const preferDown = Boolean(popover.classList.contains('prompt-history-popover')
+    || (!popover.closest('.lightbox-actions') && !popover.closest('.image-actions')));
+  const openDown = preferDown
+    ? (spaceBelow >= pr.height || spaceBelow >= spaceAbove)
+    : (spaceAbove < pr.height && spaceBelow > spaceAbove);
+  const top = openDown
+    ? Math.min(tr.bottom + 6, Math.max(8, window.innerHeight - pr.height - 8))
+    : Math.max(8, tr.top - pr.height - 6);
+  const alignRight = tr.left + pr.width > window.innerWidth - 8;
+  const left = alignRight
+    ? Math.max(8, tr.right - pr.width)
+    : Math.min(tr.left, Math.max(8, window.innerWidth - pr.width - 8));
+  popover.style.top = `${Math.round(top)}px`;
+  popover.style.left = `${Math.round(left)}px`;
 }
 
 function setupActionMenus() {
@@ -6598,6 +6751,7 @@ function setupActionMenus() {
       if (open) {
         popover.classList.remove('hidden');
         trigger.setAttribute('aria-expanded', 'true');
+        positionMenuPopover(trigger, popover);
       }
       return;
     }
@@ -6682,9 +6836,6 @@ function setupActionMenus() {
       return;
     }
     if (!e.target.closest('.action-menu')) closeActionMenus();
-  });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeActionMenus();
   });
 }
 
@@ -6804,7 +6955,7 @@ function renderImageWorkflow() {
   const model = getActiveModelRecord();
   const caps = model?.capabilities || {};
   const strength = $('video-edit-mode').value.includes('G');
-  $('video-edit-strength').closest('label').classList.toggle('hidden', name === 'Image to image' && !strength);
+  $('video-edit-strength').closest('label').classList.toggle('hidden', ['Image to image', 'Edit a video'].includes(name) && !strength);
   const guide = {
     'Text to image':'Describe the subject, scene and lighting. Use the generation preset to change speed or quality.',
     'Edit with references':'Add the main image first. Drag the remaining images into prompt order. Some models keep the first image’s proportions.',
@@ -7211,7 +7362,7 @@ async function sendImageToAiUpscale(item) {
     $('neg-prompt-input').classList.add('hidden');
     $('prompt-input').value = '';
     $('neg-prompt-input').value = '';
-    saveDraft();
+    inputsChanged();
   }
 }
 
@@ -7353,9 +7504,11 @@ function openMediaEditor(item, info, recipe) {
     size();
   }
   for (const [key,axis] of [['width','ow'],['height','oh']]) {
-    ui[key].onchange=()=>change(()=>{
-      if (+ui[key].value>0) setSize(axis,+ui[key].value);
-    });
+    ui[key].onchange=()=>{
+      const raw = Number(ui[key].value);
+      if (Number.isFinite(raw) && raw > 0) change(()=>setSize(axis, raw));
+      else render();
+    };
   }
   ui.lock.onclick=()=>change(()=>{ s.lock=!s.lock; size(); });
   ui.clearSize.onclick=()=>change(()=>{ s.axis=null; s.lock=true; size(); });
@@ -7447,12 +7600,16 @@ function openMediaEditor(item, info, recipe) {
     const label=document.createElement('label'), input=document.createElement('input');
     input.type='number'; input.min='xy'.includes(k)?0:min;
     label.append(name,input); ui.exact.append(label); exact[k]=input;
-    input.onchange=()=>change(()=>{
-      const r=s.rect, value=Math.round(+input.value);
-      if (k==='x') r.x=clamp(value,0,width()-r.w);
-      if (k==='y') r.y=clamp(value,0,height()-r.h);
-      if (k==='w'||k==='h') resize(r,k==='w'?'e':'s',value-r.w,value-r.h);
-    });
+    input.onchange=()=>{
+      const raw = Number(input.value);
+      if (!Number.isFinite(raw)) { render(); return; }
+      change(()=>{
+        const r=s.rect, value=Math.round(raw);
+        if (k==='x') r.x=clamp(value,0,width()-r.w);
+        if (k==='y') r.y=clamp(value,0,height()-r.h);
+        if (k==='w'||k==='h') resize(r,k==='w'?'e':'s',value-r.w,value-r.h);
+      });
+    };
   }
   function resize(r,dir,dx,dy) {
     const west=dir.includes('w'), north=dir.includes('n');
@@ -7872,7 +8029,8 @@ async function continueCut(job) {
   if (!next || isActiveJob(job)) return;
   cutDestinations.delete(job.id);
   if (job.status !== 'done') return;
-  const name = job.outputs[0].split(/[\/]/).pop();
+  const name = job.outputs?.[0]?.split(/[\\/]/).pop();
+  if (!name) return;
   const {items} = await api('api/gallery?limit=1&q=' + encodeURIComponent(name));
   const item = items.find(i => i.name === name);
   if (!item) return toast('Open the saved video in History to continue.', 'error');
@@ -7950,7 +8108,11 @@ function setupTrim(v,info,item,url,signal,stateNow,change,checkpoint,render) {
   for (const key of ['start','end']) {
     const input=field(key);
     input.max=duration;
-    input.onchange=()=>change(()=>trim(key,+input.value));
+    input.onchange=()=>{
+      const raw = Number(input.value);
+      if (!Number.isFinite(raw)) { render(); return; }
+      change(()=>trim(key, raw));
+    };
     field(key==='start'?'in':'out').onclick=()=>change(()=>trim(key,v.currentTime));
   }
   const at=e=>{
@@ -7991,9 +8153,11 @@ function setupTrim(v,info,item,url,signal,stateNow,change,checkpoint,render) {
   return {
     reset(){setZoom(1); loop.checked=false; seek(0);},
     key(e) {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const k=e.key.toLowerCase();
       if (k==='i'||k==='o') field(k==='i'?'in':'out').click();
       if (!['arrowleft','arrowright','home','end'].includes(k)) return;
+      if (!e.target.closest?.('.me-view, #cut-track, [data-el="timeline"]')) return;
       e.preventDefault();
       const delta=(k==='arrowleft'?-1:1)*(e.shiftKey?10:1);
       const target=t=>k==='home'?0:k==='end'?duration:step(delta,t);

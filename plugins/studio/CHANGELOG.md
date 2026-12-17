@@ -4,6 +4,24 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.50.5 (2026-12-17)
+
+- Backend & API fixes (`plugin.py`, `api.py`, `video.py`, `soundtrack.py`, `service.py`):
+  - Requested `exec_prompt_enhancer_engine` in `plugin.py` so live Music `Write lyrics & style` (`song_draft=True`) no longer fails with `AttributeError`.
+  - Added `-map_metadata -1` in `crop_args` and `export_video` so cropped/exported MP4s do not retain stale embedded source tags over updated `.json` sidecars; resolved `ffprobe` via sibling binaries / `resolve_media_binary` with PyAV fallback (`_inspect_video_pyav`) and uncached `render_copy` probing; added `publish_file` atomic copy fallback when `hardlink_to` fails; guarded `_video_copy` against unknown `model_type`s and used `.get("codec")` in `soundtrack.py`.
+  - Stopped `enhance()` from writing temporary mask/outpaint PNGs (`write_temp_media=False`), moved synthesized mask/outpaint inputs into `.studio-work/` with ref-counted batch cleanup on completion/error/cancel, and excluded internal generated files from `reference_uploads()`.
+  - Cleared stale preset prompt-type flags on non-audio tasks before applying current attachments; recorded `task` and `canvas["mode"]` in `.studio-sources` (fixing `Load settings` for `Audio-driven video` with visual inputs) and fell back cleanly when crop/export sources were deleted or changed.
+  - Accepted `None` for `GenerateRequest.seed`/`batch_size`, handled non-text WebSocket frames in `/api/events`, capped `_upscale_plan` pixel bounds, rotated EXIF dimensions in `_probe_media_meta`, degraded `preview_prompt` gracefully without attachments, sliced `list_gallery_page` before probing when `needle == ""`, clamped batch seeds, published `gallery` events in `save_frame`, and recorded accurate `media_type` in `export_video`.
+- Frontend & UI/UX fixes (`web/index.html`, `web/css/studio.css`, `web/js/app.js`):
+  - Added `popover="manual"` Top Layer toast rendering so notices stay visible above open `<dialog>.showModal()` modals; fixed 14 UTF-8 mojibake strings in `web/index.html`.
+  - Improved light-theme WCAG contrast (`.upscale-best`, `.upscale-download`, `.preset-part`, `.compare-banner .small-btn:hover`), viewport-clamped `.action-menu` popovers, upward Lightbox popovers, right-aligned `#prompt-history-popover`, Grid + Focus visibility (`.stage.gallery-expanded:not(.focus)`), and mobile Inspector ordering.
+  - Stopped background WS `preview` events from closing open `.action-menu` popovers when `Follow generation` is off; unified `Escape` menu precedence in Lightbox and Focus mode; added explicit `<video>`/`<audio>` teardown (`pause`/`removeAttribute('src')`/`load()`); added `refreshGallery()` on WS reconnect.
+  - Guarded `restoreSettings()` against partial metadata and out-of-order audio/preset state; disabled `#song-write` until schema loads and guarded `Edit a video` Strength visibility, `mediaSize()` / `layoutPair()` / `updateView()` zero-dimension math, `audio`/`3d` Compare gating, Crop/Trim inputs and `timeline.key()`, `paintLens()`, `syncVideoPair()` `ended` rewind, `continueCut()` Windows paths, embedded-tab grip resizing, and Model Picker bounds; added `Remove @ImageN` quick repair, `insertAfter` tray DnD, `removeGalleryImage()` count sync, and History context-menu Compare deduplication.
+- Docs & metadata (`README.md`, `ROADMAP.md`, `AGENTS.md`, `plugin_info.json`):
+  - Updated `README.md` (28-task count, `#reuse-lineage-and-recovery` anchor, current Preview/Lightbox/History action bars & menu labels, shortcuts table, Architecture & File Map, full `py_compile` module list, and the 4 missing API reference table routes), aligned `ROADMAP.md` tracker/labels and `AGENTS.md` guidance, and bumped `plugin_info.json` (`0.50.5`, `2026-12-17`, `wan2gp_version` `21.32`).
+- Tests (`tests/test_studio.py`, `tests/test_studio_ui.py`):
+  - Added 6 backend regression tests and `test_ui_regressions_top_layer_menus_compare_and_recovery` in Playwright (75 backend tests and 33 UI tests passing under simulated model sessions).
+
 ## v0.50.4 (2026-12-16)
 
 - README: selling-page opening highlighting best features and why Studio over the main WanGP UI.

@@ -1755,3 +1755,109 @@ class StudioBrowserTests(TestCase):
         self.assertEqual(p_aud["attachments"]["image_refs"][1], "second.png")
         self.assertEqual(Path(q_aud["image_refs"][1]).name, "second.png")
         self.assertFalse(self.errors)
+
+    def test_ui_regressions_top_layer_menus_compare_and_recovery(self):
+        import wave
+        page = self.page
+        root = Path(self.service.outputs_dir())
+
+        # 1. Toast renders in Top Layer (:popover-open) while #lightbox is open, and Escape closes menu before Lightbox.
+        page.locator(".media-card", has_text="first.png").press("Enter")
+        page.wait_for_function("$('lightbox').open")
+        page.locator("#lb-image-edit-menu .menu-trigger").click()
+        popover = page.locator("#lb-image-edit-menu .menu-popover")
+        self.assertTrue(popover.is_visible())
+        box = popover.bounding_box()
+        self.assertIsNotNone(box)
+        self.assertGreaterEqual(box["y"], 0)
+        self.assertGreaterEqual(box["x"], 0)
+        self.assertLessEqual(box["x"] + box["width"], 1600)
+        self.assertLessEqual(box["y"] + box["height"], 950)
+        page.keyboard.press("Escape")
+        self.assertTrue(page.evaluate("$('lightbox').open"))
+        self.assertTrue(popover.is_hidden())
+        page.locator(".lightbox-actions .compare-source-btn").wait_for()
+        page.evaluate("state.lightboxItem.settings = { prompt: 'Copy me' }; $('lb-copy-prompt-btn').disabled = false;")
+        page.locator("#lb-copy-prompt-btn").click()
+        page.wait_for_function("$('toast-stack').matches(':popover-open') && /Prompt copied|Clipboard unavailable/.test($('toast-stack').textContent)")
+        toast_box = page.locator("#toast-stack .toast").first.bounding_box()
+        self.assertIsNotNone(toast_box)
+        self.assertGreater(toast_box["height"], 10)
+        page.keyboard.press("Escape")
+        page.wait_for_function("!$('lightbox').open")
+
+        # 2. Background WS preview with #follow unchecked does NOT close open .action-menu popovers.
+        page.uncheck("#follow")
+        page.locator("#image-edit-menu .menu-trigger").click()
+        self.assertTrue(page.locator("#image-edit-menu .menu-popover").is_visible())
+        job = dict(id="bg1", model_type="demo", status="running", progress=25, created_at=1)
+        self.service._jobs["bg1"] = job
+        self.service.publish({"type": "job", "job": job})
+        self.service._job_callbacks("bg1", "image").on_preview(SimpleNamespace(image=self.clip.image))
+        page.wait_for_function("$('live-mini').textContent.includes('25%')")
+        self.assertTrue(page.locator("#image-edit-menu .menu-popover").is_visible())
+        page.keyboard.press("Escape")
+
+        # 3. Gallery Grid + Focus mode (via Space) keeps stage preview visible instead of hiding all children.
+        page.locator("#gallery-layout-toggle").click()
+        self.assertTrue(page.locator("#stage").evaluate("el => el.classList.contains('gallery-expanded')"))
+        page.evaluate("document.activeElement?.blur()")
+        page.keyboard.press("Space")
+        self.assertTrue(page.locator("#stage").evaluate("el => el.classList.contains('focus')"))
+        self.assertTrue(page.locator(".preview-stage").is_visible())
+        page.keyboard.press("Escape")
+        self.assertFalse(page.locator("#stage").evaluate("el => el.classList.contains('focus')"))
+        page.locator("#gallery-layout-toggle").click()
+
+        # 4. Prompt history popover stays within viewport/dock bounds and doesn't overflow right edge.
+        page.evaluate("recordPromptHistory({text:'Bounded popover prompt', task:'Text to video', refs:[]})")
+        page.locator("#prompt-history-btn").click()
+        hist_box = page.locator("#prompt-history-list").bounding_box()
+        self.assertIsNotNone(hist_box)
+        self.assertGreaterEqual(hist_box["x"], 0)
+        self.assertLessEqual(hist_box["x"] + hist_box["width"], 1600)
+        page.keyboard.press("Escape")
+
+        # 5. restoreSettings handles partial/legacy metadata without throwing.
+        page.evaluate("""async () => {
+          await restoreSettings({ model_type: 'rapid_turbo', media_type: 'image', task: 'Text to image', prompt: 'Legacy shot' }, {});
+        }""")
+        page.wait_for_function("$('prompt-input').value === 'Legacy shot' && state.activeModel === 'rapid_turbo'")
+
+        # 6. Audio items disable Compare buttons & deduplicate context menu "Compare with another".
+        with wave.open(str(root / "tone.wav"), "wb") as wav:
+            wav.setparams((1, 2, 16000, 0, "NONE", "NONE"))
+            wav.writeframes(bytes(16000))
+        page.evaluate("window.testSocket.close()")
+        page.locator(".media-card", has_text="tone.wav").wait_for()
+        page.locator(".media-card", has_text="tone.wav").click()
+        self.assertTrue(page.locator("#compare").is_disabled())
+        page.locator(".media-card", has_text="tone.wav").click(button="right")
+        self.assertEqual(page.locator("#card-context-menu button", has_text="Compare with another").count(), 1)
+        page.keyboard.press("Escape")
+
+        # 7. Missing-reference model shows quick "Remove @Image1" button in #mention-status.
+        page.locator(".mode-tab[data-mode='video']").click()
+        page.select_option("#task", label="Edit a video")
+        page.fill("#prompt-input", "Describe @Image1")
+        page.wait_for_function("!$('mention-status').classList.contains('hidden')")
+        page.locator("#mention-status button", has_text="Remove @Image1").click()
+        self.assertNotIn("@Image1", page.input_value("#prompt-input"))
+
+        # 8. Reference tray drop with insertAfter moves Card 0 after Card 1.
+        page.locator(".mode-tab[data-mode='image']").click()
+        page.select_option("#task", label="Edit with references")
+        page.evaluate("""() => {
+          addReference({path:'first.png', name:'first.png', uid:'u1'});
+          addReference({path:'second.png', name:'second.png', uid:'u2'});
+          renderAttachmentChips();
+        }""")
+        page.evaluate("""() => {
+          const cards = document.querySelectorAll('.ref-card');
+          const dt = new DataTransfer();
+          dt.setData('application/x-studio-index', '0');
+          cards[1].dataset.insertAfter = '1';
+          cards[1].dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        }""")
+        page.wait_for_function("state.attachments.image_refs[0].name === 'second.png' && state.attachments.image_refs[1].name === 'first.png'")
+        self.assertFalse(self.errors)

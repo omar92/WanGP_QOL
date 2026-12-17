@@ -36,6 +36,7 @@ class StudioPlugin(WAN2GPPlugin):
             "get_model_def",
             "enhance_prompt",
             "get_prompt_enhancer_choices",
+            "exec_prompt_enhancer_engine",
         ):
             self.request_global(name)
         self.add_tab(tab_id=PlugIn_Id, label=PlugIn_Name, component_constructor=self.create_ui, position=1)

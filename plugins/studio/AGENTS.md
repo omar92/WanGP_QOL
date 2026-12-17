@@ -22,10 +22,10 @@ Start with a concrete example, such as opening a gallery image, choosing a tool,
 |---|---|
 | Catalog | In [service.py](service.py), trace model metadata through `_editor`, `_capabilities_for` and `list_catalog`. Check the local handler and pipeline for actual accepted modes, input order and limits. |
 | Composer | In [app.js](web/js/app.js), check task definitions, `slotCapKey`, `modelCompatibility`, `pickDefaultModel` and `setMode`. Keep media → task → compatible model as the normal workflow. |
-| Controls | Wire every new [HTML](web/index.html) control to an event, state, reset/default behavior and payload where applicable. Check gallery and lightbox actions, task switching, draft recovery and narrow layouts in [studio.css](web/css/studio.css). Keep the preview action bar (`.image-actions`) compact, grouped and tidy across **all** media types (image, video, audio, speech, 3D and any future types) — at most ~8 top-level controls per media type (e.g. primary quick action(s), `Edit ▾`, `Tools ▾`, `Recreate this`, `Compare ▾`, `Full size`, divider, `Delete`). Never pile flat buttons onto `.image-actions`; place new actions inside the appropriate grouped popover (`Edit ▾`, `Tools ▾`, `Compare ▾`, or a matching grouped menu for other media types) and mirror them cleanly in the Lightbox and History card context menu. |
+| Controls | Wire every new [HTML](web/index.html) control to an event, state, reset/default behavior and payload where applicable. Check gallery and lightbox actions, task switching, draft recovery and narrow layouts in [studio.css](web/css/studio.css). Keep the preview action bar (`.image-actions`) compact, grouped and tidy across **all** media types (image, video, audio, speech, 3D and any future types) — at most ~8 top-level controls per media type (e.g. primary quick action(s), `Edit ▾`, `Enhance ▾` / `Tools ▾`, `Use in ▾` / `Frames ▾`, `Load settings`, `More ▾`, `Details`, divider, `Delete`). Never pile flat buttons onto `.image-actions`; place new actions inside the appropriate grouped popover (`Edit ▾`, `Enhance ▾` / `Tools ▾`, `Use in ▾` / `Frames ▾`, `More ▾`, or a matching grouped menu for other media types) and mirror them cleanly in the Lightbox and History card context menu. |
 | Request | Compare `outputRequest()` and `generationPayload()` with the request schema in [api.py](api.py). Confirm the API retains new fields and the backend consumes them. Validate direct API calls too. |
 | Sizing and submission | Trace `preview_output` → `_resolve_output` and `_prepare_settings` → `generate`. Compare the displayed size, submitted settings and actual output. A size preview must not generate media or write masks. |
-| Completion | Check progress, live previews, cancellation, errors, gallery refresh and **Recreate this**. Follow `_watch_job`, `_save_sources` and `image_settings` through the browser's `restoreSettings()`. |
+| Completion | Check progress, live previews, cancellation, errors, gallery refresh and **Load settings**. Follow `_watch_job`, `_save_sources` and `image_settings` through the browser's `restoreSettings()`. |
 
 ### Model selection and limits
 
@@ -41,7 +41,7 @@ Start with a concrete example, such as opening a gallery image, choosing a tool,
 - Resolve paths through Studio's safe-file helpers. Respect gallery revisions, EXIF orientation, pixel limits and missing-source recovery. Never overwrite the original. Only clean up temporary files owned by the job, including on cancellation and exceptions.
 - Keep the preview visible during generation when possible. Respect Follow generation and manual browsing. For composites, check intermediate frames, the final blend, cancellation and reconnect. Use [upscale.py](upscale.py) and [outpaint.py](outpaint.py) as examples.
 - For derived results, export WanGP settings using the native session with the actual seed and final dimensions. Verify that `has_wangp_settings` and `read_media_settings` accept the result. Keep source paths and task-specific choices in local `.studio-sources` links. Restore the user's prompt without duplicating generated instructions.
-- Test a round trip from gallery → task → generation → **Recreate this** → next payload. Compare model, prompt, seed, source order, framing, task options and overrides. Existing outputs may lack newer metadata. Keep their fallback behavior usable.
+- Test a round trip from gallery → task → generation → **Load settings** → next payload. Compare model, prompt, seed, source order, framing, task options and overrides. Existing outputs may lack newer metadata. Keep their fallback behavior usable.
 
 ## 4. Documentation & Version Updates (Required)
 Whenever you add, modify, or fix features, UI workflows, settings, or API endpoints:
@@ -59,7 +59,7 @@ Whenever you add, modify, or fix features, UI workflows, settings, or API endpoi
 Run these checks in the repository root (`e:\pinokio\api\wan2gp.git\app`) after code edits:
 
 ```powershell
-env\Scripts\python.exe -m py_compile plugins\studio\service.py plugins\studio\api.py plugins\studio\upscale.py plugins\studio\outpaint.py plugins\studio\tests\test_studio.py
+env\Scripts\python.exe -m py_compile plugins\studio\__init__.py plugins\studio\plugin.py plugins\studio\service.py plugins\studio\api.py plugins\studio\upscale.py plugins\studio\outpaint.py plugins\studio\video.py plugins\studio\soundtrack.py plugins\studio\download_size.py plugins\studio\tests\test_studio.py plugins\studio\tests\test_studio_ui.py
 node --check plugins\studio\web\js\app.js
 env\Scripts\python.exe -m unittest plugins.studio.tests.test_studio
 env\Scripts\python.exe -u -m unittest plugins.studio.tests.test_studio_ui

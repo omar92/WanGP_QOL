@@ -23,7 +23,7 @@ Use the phase numbers below to track development. Older codes in parentheses con
 ## How Studio should feel
 
 - Choose media, then a task, then a compatible model. Keep the selected model when it still works.
-- Keep the preview bar compact. Put actions in Edit, Tools and Compare. Show Join when several clips are selected. Mirror relevant actions in Full size and History.
+- Keep the preview bar compact. Put actions in Edit, Enhance / Tools, Use in / Frames and More. Show Join when several clips are selected. Mirror relevant actions in Details (Lightbox) and History.
 - Start with sensible defaults and one main action. Use Advanced for exact numbers. Reuse one player, one frame picker, one Audio tool and one enhancement dialog.
 - Show the expected change before running and measured results afterward. Give estimates only with a reliable basis. A missing value stays unknown.
 - Keep originals. Save a new result. Respect manual browsing while jobs run. Restore settings and sources whenever available.
@@ -36,15 +36,15 @@ Update the relevant row when work starts, pauses or finishes. Use **Planned**, *
 |---|---|---|---|---|
 | Audio 0 | Audit existing Audio and Speech settings | In review | 0.49.1 | [Catalog and GPU checks](AUDIO-AUDIT.md) · Missing models still need inference checks |
 | 1 | [Separate video enhancements](#phase-1) | In review | 0.35.0 | [VT-1 checks](CHANGELOG.md#v0350-2026-12-16) · Verify a real GPU result |
-| 2 | [Recover work and understand settings](#phase-2) | In review | 0.36.0 | [Recovery and filters](CHANGELOG.md#v0360-2026-12-16) · Recovery lasts for the open page |
-| 3 | [Reliable video details and saving](#phase-3) | In review | 0.37.0 | [Checks and scope](CHANGELOG.md#v0370-2026-12-16) |
+| 2 | [Recover work and understand settings](#phase-2) | In review | 0.50.2 | [Recovery and filters](CHANGELOG.md#v0360-2026-12-16), [queue dismiss](CHANGELOG.md#v0431-2026-12-16), [download sizes](CHANGELOG.md#v0502-2026-12-16) · Recovery lasts for the open page |
+| 3 | [Reliable video details and saving](#phase-3) | In review | 0.43.2 | [Checks and scope](CHANGELOG.md#v0370-2026-12-16), [LoRA & reference details](CHANGELOG.md#v0432-2026-12-16) |
 | 4 | [Find and reuse the right frame](#phase-4) | In review | 0.38.0 | [Checks and scope](CHANGELOG.md#v0380-2026-12-16) |
 | 5 | [Crop, resize and trim together](#phase-5) | In review | 0.46.0 | [Shared editor and checks](CHANGELOG.md#v0460-2026-12-16) |
 | 6 | [Enhance picture and motion together](#phase-6) | In review | 0.40.0 | [Checks and scope](CHANGELOG.md#v0400-2026-12-16) |
 | 7 | [Compare the same moment](#phase-7) | In review | 0.47.0 | [Comparison gestures and placement](CHANGELOG.md#v0470-2026-12-16) |
 | 8 | [Export a shareable copy](#phase-8) | In review | 0.42.0 | [Checks and scope](CHANGELOG.md#v0420-2026-12-16) |
-| 9 | [Make music and sound effects](#phase-9) | In review | 0.43.0 | [Music task](CHANGELOG.md#v0430-2026-12-16) - Verify a real music generation |
-| 10 | [Reuse voices and preserve scripts](#phase-10) | Planned | - | - |
+| 9 | [Make music and sound effects](#phase-9) | In review | 0.49.2 | [Music task](CHANGELOG.md#v0430-2026-12-16), [recipes & song drafting](CHANGELOG.md#v0490-2026-12-16), [HeartMuLa & picker filter reset](CHANGELOG.md#v0492-2026-12-16) · Verify a real music generation |
+| 10 | [Reuse voices and preserve scripts](#phase-10) | In progress | 0.48.0 | [Voice controls, speaker roles & script options](CHANGELOG.md#v0480-2026-12-16) · Saved reusable voice library still planned |
 | 11 | [Put sound on a video](#phase-11) | In progress | 0.50.0 | [Video-conditioned sound, mix, preview and export](CHANGELOG.md#v0500-2026-12-16) · Verify GPU sync and add imported tracks and narration timing |
 | 12 | [Join clips in order](#phase-12) | Planned | - | - |
 | 13 | [Change speed and create loops](#phase-13) | Planned | - | - |
@@ -56,6 +56,8 @@ Update the relevant row when work starts, pauses or finishes. Use **Planned**, *
 | 19 | [Fix flicker and continue a shot](#phase-19) | Planned | - | - |
 | 20 | [Back up and polish the workspace](#phase-20) | Planned | - | - |
 | 21 | [Optional experiments](#phase-21) | Optional | - | - |
+
+Cross-phase polish and fixes shipped outside individual phases: [preview & History menu reorganization](CHANGELOG.md#v0450-2026-12-16) (`0.44.0`–`0.45.0`) and [audit, documentation & metadata fixes](CHANGELOG.md#v0505-2026-12-17) (`0.50.3`–`0.50.5`).
 
 ## Part 1 — Finish a single shot
 
@@ -72,7 +74,7 @@ Open Tools on a video in Preview, Lightbox or History. Choose **Upscale resoluti
 <details>
 <summary>Implementation and acceptance checks</summary>
 
-Filter by catalog type even with misleading names. Separate image, video and interpolation preferences. Migrate old choices by type. Restore saved processors via Recreate. Label face refinement accurately. Keep image behavior and single-job requests intact. Show Unknown separately and label the video filter Hide known downloads. Estimate frames according to the processor and label approximate duration. Warn about motion artifacts.
+Filter by catalog type even with misleading names. Separate image, video and interpolation preferences. Migrate old choices by type. Restore saved processors via Load settings. Label face refinement accurately. Keep image behavior and single-job requests intact. Show Unknown separately and label the video filter Hide known downloads. Estimate frames according to the processor and label approximate duration. Warn about motion artifacts.
 
 </details>
 
@@ -118,7 +120,7 @@ Probe on demand and cache by revision. Handle fractional rates, variable timesta
 
 Pause, step through frames, scrub a thumbnail strip or jump to the first or last frame. Save a PNG, download it, edit it, animate it or use it as a start or end frame.
 
-**Try it** — Open Full size halfway through a clip and stay at that moment. Pick a frame for the next shot without taking a screenshot.
+**Try it** — Open Details (Lightbox) halfway through a clip and stay at that moment. Pick a frame for the next shot without taking a screenshot.
 
 <details>
 <summary>Implementation and acceptance checks</summary>
@@ -214,7 +216,7 @@ Open **Audio → Music** for lyrics or instrumental music. Use Sound effects for
 <details>
 <summary>Implementation and acceptance checks</summary>
 
-Prefer declared capabilities over names. Verify lyrics, duration limits, variation strength and reference order through submission, presets, drafts and Recreate. Show when duration is approximate or fixed. Keep Music easy to find inside Audio initially.
+Prefer declared capabilities over names. Verify lyrics, duration limits, variation strength and reference order through submission, presets, drafts and Load settings. Show when duration is approximate or fixed. Keep Music easy to find inside Audio initially.
 
 </details>
 
@@ -318,7 +320,7 @@ Orbit and zoom supported GLB or glTF results. Upload supported mesh files. Suppl
 <details>
 <summary>Implementation and acceptance checks</summary>
 
-Check actual input modes, optional references, order and limits. Avoid invented view labels. Support local assets safely and explain missing dependencies. Provide format, size and download fallback for unsupported previews. Verify Recreate and cleanup of viewer resources.
+Check actual input modes, optional references, order and limits. Avoid invented view labels. Support local assets safely and explain missing dependencies. Provide format, size and download fallback for unsupported previews. Verify Load settings and cleanup of viewer resources.
 
 </details>
 
@@ -335,7 +337,7 @@ See audio duration, waveform and play controls. Recognize 3D models from thumbna
 <details>
 <summary>Implementation and acceptance checks</summary>
 
-Load and cache visible previews lazily. Avoid decoding the whole library. Pause competing players. Keep context actions consistent and explain unavailable Recreate. Verify navigation with large histories.
+Load and cache visible previews lazily. Avoid decoding the whole library. Pause competing players. Keep context actions consistent and explain unavailable Load settings. Verify navigation with large histories.
 
 </details>
 
@@ -440,12 +442,12 @@ Consider poster selection, safe zones, advanced formats, fast keyframe trim, col
 
 1. Check Studio Dev at `/studio-dev`, version, changelog, status and both diffs. Preserve existing work. Verify current behavior before changing it. Do not automatically finish unrelated changes.
 2. Follow the local AGENTS.md. Keep implementation inside `plugins/studio/`. Reuse WanGP session APIs and processors. Verify model capabilities against handlers, declared limits and available dependencies. Avoid downloading weights or touching real outputs during tests.
-3. Test the user journey from source through controls, request, queued settings, completion and Recreate. Check errors, cancellation, missing sources, old results and original preservation. For video use numbered frames, audio timing markers, unusual frame rates, rotation and silent inputs.
+3. Test the user journey from source through controls, request, queued settings, completion and Load settings. Check errors, cancellation, missing sources, old results and original preservation. For video use numbered frames, audio timing markers, unusual frame rates, rotation and silent inputs.
 4. Inspect standalone and embedded views, desktop and narrow widths, both themes, keyboard interaction, scroll and browser errors. Update documentation, changelog and version for shipped changes.
 5. Run the following from the app root on the final tree, plus compilation of any other changed Python modules. Report skipped checks, simulated tests, real media tests and GPU inference separately.
 
 ```powershell
-env\Scripts\python.exe -m py_compile plugins\studio\service.py plugins\studio\api.py plugins\studio\upscale.py plugins\studio\outpaint.py plugins\studio\tests\test_studio.py
+env\Scripts\python.exe -m py_compile plugins\studio\__init__.py plugins\studio\plugin.py plugins\studio\service.py plugins\studio\api.py plugins\studio\upscale.py plugins\studio\outpaint.py plugins\studio\video.py plugins\studio\soundtrack.py plugins\studio\download_size.py plugins\studio\tests\test_studio.py plugins\studio\tests\test_studio_ui.py
 node --check plugins\studio\web\js\app.js
 env\Scripts\python.exe -m unittest plugins.studio.tests.test_studio
 env\Scripts\python.exe -u -m unittest plugins.studio.tests.test_studio_ui

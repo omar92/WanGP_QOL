@@ -40,8 +40,8 @@ class GenerateRequest(BaseModel):
     duration_mode: str = Field(default="manual", pattern="^(auto|manual)$")
     video_length: int | None = Field(default=None, ge=1, le=20_000)
     quality: str = "balanced"
-    seed: int = Field(default=-1, ge=-1, le=2**63 - 1)
-    batch_size: int = Field(default=1, ge=1, le=4)
+    seed: int | None = Field(default=-1, ge=-1, le=2**63 - 1)
+    batch_size: int | None = Field(default=1, ge=1, le=4)
     preset_id: str | None = Field(default=None, max_length=500)
     preset_revision: str | None = Field(default=None, max_length=200)
     attachments: dict[str, Any] = Field(default_factory=dict, max_length=32)
@@ -419,8 +419,15 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
                 await socket.send_text(json.dumps(event, default=str))
 
         async def receiver():
-            async for _ in socket.iter_text():
-                pass
+            if hasattr(socket, "receive"):
+                while True:
+                    message = await socket.receive()
+                    if message.get("type") == "websocket.disconnect":
+                        break
+            else:
+                with suppress(KeyError):
+                    async for _ in socket.iter_text():
+                        pass
 
         send_task = asyncio.create_task(sender())
         recv_task = asyncio.create_task(receiver())

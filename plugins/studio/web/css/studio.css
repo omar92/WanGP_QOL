@@ -21,6 +21,8 @@
   --danger-dark: #f87171;
   --ok-light: #15803d;
   --ok-dark: #4ade80;
+  --preset-accent-light: #6d28d9;
+  --preset-accent-dark: #ac86ed;
 
   --bg: var(--bg-light);
   --panel: var(--panel-light);
@@ -33,6 +35,7 @@
   --warn: var(--warn-light);
   --danger: var(--danger-light);
   --ok: var(--ok-light);
+  --preset-accent: var(--preset-accent-light);
   --scroll-track: #e6e9f0;
   --scroll-thumb: #9aa3b4;
 
@@ -52,6 +55,7 @@
     --warn: var(--warn-dark);
     --danger: var(--danger-dark);
     --ok: var(--ok-dark);
+    --preset-accent: var(--preset-accent-dark);
     --scroll-track: #151923;
     --scroll-thumb: #4b5568;
   }
@@ -70,6 +74,7 @@
   --warn: var(--warn-dark);
   --danger: var(--danger-dark);
   --ok: var(--ok-dark);
+  --preset-accent: var(--preset-accent-dark);
   --scroll-track: #151923;
   --scroll-thumb: #4b5568;
 }
@@ -91,6 +96,7 @@
     --warn: light-dark(var(--warn-light), var(--warn-dark));
     --danger: light-dark(var(--danger-light), var(--danger-dark));
     --ok: light-dark(var(--ok-light), var(--ok-dark));
+    --preset-accent: light-dark(var(--preset-accent-light), var(--preset-accent-dark));
     --scroll-track: light-dark(#e6e9f0, #151923);
     --scroll-thumb: light-dark(#9aa3b4, #4b5568);
   }
@@ -956,6 +962,18 @@ dialog::backdrop {
   gap: 6px;
   z-index: 9999;
 }
+.toast-stack[popover] {
+  inset: auto 16px 16px auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
+}
+.toast-stack[popover]:not(:popover-open) {
+  display: none;
+}
 
 .toast {
   background: var(--panel);
@@ -1065,7 +1083,7 @@ dialog::backdrop {
 @media (max-width: 720px) {
   .studio-shell { height: auto; display: block; overflow: visible; }
   .workspace, .workspace.inspector-collapsed { display: flex; flex-direction: column; overflow: visible; }
-  .inspector { position: static; width: 100%; order: -1; max-height: 65vh; }
+  .inspector { position: static; width: 100%; max-height: 65vh; }
   .mode-tabs { width: 100%; }
   .mode-tab { padding: 8px; }
   .topbar { padding: 10px; }
@@ -1482,8 +1500,8 @@ dialog.upscale-dialog { width: min(500px, 92vw); }
   z-index: 20;
 }
 .lightbox-actions .menu-popover {
-  bottom: auto;
-  top: calc(100% + 6px);
+  bottom: calc(100% + 6px);
+  top: auto;
 }
 .menu-popover button {
   width: 100%;
@@ -1528,8 +1546,8 @@ dialog.upscale-dialog { width: min(500px, 92vw); }
 #preset-actions button { font-size:12px; flex:1 1 auto; }
 #preset-update { color:var(--accent); }
 #active-loras .lora-row { border-left:3px solid #539fee; }
-.preset-part, #active-loras .preset-part { border-left:3px solid #ac86ed; background:color-mix(in srgb,#ac86ed 9%,var(--panel)); padding:9px; border-radius:8px; margin-top:8px; overflow-wrap:anywhere; }
-.preset-part .section-head { color:#ac86ed; font-size:12px; }
+.preset-part, #active-loras .preset-part { border-left:3px solid var(--preset-accent); background:color-mix(in srgb,var(--preset-accent) 9%,var(--panel)); padding:9px; border-radius:8px; margin-top:8px; overflow-wrap:anywhere; }
+.preset-part .section-head { color:var(--preset-accent); font-size:12px; }
 .preset-part textarea { width:100%; margin-top:5px; resize:vertical; }
 .preset-part [hidden], .tier3-field:not(.modified) .field-undo { display:none; }
 .strength-controls input[type=range] { flex:1; min-width:50px; width:0; }
@@ -1546,13 +1564,13 @@ dialog.upscale-dialog { width: min(500px, 92vw); }
 .upscale-card.selected { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
 .upscale-card-top { display: flex; align-items: center; gap: 8px; }
 .upscale-name { font-weight: 650; }
-.upscale-best { font-size: 9px; font-weight: 800; letter-spacing: .06em; padding: 2px 6px; border-radius: 999px; background: var(--accent); color: #06110d; }
+.upscale-best { font-size: 9px; font-weight: 800; letter-spacing: .06em; padding: 2px 6px; border-radius: 999px; background: var(--accent); color: var(--accent-fg); }
 .upscale-card-meta { display: flex; align-items: center; gap: 8px; }
 .upscale-stars { color: #f5b301; letter-spacing: 1px; font-size: 12px; }
 .upscale-stars-off { color: var(--muted); opacity: .55; }
 .upscale-tags { font-size: 11px; color: var(--muted); }
 .upscale-best-for { font-size: 12px; color: var(--muted); line-height: 1.35; }
-.upscale-download { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: color-mix(in srgb, #f59e0b 22%, transparent); color: #f59e0b; border: 1px solid color-mix(in srgb, #f59e0b 55%, transparent); }
+.upscale-download { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 50%, transparent); }
 .upscale-installed { font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 999px; color: var(--muted); border: 1px solid var(--border); }
 
 .upscale-quality-word { font-size: 11px; font-weight: 650; color: var(--text); }
@@ -1626,10 +1644,10 @@ dialog.upscale-dialog { width: min(500px, 92vw); }
 }
 .compare-banner span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .compare-banner .small-btn { padding: 3px 8px; font-size: 11px; background: #ffffff18; border-color: #ffffff30; color: #fff; }
-.compare-banner .small-btn:hover { border-color: var(--accent); color: var(--accent); }
+.compare-banner .small-btn:hover { border-color: #7be2c1; color: #7be2c1; }
 
-.stage.gallery-expanded { grid-template-rows: auto minmax(0, 1fr); }
-.stage.gallery-expanded :is(.stage-head, .preview-stage, .image-actions) { display: none; }
+.stage.gallery-expanded:not(.focus) { grid-template-rows: auto minmax(0, 1fr); }
+.stage.gallery-expanded:not(.focus) :is(.stage-head, .preview-stage, .image-actions) { display: none; }
 .stage.gallery-expanded .gallery-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
@@ -1721,6 +1739,8 @@ dialog.upscale-dialog { width: min(500px, 92vw); }
 .prompt-history-popover {
   top: calc(100% + 6px);
   bottom: auto;
+  right: 0;
+  left: auto;
   width: min(320px, 82vw);
   max-height: 260px;
   overflow-y: auto;

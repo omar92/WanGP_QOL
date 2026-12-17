@@ -7,10 +7,10 @@
 ## Why Studio over the main WanGP UI?
 
 - **Start from the task, not the model.** Video, Image, Audio, Speech or 3D, then a plain-language task like *Animate an image*, *Edit with references* or *Create audio for video*. The model picker filters to compatible models, recommends picks for the task, and tells you what is installed, partially installed, or **Download needed — with the download size** before you commit.
-- **Everything continues from your result.** Every preview and History item has the same honest action bars: **Animate / Extend, Edit, Enhance, Frames, Load settings, More, Details**. Upscale, interpolate, crop, outpaint, generate audio for a video, or turn a frame into a new shot without re-uploading anything.
+- **Everything continues from your result.** Every preview and History item has consistent grouped action bars: **Animate / Extend, Edit, Enhance / Tools, Use in / Frames, Load settings, More, Details**. Upscale, interpolate, crop, outpaint, generate audio for a video, or turn a frame into a new shot without re-uploading anything.
 - **References that just work.** Drag from History, disk or clipboard; drop media on the wrong task and Studio switches to the right one. Use `@Image1`, `@Image2` mentions in your prompt to point at exact references, with Enhance that understands them.
 - **Music for non-musicians.** Pick a recipe card (Calm piano, Egyptian pop, Game boss battle…), tap mood/tempo/vocal chips, or describe the song in one sentence and let Enhance write structured lyrics and style. Lyrics section buttons, duration shortcuts and model-correct controls included.
-- **Sound for your videos.** **Create audio for video** (or Enhance → Generate audio on any clip) uses MMAudio for synchronized sound effects and ambience, or PrismAudio for a soundtrack, matched to your video's timing, with mix/replace, volume, preview and save as video or audio.
+- **Sound for your videos.** **Create audio for video** (or **Tools ▾ → Generate audio** in Preview/Lightbox, **Enhance → Generate audio** in History) uses MMAudio for synchronized sound effects and ambience, or PrismAudio for a soundtrack, matched to your video's timing, with mix/replace, volume, preview and save as video or audio.
 - **A real editor, not a form.** Unified image/video crop, resize and trim with aspect presets, frame stepping, shortcuts and live rotate/flip; aligned A/B comparison with linked playback, wipe slider, difference overlay and inspection lens; export verified shareable copies.
 - **Never lose work.** Queue with progress, cancel, retry and edit-settings recovery; History with search, favorites, lineage and **Load settings / Load with new seed / Load prompt + seed**; details that show LoRAs, negative prompt, steps, guidance and reference thumbnails.
 - **Honest controls.** Names say what actually happens. Model-specific settings follow WanGP's own declarations, fixed values are shown as readouts, and Studio warns before any model download. No silent downloads, no silent truncation.
@@ -35,7 +35,7 @@ Studio uses WanGP’s runtime dependencies. Individual models, LoRAs and process
 1. Choose **Video**, **Image**, **Audio**, **Speech** or **3D**, then choose a task. You can also start with an item in **History**.
 2. Add the required media. Open the model picker to check compatibility and installation status. Select a preset if you want a starting configuration.
 3. Write a prompt, check the size or frame count and press **Generate**. Open **Queue** for progress and cancellation.
-4. Inspect the result in **History**. Use **Save** to download it, **Load settings** to reopen its settings or **Edit** and **Enhance** to continue working where available.
+4. Inspect the result in **History**. Use **Download** to save it, **Load settings** to reopen its settings or **Edit** and **Enhance** / **Tools** to continue working where available.
 
 | Goal | Start here |
 |---|---|
@@ -44,7 +44,7 @@ Studio uses WanGP’s runtime dependencies. Individual models, LoRAs and process
 | Replace part of a picture or extend its edges | [Masks and canvas extension](#masks-and-canvas-extension) |
 | Animate a still, edit footage or continue a shot | [Video](#video) |
 | Generate a sound, reuse a voice or create a mesh | [Audio, speech and 3D](#audio-speech-and-3d) |
-| Repeat a result, change the seed or recover references | [Reuse and recovery](#reuse-and-recovery) |
+| Repeat a result, change the seed or recover references | [Reuse, lineage and recovery](#reuse-lineage-and-recovery) |
 
 ## Workspace Layout
 
@@ -55,12 +55,12 @@ Studio is organized as a focused 3-column workspace (with collapsible sidebars a
   - **Task selector** (grouped by **Create**, **AI Edit**, **Canvas & Upscale**, **Edit & Extend**, and **Audio**) & dynamic **Attachment slots** (drag-and-drop from gallery cards, drag from disk onto the composer or preview stage, paste from clipboard, or click to upload; dropping media on a text-only task auto-switches to the best matching task with quick-switch toast buttons; tasks with missing required inputs display a dashed drop/paste zone).
   - **Contextual task subpanels** (appear only when relevant: *Overlap frames* for Extend, *Edit mode & Strength* for Video Edit / Image-to-Image, *Outpaint framing* for Image / Video Outpaint).
   - **Prompt** & collapsible **Negative prompt**, **✦ Enhance prompt** (with **Undo**), **History ▾** (last 20 submitted prompts, with reference restoration available after selecting the matching task), **Model picker** (with top **Recommended for this task** picks), **Generation preset** bar, universal **Size / Quality / Batch / Seed** controls (with one-click **🎲 Random seed**), and live **Computed resolution / frame readout**.
-    - Visible missing and partially installed models show estimated remaining bytes through `GET api/models/{model_type}/download-size`. Studio checks up to two models at once using remote file headers. Installed files are excluded. Offline, unlisted missing folders or unavailable metadata leave the status alone. Reopen the picker after 30 seconds to retry. Estimates follow current WanGP defaults and exclude optional task downloads.
+    - Visible missing and partially installed models show estimated remaining bytes through `GET /api/models/{model_type}/download-size`. Studio checks up to two models at once using remote file headers. Installed files are excluded. Offline, unlisted missing folders or unavailable metadata leave the status alone. Reopen the picker after 30 seconds to retry. Estimates follow current WanGP defaults and exclude optional task downloads.
 - **Center — Preview Stage & History Strip**:
   - Live preview during generation for every media type WanGP provides frames for — image, video (frame strip or looping TinyVAE MP4 clip), and SVG post-processor previews (`Follow generation` toggle + clickable mini preview if browsing history while generating).
-  - Interactive image **zoom / pan**, `100%` / `Fit`, **Focus mode** (`Space` / `Esc`), and **Full size** lightbox (`Enter`).
+  - Interactive image **zoom / pan**, `100%` / `Fit`, **Focus mode** (`Space` / `Esc`), and **Details** lightbox (`Enter` on a focused History card).
   - **Compare** mode (persistent floating Compare banner, side-by-side or draggable wipe **Slider**, and quick exit).
-  - Clean unified action bars under Preview & inside Lightbox (`Extend`/`Animate`, `Edit`, `Enhance`, `Load settings`, `More`, `Details`, `Delete`).
+  - Clean grouped action bars under Preview (`Extend`/`Animate`, `Edit`, `Enhance`/`Tools`, `Use in`/`Frames`, `Load settings`, `More`, `Details`, `Delete`) and inside the **Details** Lightbox (`Load prompt + seed`, `Copy prompt`, `Load settings`, `Compare with original`, `Show source`, `Delete`, `Animate`/`Extend`, `Edit`, `Tools`, `Download`).
   - Filterable **History** strip or expandable **Grid** view (`Grid` / `Strip` toggle, **Select** multi-select mode, `☆` Favorites only, server-backed search by prompt/model/filename/task across the full gallery, filter by media type, `Showing N of M` count, and **Load more** pagination), with card type icons, hover quick-actions (`☆/★` favorite, `⇔` compare, `⋮` actions menu), and right-click / long-press context menus.
 - **Right — Inspector** (collapsed by default on first visit; state persisted in `localStorage`):
   - **Settings** tab: Active preset summary, **Creative LoRAs** (with per-LoRA strength sliders), and **Model settings** (core settings upfront + collapsible **Advanced settings** section that auto-expands when modified, with per-model overrides memory).
@@ -107,7 +107,7 @@ Uploads are limited to 512 MiB each. Studio checks image readability and limits 
 - **Positional `@ImageN` mentions**: Mentions work automatically in every instruction-based task that accepts reference images (**AI Edit**, **Style Transfer**, **Character Swap**, **Edit with references**, **Image to image**, **Animate an image**, **Reference to video**, **Edit a video**, **Outpaint a video**, **Remake a video**, and **Audio-driven video**), whenever at least one reference image is attached and the selected model accepts references. Start/end frames, guide images, source video/audio, and masks stay unnumbered (`@Image1` always targets the first `image_refs` item). Mentions stay off in Speech, negative prompts, **Remove Background**, **Layer Decomposition**, **AI Upscale**, **Inpaint**, **Image to 3D**, **Extend a video**, and **First and last frame**. Type `@` at a word boundary to pick `@Image1`, `@Image2`, … (emails and ordinary `@` prose are unaffected). Search by number, filename, role or label. Use arrows and Enter to pick, Escape to close. A card badge inserts its token. Select a token to locate the card or use its mention count to cycle through the text. Labels such as Bag help you search. Roles can supply instructions, and Swap keeps its own person description.
 - **Links and repairs**. Each card has its own identity, even for duplicate files. Reordering follows the card. Replacement keeps its links. Undo restores the previous tray and text. Removal creates an explicit broken token such as `@MissingImage2`. Remove it or insert the intended card again from the picker. A broken or unsupported link anywhere in the composition blocks submission. Unmentioned cards are allowed.
 - **Instructions and preview**. Automatic instructions adapt to supported editor roles. Typing a mention switches to Custom. Preview generated instructions before inserting them alongside your description. Inserting switches off automatic additions. Expand **Submitted prompt** to see the resolved text and contributions from your description, references, preset and task. `POST /api/prompt-preview` shares generation's prompt preparation. Background removal shows its fixed text. Layer Decomposition uses its default only for empty text.
-- **Sets and History**. Save, rename, update, load or delete browser-local sets. Loading checks sources and model limits and previews affected links or task changes. Swap saves sheets separately from Original. Prompt History can reuse text against current cards or restore the recorded references in the same task. Older text without verified links needs repair. Recreate keeps authored text, preset contribution, instruction mode, submitted text and card metadata separate.
+- **Sets and History**. Save, rename, update, load or delete browser-local sets. Loading checks sources and model limits and previews affected links or task changes. Swap saves sheets separately from Original. Prompt History can reuse text against current cards or restore the recorded references in the same task. Older text without verified links needs repair. **Load settings** keeps authored text, preset contribution, instruction mode, submitted text and card metadata separate.
 - **Enhance with mentions**. Enhance sends your description with numbered references. Review missing, invented or ambiguous links before applying. Insert missing mentions, keep the original or apply and repair. Undo follows reordered cards and asks before discarding later edits. Check meaning yourself, especially with start/end frames or control images. Matching numbers cannot detect a reversed relationship.
 
 ## Generation settings and history
@@ -123,7 +123,7 @@ Uploads are limited to 512 MiB each. Studio checks image readability and limits 
 
 ## Media Modes & Tasks
 
-The task selector adapts to the catalog. The following sections cover all 26 tasks across five modes. Optional inputs depend on the chosen model.
+The task selector adapts to the catalog. The following sections cover all 28 tasks across five modes. Optional inputs depend on the chosen model.
 
 ### Video
 
@@ -139,7 +139,7 @@ The task selector adapts to the catalog. The following sections cover all 26 tas
 - **Audio-driven video**: Drive generation from an `audio_guide` (with optional start frame or references).
 - **Remake a video** uses Viggle Remake. Attach the source clip and at least one painted reference frame. The task requests the original soundtrack unless you supply an audio guide.
 
-For **Reference to video**, a start frame and audio guide are optional. **Edit a video** and **Outpaint a video** can also take a mask, ordered references and audio. **Extend a video** accepts an optional end frame and audio. For a new shot starting on a specific frame, use **Grab current frame** or **Use last frame** from the video’s Edit menu. Both open **Animate an image** with that frame attached.
+For **Reference to video**, a start frame and audio guide are optional. **Edit a video** and **Outpaint a video** can also take a mask, ordered references and audio. **Extend a video** accepts an optional end frame and audio. For a new shot starting on or editing a specific frame, open the video’s **Frames ▾** menu in Preview (or **Edit ▾** in Lightbox / **Frames** in History) and choose **Animate current frame** / **AI Edit current frame** or **Animate last frame** / **AI Edit last frame**.
 
 ### Image editing
 
@@ -174,7 +174,7 @@ Select **Edit → AI Edit** in the preview or lightbox to start from the display
 
 ### AI Upscale
 
-- **AI Upscale** opens a single-source composer. Drop an image, or choose **Tools ▾ → AI Upscale** in the preview or lightbox. The picker recommends fast reference editors and also lists other reference, denoising and experimental plain-control models. Your last compatible AI Upscale selection takes priority. **Show incompatible** reveals disabled alternatives. Installed and Favorites still filter the list. Cards estimate whether the current scale fits a single pass. Eligibility reflects model declarations, and individual editors may interpret the picture differently.
+- **AI Upscale** opens a single-source composer. Drop an image, or choose **Enhance ▾ → AI Upscale** in Preview (or **Tools ▾ → AI Upscale** in Lightbox / **Enhance → AI Upscale** in History). The picker recommends fast reference editors and also lists other reference, denoising and experimental plain-control models. Your last compatible AI Upscale selection takes priority. **Show incompatible** reveals disabled alternatives. Installed and Favorites still filter the list. Cards estimate whether the current scale fits a single pass. Eligibility reflects model declarations, and individual editors may interpret the picture differently.
   - Select **1.5×**, **2×** (default), **3×**, **4×** or **Custom** (any finite scale above 1). Studio rounds each dimension to the model block size and displays source → target above **Generate**. Studio checks the output against the selected model’s recommended pixel area, declared width and height bounds, minimum area and fixed sizes. A 4480×4480 budget allows an equivalent pixel area in other shapes unless dimensions are restricted. Models without an explicit budget show the WanGP default. Scale alone does not trigger a warning. Studio checks individual tiles separately from the RAM needed to blend the full canvas. Generate remains available without confirmation and submits the displayed dimensions. WanGP may resize or run out of memory. The job reports any returned size change. Invalid dimensions and Pillow decoding safety limits still apply.
   - **Faithful**, **Balanced** and **Creative** change the detail instructions. When the editor exposes a plain denoising mode they also set **Strength** to 0.20, 0.30 or 0.55. Reference editors such as Fibo Edit Turbo use prompt guidance. **Framing**, **Style** and **Face** add preservation requests. They cannot guarantee identity or exact details. The prompt is optional.
   - **Render overlapping tiles** (experimental) resizes the source for conditioning, submits overlapping crops (warnings above 64 tiles or below 256 px per tile side) to the selected generation model with a shared seed, then blends the results into one RGB PNG. Tile count and dimensions appear before submission. Cancelling stops the active tile and pending work. Tiles can introduce seams, inconsistent details or color differences. Studio saves WanGP settings in a matching JSON file beside the composite PNG. Keep the pair together.
@@ -200,10 +200,10 @@ Select **Edit → AI Edit** in the preview or lightbox to start from the display
 | Audio | **Music** | Write lyrics or insert **[Instrumental]**. Describe genre, BPM, key and vocal style separately. |
 | Audio | **Sound effects** | Describe the sound you want to generate. |
 | Audio | **Audio variation** | Attach an audio guide and describe the desired variation. |
-| Audio | **Create audio for video** | Attach a video of at least one second or use **Enhance → Generate audio** on a video. |
+| Audio | **Create audio for video** | Attach a video of at least one second or use **Tools ▾ → Generate audio** in Preview/Lightbox (or **Enhance → Generate audio** in History). |
 | Speech | **Text to speech** | Enter the words to speak and choose a speech model. |
 | Speech | **Voice reference** | Attach reference audio and enter the text to speak. |
-| 3D | **Image to 3D** | Supply a clear reference image or choose **Edit → Turn into 3D** from a picture. |
+| 3D | **Image to 3D** | Supply a clear reference image or choose **Use in ▾ → Turn into 3D** in Preview/History (or **Edit ▾ → Turn into 3D** in Lightbox). |
 | 3D | **Text to 3D** | Describe the object and select a text-capable 3D model. |
 
 **Create audio for video** uses MMAudio or PrismAudio to follow the source video’s timing. Start in Audio or choose **Generate audio** from the video preview, lightbox or History menu. Choose Rain ambience, Footsteps, City street or Epic soundtrack to fill the editable prompt, or leave it blank. MMAudio also accepts a negative prompt. Studio asks before downloading missing processor files.
@@ -228,7 +228,7 @@ For speech, keep the words separate from the voice description or delivery instr
 
 **Settings** shows steps and guidance where available, including fixed values. Advanced settings can include LM or audio guidance, rescale, temperature, Top K, Top P and sentence pauses. Clear the negative prompt to suppress it or choose **Reset negative prompt** to restore the preset or model value. Personal presets store audio mode and duration with settings and secondary text with prompts. **Load settings** restores recording roles and source choices.
 
-For API clients, `api/generate` accepts `model_mode`, `alt_prompt`, `audio_prompt_type`, `audio_duration` and `audio_scale`. Use the catalog’s `audio_controls` for source codes and required attachment keys (`audio_guide`, `audio_guide2`, `audio_guide3`, `custom_guide`). Append the independent option flag when enabled. Omit `negative_prompt` to inherit or send an empty string to clear it.
+For API clients, `POST /api/generate` accepts `model_mode`, `alt_prompt`, `audio_prompt_type`, `audio_duration` and `audio_scale`. Use the catalog’s `audio_controls` for source codes and required attachment keys (`audio_guide`, `audio_guide2`, `audio_guide3`, `custom_guide`). Append the independent option flag when enabled. Omit `negative_prompt` to inherit or send an empty string to clear it.
 
 Play supported audio and speech results in the preview. Studio provides a download link for mesh files. Open the downloaded file in a compatible 3D viewer.
 
@@ -238,25 +238,27 @@ Play supported audio and speech results in the preview. Studio provides a downlo
 
 Quick workflows are grouped under consistent action bars in both the main Preview Stage and the Lightbox:
 
-- **For Videos** — `[ Extend ]  [ Edit ▾ ]  [ Tools ▾ ]  [ Load settings ]  [ Compare ▾ ]  [ Full size ]  |  [ Delete ]`:
+- **For Videos** — `[ Extend ]  [ Edit ▾ ]  [ Tools ▾ ]  [ Frames ▾ ]  [ Load settings ]  [ More ▾ ]  [ Details ]  |  [ 🗑 ]`:
   - **Extend**: Sends video straight to `Extend a video`.
-  - **Edit ▾**: *Edit / Restyle video*, *Outpaint canvas*, *Remake a video*, *Grab current frame → Animate* (extracts the exact frame at the player's current timestamp as `Start Frame`), *Grab current frame → AI Edit*, *Use last frame → Animate* (decodes the true terminal frame via FFmpeg).
-  - **Tools ▾**: *Variations* (restores settings with `-1` seed), *Reuse prompt & seed* (copies only prompt and seed without changing task/attachments), *Upscale / Interpolate* (grouped upscaler cards with output-quality stars, speed tags, best-for guidance, and Installed/Download-needed badges).
+  - **Edit ▾**: *Edit / Restyle video*, *Remake a video*, *Outpaint canvas*, *Crop, resize & trim*, *Trim here & Extend*.
+  - **Tools ▾**: *Upscale resolution* (grouped upscaler cards with output-quality stars, speed tags, best-for guidance, and Installed/Download-needed badges), *Generate audio*, *Interpolate frames*.
+  - **Frames ▾**: *Choose frame…*, *Animate current frame* / *AI Edit current frame* / *Save frame as PNG* (extracts the exact frame at the player's current timestamp), *Animate last frame* / *AI Edit last frame* (decodes the true terminal frame via FFmpeg). (In Lightbox, frame actions and *Crop, resize & trim* live inside **Edit ▾**.)
+  - **More ▾**: *Load with new seed*, *Load prompt + seed*, *Copy prompt*, *Compare with another…*, *Compare with original*, *Show source*, and *Export copy…* (in Lightbox, *Load with new seed* and *Export copy…* live inside **Tools ▾**).
 - **Images** — Use **Animate** to send a picture to video. **Edit → Crop & Resize** opens the [shared editor](#crop-resize--trim). In the Lightbox, find it under **Tools**. **Enhance** offers AI Upscale and Upscale & Post-Process. **Use in** sends images to other tasks. **More** includes load, compare and source actions.
-- **Video** — Open **Tools** in Preview or Full size, or right-click a History card. **Upscale resolution** offers spatial processors, including a separate Face refinement group. **Interpolate frames** creates intermediate frames for smoother motion at the same playback speed. Complex motion can warp. Run one tool or enable the other in the same job.
-  - Check the estimates before running. Resolution, FPS, frame count and duration can vary with alignment, timing and endpoint handling. Preview and Full size show available output dimensions, frame rate, duration, video codec, first audio codec or absence of audio, and file size. **Hide known downloads** keeps processors with **Unknown** installation status visible. Video tools remember their last submitted options independently. Load settings uses the saved processor’s catalog type.
+- **Video** — Open **Tools ▾** in Preview or Lightbox, or right-click a History card (**Enhance**). **Upscale resolution** offers spatial processors, including a separate Face refinement group. **Interpolate frames** creates intermediate frames for smoother motion at the same playback speed. Complex motion can warp. Run one tool or enable the other in the same job.
+  - Check the estimates before running. Resolution, FPS, frame count and duration can vary with alignment, timing and endpoint handling. Preview and the **Details** Lightbox show available output dimensions, frame rate, duration, video codec, first audio codec or absence of audio, and file size. **Hide known downloads** keeps processors with **Unknown** installation status visible. Video tools remember their last submitted options independently. Load settings uses the saved processor’s catalog type.
   - For images, **Upscale & Post-Process** supports search, **Installed only**, remembers your last-used processor and parameters per media kind, and reports catalog load failures separately from empty processor lists. Image and video spatial multipliers default to 2× when available and no native default is specified. The displayed dimensions are estimates. **Download & run** indicates missing checkpoints. **Load settings** on a postprocessed output reopens the dialog with the recorded processor and parameters. Follow generation compares completed image/video edits, outpaints (native, masked, and editor), crops, extends, and processor results against their source.
 ### Reuse, lineage and recovery
 
 | Action | What it does |
 |---|---|
 | **Download** | Downloads the selected file from the preview, lightbox, or card context menu (with unified naming everywhere). Keep the original output and its metadata if you want to recreate it later. |
-| **Reuse prompt and seed** | Available in preview (`Tools ▾ → Reuse prompt & seed`) and lightbox (`Reuse prompt and seed`): loads saved prompt text, negative prompt and seed without changing your current task or attachments (unlike **Load settings** or **Variations**). |
+| **Load prompt + seed** | Available in Preview (`More ▾ → Load prompt + seed`), Lightbox (`Load prompt + seed`), and History (`Load → Load prompt + seed`): loads saved prompt text, negative prompt and seed without changing your current task or attachments (unlike **Load settings** or **Load with new seed**). |
 | **Load settings** | Restores the full task, model settings, prompts, seed, resolution, LoRAs, exact video frame count, edit/outpaint settings, and linked inputs — or reopens the matching processor dialog with the saved processor and parameters for postprocessed results. |
-| **Variations** | Reopens model settings with a random seed (`-1`). |
-| **Compare with original** | Inside **Compare ▾** in Preview, in Lightbox, and in the card context menu; disabled when no `.studio-sources` link exists or the original file is missing; opens Slider / Side-by-side comparison directly against the recorded source. |
-| **Show source** | Inside **Compare ▾** in Preview, in Lightbox, and in the card context menu; selects the recorded parent item in History/Lightbox, previews uploaded source files in a modal, or explains clearly when the source file was deleted or unlinked. |
-| **Compare** | Open **Compare ▾ → Compare with another…**, then pick another History item (or click **Compare** in Lightbox / `⇔` on a card). Two images support **Slider** and **Side by side** with shared zoom and pan; two videos support **Slider** and **Side by side** with live synced play/pause, timeline scrubbing, drift correction, playback speed, and a shared transport bar. Completed edits, outpaints, crops, extends, and upscales auto-compare when following generation. Use **Exit** to return. |
+| **Load with new seed** | Available in Preview (`More ▾ → Load with new seed`), Lightbox (`Tools ▾ → Load with new seed`), and History (`Load → Load with new seed`): reopens model settings with a random seed (`-1`). |
+| **Compare with original** | Inside **More ▾** (`Compare & Source`) in Preview, top-level in Lightbox, and inside **Compare** in the card context menu; disabled when no `.studio-sources` link exists or the original file is missing; opens Slider / Side-by-side comparison directly against the recorded source. |
+| **Show source** | Inside **More ▾** (`Compare & Source`) in Preview, top-level in Lightbox, and inside **Compare** in the card context menu; selects the recorded parent item in History/Lightbox, previews uploaded source files in a modal, or explains clearly when the source file was deleted or unlinked. |
+| **Compare** | Open **More ▾ → Compare with another…** in Preview, then pick another History item (or click **Compare** in Lightbox / `⇔` on a card / **Compare with another…** in the card menu). Two images support **Slider** and **Side by side** with shared zoom and pan; two videos support **Slider** and **Side by side** with live synced play/pause, timeline scrubbing, drift correction, playback speed, and a shared transport bar. Completed edits, outpaints, crops, extends, and upscales auto-compare when following generation. Use **Exit** to return. |
 | **Delete** / **Bulk Delete** | Immediately moves one or multiple selected outputs and associated JSON and Studio source links into `.studio-trash` in the output folder, with a single one-click **Undo** toast restoring everything deleted together. |
 
 In the Lightbox, use **‹** / **›** (or `←` / `→` keys), **☆/★**, **Compare**, and **Download** from the unified header/action bars; Lightbox details display **Task**, **Source**, **Model**, **Dimensions**, **Duration**, **FPS**, **Frames**, **File size**, **Date**, **Seed**, and **Prompt** directly from the cached gallery payload. In **History**, click **Select** (or `Shift`/`Ctrl`-click cards) to **Favorite**, pass multiple images to **Edit with refs**, **Download**, or batch **Delete** with one Undo.
@@ -287,11 +289,11 @@ Open **Generation preset** to inspect a preset before applying it. Use **Refresh
 
 ### Video details
 
-In Full size, expand **Video and audio streams** for display size, exact average frame rate, color information and audio tracks. Studio uses ffprobe on demand and caches results by file revision. Warnings flag odd dimensions, HDR and multiple audio tracks. Basic preview information remains available without ffprobe.
+In the **Details** Lightbox, expand **Video and audio streams** for display size, exact average frame rate, color information and audio tracks. Studio uses ffprobe on demand and caches results by file revision. Warnings flag odd dimensions, HDR and multiple audio tracks. Basic preview information remains available without ffprobe.
 
 ### Choose frame
 
-In a video’s Edit menu or History card menu choose **Choose frame…**. Scrub, click a thumbnail, jump to First or Last, or step with the left and right arrows. Speed, volume and loop affect playback only. Save a PNG in History, download it, or send the selected frame to a compatible task. The picker indexes up to 20,000 video packets using presentation timestamps. Clips without playable streams or timestamps may require conversion.
+In a video’s **Frames ▾** menu in Preview, **Edit ▾** in Lightbox, or **Frames** in the History card menu, choose **Choose frame…**. Scrub, click a thumbnail, jump to First or Last, or step with the left and right arrows. Speed, volume and loop affect playback only. Save a PNG in History, download it, or send the selected frame to a compatible task. The picker indexes up to 20,000 video packets using presentation timestamps. Clips without playable streams or timestamps may require conversion.
 
 ### Crop, resize & trim
 
@@ -326,24 +328,29 @@ A and B show dimensions and FPS. **Audio B** cycles through muted, A and B. **Ti
 
 ### Export a shareable copy
 
-Use **Enhance → Export copy** or the History menu. Compatible, High quality and Smaller MP4 use H.264. Advanced allows CRF 12–35. Silent MP4 drops audio. Animated GIF takes the first 15 seconds at 12 fps and up to 640 pixels wide. Audio only extracts the first soundtrack to WAV. Availability depends on input tracks, HDR and installed encoders. Download original keeps the original file bytes.
+Use **More ▾ → Export copy…** in Preview, **Tools ▾ → Export copy…** in Lightbox, or **Export copy…** in the History card menu. Compatible, High quality and Smaller MP4 use H.264. Advanced allows CRF 12–35. Silent MP4 drops audio. Animated GIF takes the first 15 seconds at 12 fps and up to 640 pixels wide. Audio only extracts the first soundtrack to WAV. Availability depends on input tracks, HDR and installed encoders. Download original keeps the original file bytes.
 
 ## Shortcuts
 
 | Key or gesture | Action |
 |---|---|
+| `?` outside inputs and open dialogs | Open **Shortcuts & Tips** |
 | Ctrl or Cmd + Enter in the main prompt | Generate |
 | Paste a clipboard image with no dialog open | Attach it or switch to a supported task |
+| `Alt + Left / Right` on a reference card | Reorder reference image |
 | Left / Right arrow outside input and playback controls | Browse the filtered History list |
-| Enter or Space on a focused History card | Open the lightbox |
-| Space outside controls | Toggle focus mode |
+| Left / Right arrow in Lightbox or Choose frame | Previous / next History item (Lightbox) or step frame (Choose frame) |
+| Enter or Space on a focused History card | Open the **Details** lightbox |
+| Space outside controls | Toggle focus mode (or hold while paused in Compare to blink-swap A and B) |
 | Esc | Leave focus mode or dismiss an active menu or dialog |
 | Mouse wheel over History | Scroll the strip horizontally |
 | Mouse wheel over an image / drag | Zoom / pan |
 | Double-click the image preview | Fit the image |
 | Double-click a panel divider | Reset its size |
-| Ctrl or Cmd + Z in Mask Painter | Undo a stroke |
-| Ctrl/Cmd + Y or Ctrl/Cmd + Shift + Z in Mask Painter | Redo a stroke |
+| Ctrl or Cmd + Z in Mask Painter or Crop editor | Undo a stroke / edit |
+| Ctrl/Cmd + Y or Ctrl/Cmd + Shift + Z in Mask Painter or Crop editor | Redo a stroke / edit |
+| `I` / `O` and Left / Right (`Shift` for 10 frames) in Crop, resize & trim | Set In/Out trim endpoints and step frames (`Space` plays/pauses) |
+| `Alt + Arrows` (`Shift` for 10 px) on focused Crop canvas | Nudge crop selection |
 
 ## Troubleshooting
 
@@ -360,6 +367,7 @@ Use **Enhance → Export copy** or the History menu. Compatible, High quality an
 
 | File | Purpose |
 |---|---|
+| [`__init__.py`](__init__.py) | Package marker for `plugins.studio` imports |
 | [`plugin.py`](plugin.py) | Plugin registration, standalone route and embedded Gradio tab |
 | [`plugin_info.json`](plugin_info.json) | Plugin metadata & current Studio version |
 | [`api.py`](api.py) | FastAPI routes, Pydantic request schemas, WebSocket `/api/events` |
@@ -369,15 +377,17 @@ Use **Enhance → Export copy** or the History menu. Compatible, High quality an
 | [`video.py`](video.py) | Stream inspection, encoder checks and verified temporary renders |
 | [`download_size.py`](download_size.py) | Missing model files and cached HEAD size estimates |
 | [`service.py`](service.py) | Catalog/capability discovery, settings resolution, mask/outpaint/crop/frame helpers, generation queue, trash/restore |
-| [`web/index.html`](web/index.html) | Workspace shell, composer panels, preview/lightbox bars, Crop & Mask Painter & Upscale/Preset dialogs |
+| [`web/index.html`](web/index.html) | Workspace shell, composer panels, preview/lightbox bars, Model Picker, Presets, Mask Painter, Upscale/Post-Process, Crop/Trim, Frame Picker, Soundtrack Review, Export, Shortcuts and modal dialogs |
 | [`web/js/app.js`](web/js/app.js) | Client state, draft persistence, task compatibility, live framing previews, cropper, mask painter |
 | [`web/css/studio.css`](web/css/studio.css) | Responsive light/dark studio styling |
 | [`AUDIO-AUDIT.md`](AUDIO-AUDIT.md) | Phase 0 model coverage, checks and limitations |
 | [`tests/test_studio.py`](tests/test_studio.py) | Unit and API regression suite |
 | [`tests/test_studio_ui.py`](tests/test_studio_ui.py) | Optional browser checks against an isolated Studio server and simulated model session |
-| `AGENTS.md` (development checkout) | Contributor guidance on model compatibility, documentation, testing and Git scope |
+| [`AGENTS.md`](AGENTS.md) (development checkout) | Contributor guidance on model compatibility, documentation, testing and Git scope |
 | [`ROADMAP.md`](ROADMAP.md) | Development tracker, user workflows and acceptance checks for each phase |
 | [`README.md`](README.md) / [`CHANGELOG.md`](CHANGELOG.md) | User/developer documentation and commit-by-commit version notes |
+| [`tools/publish-studio.ps1`](tools/publish-studio.ps1) | Syncs `plugins/studio` (dev) to the public `WanGP-Studio` clone for release |
+| [`LICENSE.txt`](LICENSE.txt) / [`screenshot.png`](screenshot.png) | WanGP Community License 2.0 and workspace preview screenshot |
 
 ## API reference
 
@@ -397,12 +407,16 @@ For **AI Upscale**, send `task_name="AI Upscale"`, `model_type`, `attachments.im
 |---|---|
 | `GET /` & `GET /assets/{name:path}` | Serves Studio UI HTML and cache-busted JS/CSS assets |
 | `GET /api/catalog` | Lists models, media types, capabilities, edit modes, `max_pixels`, `vae_block_size` |
+| `GET /api/models/{model_type}/download-size` | Estimates missing model/dependency download bytes from cached remote HEAD sizes |
 | `GET /api/models/{model_type}` | Returns model defaults, presets, installed LoRAs, and Tier 3 field schema |
 | `POST /api/upload` | Uploads reference/guide media into `outputs/studio_uploads/` (512 MiB cap, images are decode-checked) |
 | `POST /api/output-size` | Accepts model, size, task, duration and framing fields from a generation request. For custom margins include the guide attachment. Returns `resolution`, optional `adjusted_from` and video frame count `video_length` without queueing a job or writing masks. |
+| `POST /api/prompt-preview` | Resolves authored prompt, reference instructions, preset text and task defaults without queueing a job |
 | `POST /api/generate` | Validates inputs and queues generation batch jobs; a partial batch returns the queued jobs plus `partial`/`error` instead of failing the whole request |
-| `POST /api/enhance` | Runs Wan2GP's native prompt enhancer on the current prompt and attachments |
+| `POST /api/enhance` | Runs Wan2GP's native prompt enhancer on the current prompt and attachments (or drafts lyrics + style when `song_draft: true` on Music) |
 | `GET /api/jobs` / `POST /api/jobs/{job_id}/cancel` | Lists active/recent jobs or cancels a running job |
+| `GET /api/soundtracks/{job_id}/{kind}` | Streams staged soundtrack review `video` (MP4) or `audio` (WAV) for a completed soundtrack job |
+| `POST /api/soundtracks/{job_id}/{action}` | Publishes `video` or `audio` to History or `discard`s a staged soundtrack preview |
 | `GET /api/gallery` / `GET /api/reference-uploads` | Lists outputs (`limit`, `q`, `kind`) with cached image/video/audio metadata (`dimensions`, `duration_s`, `fps`, `frames`), `.studio-sources` `lineage`, `total`, `filtered_total`, `has_more`, or uploaded reference images |
 | `POST /api/gallery/frame-times`, `POST /api/gallery/save-frame` | Read presentation timestamps or save a selected PNG with its source link. Supply path, revision and timestamp for saving. |
 | `POST /api/video/export-options`, `POST /api/video/export` | Check available formats or queue an export from the selected file revision |
@@ -424,7 +438,7 @@ For **AI Upscale**, send `task_name="AI Upscale"`, `model_type`, `attachments.im
 Run these commands from the WanGP application root on Windows with the development plugin in `plugins/studio/`. The browser suite uses Playwright and Chrome or Playwright Chromium. It starts an isolated local server with a simulated model session. It checks the interface and submitted settings without running GPU inference.
 
 ```powershell
-env\Scripts\python.exe -m py_compile plugins\studio\service.py plugins\studio\api.py plugins\studio\upscale.py plugins\studio\outpaint.py plugins\studio\tests\test_studio.py
+env\Scripts\python.exe -m py_compile plugins\studio\__init__.py plugins\studio\plugin.py plugins\studio\service.py plugins\studio\api.py plugins\studio\upscale.py plugins\studio\outpaint.py plugins\studio\video.py plugins\studio\soundtrack.py plugins\studio\download_size.py plugins\studio\tests\test_studio.py plugins\studio\tests\test_studio_ui.py
 node --check plugins\studio\web\js\app.js
 env\Scripts\python.exe -m unittest plugins.studio.tests.test_studio
 env\Scripts\python.exe -u -m unittest plugins.studio.tests.test_studio_ui

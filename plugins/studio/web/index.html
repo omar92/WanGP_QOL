@@ -235,7 +235,7 @@
           <label id="image-frame-row" class="chip-control">Framing
             <select id="image-framing">
               <option value="source">Match original</option>
-              <option value="model">Original aspect Â· model budget</option>
+              <option value="model">Original aspect &middot; model budget</option>
               <option value="manual">Custom aspect and size</option>
             </select>
           </label>
@@ -267,7 +267,7 @@
             <label><input type="checkbox" id="upscale-style" checked> Style</label>
             <label><input type="checkbox" id="upscale-identity" checked> Face</label>
           </div>
-          <label><input type="checkbox" id="upscale-tiled"> Render overlapping tiles Â· experimental</label>
+          <label><input type="checkbox" id="upscale-tiled"> Render overlapping tiles &middot; experimental</label>
           <span id="upscale-hint" class="muted"></span>
         </div>
         <div id="extend-controls" class="task-subpanel hidden">
@@ -299,9 +299,9 @@
           <div class="outpaint-body">
             <div class="outpaint-inputs">
               <div id="outpaint-directions" class="outpaint-presets hidden" role="group" aria-label="Extend one side by 50 percent">
-                <button type="button" class="small-btn" data-outpaint-preset="0 0 50 0">â† Left</button>
-                <button type="button" class="small-btn" data-outpaint-preset="50 0 0 0">â†‘ Top</button>
-                <button type="button" class="small-btn" data-outpaint-preset="0 50 0 0">â†“ Bottom</button>
+                <button type="button" class="small-btn" data-outpaint-preset="0 0 50 0">&larr; Left</button>
+                <button type="button" class="small-btn" data-outpaint-preset="50 0 0 0">&uarr; Top</button>
+                <button type="button" class="small-btn" data-outpaint-preset="0 50 0 0">&darr; Bottom</button>
                 <button type="button" class="small-btn" data-outpaint-preset="0 0 0 50">Right &rarr;</button>
               </div>
               <div id="outpaint-ratio-fields" class="outpaint-grid">
@@ -369,7 +369,7 @@
           <button type="button" id="live-mini" class="hidden" title="Return to live generation"><img alt="Live preview"><span></span></button>
           <canvas id="compare-lens" width="192" height="192" hidden></canvas>
           <div id="compare-banner" class="compare-banner hidden" role="group" aria-label="Compare">
-            <span id="compare-banner-text">Comparing Â· Pick another result below</span>
+            <span id="compare-banner-text">Comparing &middot; Pick another result below</span>
             <button type="button" id="compare-mode-btn" class="small-btn hidden">Slider</button>
             <div id="compare-tools" class="hidden">
               <button type="button" id="compare-swap" class="small-btn" title="Swap A and B positions">Swap</button>
@@ -631,7 +631,7 @@
     </div>
     <div id="ref-view-body" class="ref-view-body"></div>
   </dialog>
-  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+  <div class="toast-stack" id="toast-stack" popover="manual" aria-live="polite"></div>
 
   <dialog class="studio-dialog" id="profiles" aria-labelledby="profile-title" closedby="any">
     <div class="dialog-head">
@@ -709,7 +709,7 @@
     <div class="dialog-head">
       <h1 id="lightbox-title">Media Preview</h1>
       <div class="lb-head-actions">
-        <button type="button" id="lb-prev-btn" class="small-btn" aria-label="Previous item" title="Previous (â†)">‹</button>
+        <button type="button" id="lb-prev-btn" class="small-btn" aria-label="Previous item" title="Previous (&larr;)">‹</button>
         <button type="button" id="lb-next-btn" class="small-btn" aria-label="Next item" title="Next (&rarr;)">›</button>
         <button type="button" id="lb-star-btn" class="small-btn" aria-label="Favorite result" title="Favorite result">☆</button>
         <button type="button" id="lb-compare-btn" class="small-btn" title="Compare with another item">Compare</button>
@@ -730,12 +730,12 @@
           <button type="button" class="small-btn delete-image">Delete</button>
           <button type="button" id="lb-animate-btn" class="small-btn image-only hidden">Animate</button>
           <div class="action-menu image-only hidden" id="lb-image-edit-menu">
-            <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Edit â–¾</button>
+            <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Edit &#9662;</button>
             <div class="menu-popover hidden" role="menu">
               <div class="menu-group-label" role="presentation">AI Editors</div>
               <button type="button" role="menuitem" data-image-action="AI Edit" data-mode-required="image" data-cap-required="ai_edit">AI Edit</button>
-              <button type="button" role="menuitem" data-image-action="Character Swap" data-mode-required="image" data-cap-required="character_swap">Character Swap Â· Viggle</button>
-              <button type="button" role="menuitem" data-image-action="viggle-turbo">Quick Edit Â· Viggle Turbo</button>
+              <button type="button" role="menuitem" data-image-action="Character Swap" data-mode-required="image" data-cap-required="character_swap">Character Swap &middot; Viggle</button>
+              <button type="button" role="menuitem" data-image-action="viggle-turbo">Quick Edit &middot; Viggle Turbo</button>
               <button type="button" role="menuitem" data-image-action="Style Transfer" data-mode-required="image" data-cap-required="style_transfer">Style Transfer</button>
               <button type="button" role="menuitem" data-image-action="Layer Decomposition" data-mode-required="image" data-cap-required="layers">Layer Decomposition</button>
               <button type="button" role="menuitem" data-image-action="Remove Background" data-mode-required="image" data-cap-required="matting">Remove Background</button>
@@ -751,7 +751,7 @@
             </div>
           </div>
           <div class="action-menu image-only hidden" id="lb-image-tools-menu">
-            <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Tools â–¾</button>
+            <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Tools &#9662;</button>
             <div class="menu-popover hidden" role="menu">
               <button type="button" role="menuitem" data-image-action="variation">Load with new seed</button>
               <button type="button" role="menuitem" data-image-action="upscale">Upscale &amp; Post-Process</button>
@@ -761,7 +761,7 @@
           </div>
           <button type="button" id="lb-extend-video-btn" class="small-btn video-only hidden">Extend</button>
           <div class="action-menu video-only hidden" id="lb-video-edit-menu">
-            <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Edit â–¾</button>
+            <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Edit &#9662;</button>
             <div class="menu-popover hidden" role="menu">
               <div class="menu-group-label" role="presentation">Video Editors</div>
               <button type="button" role="menuitem" data-video-action="edit" data-mode-required="video" data-cap-required="video_edit">Edit / Restyle video</button>
@@ -776,7 +776,7 @@
             </div>
           </div>
           <div class="action-menu video-only hidden" id="lb-video-tools-menu">
-            <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Tools â–¾</button>
+            <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Tools &#9662;</button>
             <div class="menu-popover hidden" role="menu">
               <button type="button" role="menuitem" data-video-action="variation">Load with new seed</button>
               <button type="button" role="menuitem" data-video-action="upscale">Upscale resolution</button>
@@ -1013,7 +1013,7 @@
       <dl class="shortcuts-list">
         <dt><kbd>Ctrl</kbd>+<kbd>Enter</kbd></dt><dd>Generate from the composer</dd>
         <dt><kbd>Space</kbd></dt><dd>Toggle Focus preview</dd>
-        <dt><kbd>â†</kbd> / <kbd>&rarr;</kbd></dt><dd>Browse previous or next History item</dd>
+        <dt><kbd>&larr;</kbd> / <kbd>&rarr;</kbd></dt><dd>Browse previous or next History item</dd>
         <dt><kbd>Enter</kbd></dt><dd>Open Full size lightbox on a History card</dd>
         <dt><kbd>Esc</kbd></dt><dd>Exit Focus mode or close open menus</dd>
         <dt><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Y</kbd></dt><dd>Undo / Redo inside Mask Painter</dd>
