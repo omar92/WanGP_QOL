@@ -2448,6 +2448,9 @@ function renderLivePreview() {
   document.querySelectorAll('.image-actions .video-only').forEach(button => {
     button.classList.toggle('hidden', kind !== 'video');
   });
+  document.querySelectorAll('.image-actions .audio-only').forEach(button => {
+    button.classList.toggle('hidden', kind !== 'audio');
+  });
   if (job) closeActionMenus();
   document.querySelectorAll('.image-actions .restore-image, .image-actions .delete-image').forEach(button => {
     button.classList.toggle('hidden', !!job || !previewItem);
@@ -2764,6 +2767,7 @@ function openCardContextMenu(item, x, y) {
       { head: 'Enhance' },
       { label: 'Upscale resolution', fn: () => openUpscaleDialog(item) },
       { label: 'Generate audio', fn: () => sendVideoToTask(item, soundtrackTask, 'video_source') },
+      { label: 'Voice & Audio tools\u2026', fn: () => openUpscaleDialog(item, null, 'voice_replacement') },
       { label: 'Interpolate frames', fn: () => openUpscaleDialog(item, null, 'interpolate') },
       { head: 'Frames' },
       { label: 'Choose frame\u2026', fn: () => chooseFrame(item) },
@@ -2772,6 +2776,7 @@ function openCardContextMenu(item, x, y) {
     );
   } else if (item.kind === 'audio') {
     rows.push(
+      { label: 'Audio tools\u2026', fn: () => openUpscaleDialog(item, null, 'audio_edit') },
       { head: 'Use in' },
       { label: 'Use as audio reference', fn: () => receiveMedia(null, item, null, null) },
     );
@@ -3234,6 +3239,9 @@ function openLightbox(item) {
   });
   document.querySelectorAll('#lightbox .image-only').forEach(button => {
     button.classList.toggle('hidden', !isImage);
+  });
+  document.querySelectorAll('#lightbox .audio-only').forEach(button => {
+    button.classList.toggle('hidden', item.kind !== 'audio');
   });
   closeActionMenus();
   $('lb-download-link').href = `${url}&download=1`;
@@ -6923,6 +6931,7 @@ function setupActionMenus() {
       else if (action === 'continue-last') continueFromHere(item, inLightbox, true);
       else if (action === 'variation') imageAction(videoBtn, true);
       else if (action === 'interpolate') openUpscaleDialog(item, null, action);
+      else if (action === 'voice-tools') openUpscaleDialog(item, null, 'voice_replacement');
       else if (action === 'upscale') openUpscaleDialog(item);
       return;
     }
@@ -8825,29 +8834,37 @@ function videoSummary(item) {
 }
 
 async function openUpscaleDialog(item, preset = null, action = 'upscale') {
-  if (!item || !['image', 'video'].includes(item.kind)) return;
+  if (!item || !['image', 'video', 'audio'].includes(item.kind)) return;
   const request = ++processorRequest;
   try {
     const catalog = await api('api/postprocess/catalog', {cache:'no-store'});
     if (request !== processorRequest) return;
     if (catalog.error) return toast(catalog.error, 'error');
     const video = item.kind === 'video';
+    const audio = item.kind === 'audio';
     const available = (catalog[item.kind] || []).filter(p => p.status !== 'disabled');
     const saved = available.find(p => p.id === (preset?.processId || preset?.process_id));
-    const temporal = video && (preset ? saved?.type === 'temporal_upsampling' : action === 'interpolate');
-    const type = temporal ? 'temporal_upsampling' : 'spatial_upsampling';
-    const list = video ? available.filter(p => p.type === type) : available;
-    if (video && preset && !list.includes(saved)) return toast('Saved video processor is unavailable.', 'error');
-    const title = !video ? 'Upscale & Post-Process' : temporal ? 'Interpolate frames' : 'Upscale resolution';
+    const voiceOrSound = video && (preset ? ['voice_replacement', 'soundtrack'].includes(saved?.type) : action === 'voice_replacement');
+    const temporal = video && !voiceOrSound && (preset ? saved?.type === 'temporal_upsampling' : action === 'interpolate');
+    const type = audio ? 'audio_edit' : voiceOrSound ? 'voice_replacement' : temporal ? 'temporal_upsampling' : 'spatial_upsampling';
+    const list = audio
+      ? available
+      : voiceOrSound
+        ? available.filter(p => p.type === 'voice_replacement' || p.type === 'soundtrack')
+        : video
+          ? available.filter(p => p.type === type)
+          : available;
+    if ((video || audio) && preset && !list.includes(saved)) return toast('Saved processor is unavailable.', 'error');
+    const title = audio ? 'Audio tools' : voiceOrSound ? 'Voice & Audio tools' : !video ? 'Upscale & Post-Process' : temporal ? 'Interpolate frames' : 'Upscale resolution';
     if (!list.length) return toast(`No enabled processors for ${title}.`, 'error');
     upscaleTarget = item;
     processorList = list;
-    processorKey = video ? 'video_' + type : 'image';
+    processorKey = audio ? 'audio' : video ? 'video_' + type : 'image';
     $('upscale-form').classList.toggle('video-process', video);
     $('upscale-title').textContent = title;
-    $('processor-filter-label').textContent = video ? 'Hide known downloads' : 'Installed only';
+    $('processor-filter-label').textContent = (video || audio) ? 'Hide known downloads' : 'Installed only';
     const last = loadJson(STORAGE_POSTPROCESS_LAST, {});
-    const previous = last[processorKey] || (video && last.video);
+    const previous = last[processorKey] || (video && !voiceOrSound && last.video);
     const remembered = list.some(p => p.id === previous?.processId) ? previous : null;
     const activePreset = preset || remembered;
     $('processor-search').value = '';
@@ -8879,10 +8896,13 @@ function renderUpscaleParams(list, presetParams = null) {
   updateProcessorOutput();
 }
 
+const AUDIO_PARAM_NAMES = new Set(['audio_media_id', 'voice_sample_media_id', 'voice_sample2_media_id']);
+
 function renderProcessorFields(box, proc, presetParams) {
   box.innerHTML = '';
   for (const param of proc?.parameters || []) {
-    if (param.media_type && param.media_type !== 'image') continue;
+    const isAudioParam = param.media_type === 'audio' || AUDIO_PARAM_NAMES.has(param.name);
+    if (param.media_type && param.media_type !== 'image' && !isAudioParam) continue;
     const presetVal = presetParams && Object.hasOwn(presetParams, param.name) ? presetParams[param.name] : undefined;
     const wrap = document.createElement('label');
     wrap.className = 'field-stack';
@@ -8890,12 +8910,20 @@ function renderProcessorFields(box, proc, presetParams) {
     title.className = 'field-label';
     title.textContent = param.name.replaceAll('_', ' ');
     let input;
-    if (param.media_type === 'image') {
+    if (isAudioParam) {
+      input = document.createElement('input');
+      input.type = 'file';
+      input.accept = uploadExtensions.audio.join(',');
+      input.required = param.required !== false;
+      input.dataset.mediaKind = 'audio';
+      title.textContent += input.required ? ' (required audio)' : ' (optional audio)';
+    } else if (param.media_type === 'image') {
       input = document.createElement('input');
       input.type = 'file';
       input.multiple = param.type === 'array';
       input.accept = uploadExtensions.image.join(',');
       input.required = param.required !== false;
+      input.dataset.mediaKind = 'image';
       title.textContent += input.required ? ' (required)' : ' (optional)';
     } else if (Array.isArray(param.enum) && param.enum.length) {
       input = document.createElement('select');
@@ -8934,11 +8962,11 @@ function renderProcessorFields(box, proc, presetParams) {
 let secondaryChoices = [];
 
 function preparePair(available, type, saved) {
-  const isVideo = upscaleTarget.kind === 'video';
+  const pairable = upscaleTarget.kind === 'video' && ['spatial_upsampling', 'temporal_upsampling'].includes(type);
   const otherType = type === 'temporal_upsampling' ? 'spatial_upsampling' : 'temporal_upsampling';
-  secondaryChoices = isVideo ? available.filter(p => p.type === otherType && p.category !== 'refiner') : [];
+  secondaryChoices = pairable ? available.filter(p => p.type === otherType && p.category !== 'refiner') : [];
   const select = $('pair-select'), toggle = $('pair-toggle');
-  $('pair-row').classList.toggle('hidden', !isVideo);
+  $('pair-row').classList.toggle('hidden', !pairable);
   $('pair-label').textContent = otherType === 'temporal_upsampling' ? 'Also interpolate frames' : 'Also upscale resolution';
   select.replaceChildren(...secondaryChoices.map(p => new Option((p.label || p.id) +
     (p.download_needed === true ? ' · Download' : p.download_needed === false ? ' · Installed' : ' · Unknown'),p.id)));
@@ -8976,6 +9004,12 @@ function updateProcessorOutput() {
   const scale = Number($('upscale-params').querySelector('[data-param-name="multiplier"]')?.value);
   const dims = upscaleTarget?.dimensions?.split('x').map(Number);
   output.textContent = '';
+  if (upscaleTarget.kind === 'audio') {
+    const proc = processorList.find(p => p.id === $('upscale-process').value);
+    $('upscale-run-btn').textContent = proc?.download_needed ? 'Download & run' : 'Run';
+    output.textContent = proc ? `${proc.label || proc.id} · outputs a processed audio copy.` : '';
+    return;
+  }
   if (upscaleTarget.kind === 'video') {
     const proc = processorList.find(p => p.id === $('upscale-process').value);
     const {fps, frames} = upscaleTarget;
@@ -8984,6 +9018,10 @@ function updateProcessorOutput() {
     if (second) $('upscale-desc').textContent = 'WanGP handles both processors. If the combination fails, uncheck the second tool and run separate passes.';
     else $('upscale-desc').textContent = $('upscale-desc').dataset.single || '';
     $('upscale-run-btn').textContent = proc?.download_needed || second?.download_needed ? 'Download & run' : 'Run';
+    if (proc && ['voice_replacement', 'soundtrack'].includes(proc.type)) {
+      output.textContent = `${proc.label || proc.id} · updates the video soundtrack and keeps original video resolution.`;
+      return;
+    }
     if (second) {
       const other = Number($('pair-params').querySelector('[data-param-name="multiplier"]')?.value);
       const [spatial,motion] = proc.type === 'temporal_upsampling' ? [other,scale] : [scale,other];
@@ -9038,7 +9076,9 @@ function processorParameters(box, files) {
       const name = el.dataset.paramName;
       const type = el.dataset.paramType;
       if (el.type === 'file') {
-        for (const file of el.files) files.push({name,file,params});
+        const mediaKind = el.dataset.mediaKind || 'image';
+        const single = !el.multiple;
+        for (const file of el.files) files.push({name, file, params, mediaKind, single});
         continue;
       }
       if (!el.required && el.value === '' && el.type !== 'checkbox') continue;
@@ -9051,6 +9091,8 @@ function processorParameters(box, files) {
 }
 
 function setupUpscaleDialog() {
+  $('audio-enhance-btn').onclick = () => previewItem && openUpscaleDialog(previewItem, null, 'audio_edit');
+  $('lb-audio-tools-btn').onclick = () => state.lightboxItem && openUpscaleDialog(state.lightboxItem, null, 'audio_edit');
   $('upscale-params').oninput = updateProcessorOutput;
   $('processor-search').oninput = $('processor-installed').onchange = filterProcessors;
   $('upscale-process').onchange = () => {
@@ -9072,13 +9114,16 @@ function setupUpscaleDialog() {
     $('upscale-process').disabled = true;
     $('upscale-cards').inert = $('processor-search').disabled = $('processor-installed').disabled = true;
     try {
-      for (const {name,file,params} of files) {
-        if (uploadKind(file) !== 'image') throw Error('Choose a supported reference image.');
+      for (const {name, file, params, mediaKind = 'image', single = false} of files) {
+        if (uploadKind(file) !== mediaKind) {
+          throw Error(mediaKind === 'audio' ? 'Choose a supported audio file.' : 'Choose a supported reference image.');
+        }
         const body = new FormData();
         body.append('file',file);
         const uploaded = await api('api/upload', {method:'POST',body});
         if (upscaleTarget !== target || !$('upscale-dialog').open) return;
-        (params[name] ??= []).push(uploaded.path);
+        if (single) params[name] = uploaded.path;
+        else (params[name] ??= []).push(uploaded.path);
       }
       const ppPayload = {
         path: target.path,
@@ -9100,7 +9145,7 @@ function setupUpscaleDialog() {
         kind: 'postprocess',
         payload: ppPayload,
         item: { path: target.path, revision: target.revision, name: target.name, kind: target.kind, dimensions: target.dimensions, fps: target.fps, duration_s: target.duration_s, codec: target.codec, audio_codec: target.audio_codec, size: target.size },
-        action: key === 'video_temporal_upsampling' ? 'interpolate' : 'upscale',
+        action: key === 'video_temporal_upsampling' ? 'interpolate' : key === 'video_voice_replacement' ? 'voice_replacement' : key === 'audio' ? 'audio_edit' : 'upscale',
         preset: { processId, parameters: params, ...(secondary ? { secondary } : {}) },
       });
       for (const job of res.jobs || []) upsertJob(job);

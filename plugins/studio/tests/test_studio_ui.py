@@ -2020,3 +2020,50 @@ class StudioBrowserTests(TestCase):
         page.locator("#job-list .job-actions button", has_text="Edit settings").first.click()
         page.wait_for_function("$('upscale-dialog').open && $('upscale-process').value === 'lanczos'")
         self.assertFalse(self.errors)
+
+    def test_audio_and_voice_postprocess_tools(self):
+        import wave
+        from postprocessing import catalog
+        page = self.page
+        root = self.service.outputs_dir()
+        with wave.open(str(root / "tone.wav"), "wb") as wav:
+            wav.setparams((1, 2, 16000, 0, "NONE", "NONE"))
+            wav.writeframes(bytes(16000))
+        (root / "clip_pp.mp4").write_bytes(self.clip.video)
+
+        audio_procs = [{"id": "remove_vocals", "label": "Remove Vocals", "description": "Strip vocals",
+                        "type": catalog.PROCESS_TYPE_AUDIO_EDIT, "media": ["audio"], "download_needed": False, "parameters": []}]
+        voice_procs = [{"id": "seedvc_one_speaker", "label": "Replace Voice", "description": "Swap speaker",
+                        "type": catalog.PROCESS_TYPE_VOICE_REPLACEMENT, "media": ["video"], "download_needed": False,
+                        "parameters": [{"name": "voice_sample_media_id", "type": "string", "required": True}]}]
+        self.service.list_postprocesses = lambda: {"image": [], "video": voice_procs, "audio": audio_procs, "error": None}
+        self.enterContext(patch.object(catalog, "find_processes",
+                                       side_effect=lambda kind, pid, **kw: [p for p in (audio_procs if kind == "audio" else voice_procs) if p["id"] == pid]))
+        self.session.submit_audio_postprocessing.return_value = SimpleNamespace(
+            result=lambda: SimpleNamespace(success=True, generated_files=[str(root / "tone.wav")], errors=[]),
+            cancel=lambda: None,
+        )
+
+        self.service.publish({"type": "gallery", "image": "tone.wav"})
+        page.locator(".media-card", has_text="tone.wav").wait_for()
+        page.wait_for_function("!$('audio-enhance-btn').classList.contains('hidden')")
+        page.locator("#audio-enhance-btn").click()
+        page.wait_for_function("$('upscale-dialog').open && $('upscale-title').textContent === 'Audio tools'")
+        with page.expect_response("**/api/postprocess") as audio_res:
+            page.locator("#upscale-run-btn").click()
+        self.assertEqual(audio_res.value.status, 200)
+        self.session.submit_audio_postprocessing.assert_called_once()
+        pp_id = audio_res.value.json()["jobs"][0]["id"]
+        page.wait_for_function(f"state.jobs.find(j => j.id === {pp_id!r})?.status === 'done'")
+        page.locator("#upscale-dialog").wait_for(state="hidden")
+
+        self.service.publish({"type": "gallery", "image": "clip_pp.mp4"})
+        page.locator(".media-card", has_text="clip_pp.mp4").wait_for()
+        page.wait_for_function("!$('video-enhance-menu').classList.contains('hidden')")
+        page.locator("#video-enhance-menu .menu-trigger").click()
+        page.locator("#video-enhance-menu [data-video-action='voice-tools']").click()
+        page.wait_for_function("$('upscale-dialog').open && $('upscale-title').textContent === 'Voice & Audio tools'")
+        self.assertTrue(page.locator("#pair-row").evaluate("el => el.classList.contains('hidden')"))
+        self.assertEqual(page.locator("[data-param-name='voice_sample_media_id'][data-media-kind='audio']").count(), 1)
+        page.keyboard.press("Escape")
+        self.assertFalse(self.errors)

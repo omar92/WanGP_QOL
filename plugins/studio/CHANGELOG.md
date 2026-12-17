@@ -4,6 +4,14 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.53.0 (2026-12-17)
+
+- Native Voice Replacement, Audio Edit & dynamic Soundtrack discovery (`service.py`, `web/index.html`, `web/js/app.js`):
+  - Replaced hardcoded soundtrack model discovery with dynamic `_soundtrack_methods()` discovery from `postprocessing.audio_processors` (`AUDIO_PROCESSOR_TYPE_SOUNDTRACK`), keeping `SOUNDTRACK_METHODS` as fallback.
+  - Expanded `/api/postprocess/catalog` and `/api/postprocess` (`_processor_settings`, `_download_needed`, `postprocess`) to expose and run `audio_edit` processors on audio items (`session.submit_audio_postprocessing`) and `voice_replacement` / external `audio_media_id` soundtrack remux processors on video items (`session.submit_audio_remux`), with safe audio attachment resolution.
+  - Added **Audio tools…** for audio items (Preview, Lightbox, and History context menu), **Voice & Audio tools…** under Video `Tools ▾` / Lightbox / History `Enhance`, and audio file parameter uploaders inside `#upscale-dialog`.
+  - Added backend (`test_dynamic_soundtrack_and_audio_voice_postprocessors`) and Playwright (`test_audio_and_voice_postprocess_tools`) regressions under simulated sessions.
+
 ## v0.52.0 (2026-12-17)
 
 - Persistent Queue recovery, `Cancel all` & stale temp sweep (`service.py`, `api.py`, `web/index.html`, `web/js/app.js`):

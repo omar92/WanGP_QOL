@@ -202,21 +202,40 @@ SOUNDTRACK_TASK = "Create audio for video"
 SOUNDTRACK_METHODS = {"studio_mmaudio": "mmaudio", "studio_prismaudio": "prismaudio"}
 
 
+def _soundtrack_methods() -> dict[str, str]:
+    methods = dict(SOUNDTRACK_METHODS)
+    try:
+        from postprocessing import audio_processors
+        for handler in audio_processors.processor_handlers(audio_processors.AUDIO_PROCESSOR_TYPE_SOUNDTRACK, True):
+            definition = handler.query_audio_processor_def()
+            for _, method in definition.get("methods", ()):
+                if not audio_processors.handler_method_available(handler, method):
+                    continue
+                meta = audio_processors.method_metadata(method)
+                if audio_processors.AUDIO_PROCESSOR_TYPE_SOUNDTRACK not in meta.get("types", ()) or meta.get("needs_audio_source"):
+                    continue
+                methods[f"studio_{method}"] = method
+    except Exception:
+        pass
+    return methods
+
+
 def _soundtrack_models():
     from postprocessing import audio_processors
     from shared.utils import files_locator
 
-    for key, method in SOUNDTRACK_METHODS.items():
+    for key, method in _soundtrack_methods().items():
         handler = audio_processors.find_processor(method)
         if not handler or not handler.enabled():
             continue
         definition = handler.query_audio_processor_def()
+        packages = getattr(handler, "query_download_defs", lambda: [])() or []
         files = [os.path.join(folder, name)
-                 for package in handler.query_download_defs()
-                 for folder, names in zip(package["sourceFolderList"], package["fileList"])
+                 for package in packages
+                 for folder, names in zip(package.get("sourceFolderList", ()), package.get("fileList", ()))
                  for name in names]
         found = sum(bool(files_locator.locate_file(f, error_if_none=False)) for f in files)
-        status = "available" if files and found == len(files) else "partial" if found else "missing"
+        status = "available" if (not files or found == len(files)) else "partial" if found else "missing"
         yield dict(model_type=key, name=definition["name"], media_type="audio", family_label="Video to audio",
                    availability={"status": status}, description=definition["description"],
                    capabilities=dict(soundtrack=True, source_video=True, fixed_steps=True,
@@ -1095,7 +1114,7 @@ class StudioService:
 
     def model_schema(self, model_type: str) -> dict[str, Any]:
         session = self._session()
-        if model_type in SOUNDTRACK_METHODS:
+        if model_type in _soundtrack_methods():
             return dict(_soundtrack_model(model_type), defaults={}, fields=[], loras=[], presets=[])
         model_def = session.get_model_def(model_type)
         if model_def is None or _transcription_only(model_def):
@@ -1517,7 +1536,7 @@ class StudioService:
         return path, revision, meta
 
     def preview_output(self, payload):
-        if payload["model_type"] in SOUNDTRACK_METHODS:
+        if payload["model_type"] in _soundtrack_methods():
             _soundtrack_model(payload["model_type"])
             _, _, meta = self._soundtrack_source(payload)
             return dict(resolution=meta["dimensions"], duration_s=meta["duration_s"], warnings=[])
@@ -1869,7 +1888,7 @@ class StudioService:
         return prompt
 
     def preview_prompt(self, payload):
-        if payload["model_type"] in SOUNDTRACK_METHODS:
+        if payload["model_type"] in _soundtrack_methods():
             return {"prompt": payload.get("prompt", ""), "task": SOUNDTRACK_TASK}
         session = self._session()
         model = payload["model_type"]
@@ -2517,7 +2536,8 @@ class StudioService:
 
     def generate(self, payload: dict[str, Any]) -> dict[str, Any]:
         session = self._session()
-        soundtrack = payload.get("task_name") == SOUNDTRACK_TASK or payload.get("model_type") in SOUNDTRACK_METHODS
+        soundtrack_methods = _soundtrack_methods()
+        soundtrack = payload.get("task_name") == SOUNDTRACK_TASK or payload.get("model_type") in soundtrack_methods
         temp_artifacts: list[Path] = []
         try:
             if soundtrack:
@@ -2647,7 +2667,7 @@ class StudioService:
                 callbacks = self._job_callbacks(job_id, media_type)
                 if soundtrack:
                     handle = SoundtrackJob(session, self.outputs_dir(), job_id, source, revision, meta,
-                                           SOUNDTRACK_METHODS[model_type], item_settings, callbacks, self._ffmpeg_bin())
+                                           soundtrack_methods[model_type], item_settings, callbacks, self._ffmpeg_bin())
                 elif editor_outpaint:
                     with _load_image(settings["image_refs"][0]) as source:
                         handle = EditorOutpaintJob(session, merged, self.outputs_dir(), callbacks,
@@ -3730,7 +3750,7 @@ class StudioService:
             out.unlink(missing_ok=True)
             raise
 
-    def _download_needed(self, label: str) -> bool | None:
+    def _download_needed(self, label: str, *, process_id: str = "", process_type: str = "") -> bool | None:
         """Best-effort: does this processor's model still need downloading?
 
         Matches the processor label against handler checkpoint inventories
@@ -3738,7 +3758,21 @@ class StudioService:
         Returns None when it cannot tell (UI then shows no badge).
         """
         try:
-            from postprocessing import spatial_upsamplers, temporal_upsamplers
+            from postprocessing import audio_processors, spatial_upsamplers, temporal_upsamplers
+            if process_type in ("voice_replacement", "audio_edit", "soundtrack") and process_id:
+                handler = audio_processors.find_processor(process_id)
+                if handler is not None:
+                    dl_fn = getattr(handler, "query_download_defs", None)
+                    if dl_fn:
+                        from shared.utils import files_locator
+                        packages = dl_fn() or []
+                        files = [os.path.join(folder, name)
+                                 for pkg in packages
+                                 for folder, names in zip(pkg.get("sourceFolderList", ()), pkg.get("fileList", ()))
+                                 for name in names]
+                        if not files:
+                            return False
+                        return not all(bool(files_locator.locate_file(f, error_if_none=False)) for f in files)
             handlers = []
             for module, kind in ((spatial_upsamplers, "spatial"), (temporal_upsamplers, "temporal")):
                 fn = getattr(module, "upsampler_handlers", None)
@@ -3786,25 +3820,52 @@ class StudioService:
     def list_postprocesses(self) -> dict[str, Any]:
         try:
             from postprocessing import catalog as pp_catalog
-            allowed_types = {pp_catalog.PROCESS_TYPE_SPATIAL_UPSAMPLING, pp_catalog.PROCESS_TYPE_TEMPORAL_UPSAMPLING}
-            result: dict[str, Any] = {"image": [], "video": [], "error": None}
-            for kind in ("image", "video"):
-                processes = [p for p in pp_catalog.query_processes(kind, enabled_only=True) if p.get("type") in allowed_types]
+            allowed_by_kind = {
+                "image": {pp_catalog.PROCESS_TYPE_SPATIAL_UPSAMPLING},
+                "video": {
+                    pp_catalog.PROCESS_TYPE_SPATIAL_UPSAMPLING,
+                    pp_catalog.PROCESS_TYPE_TEMPORAL_UPSAMPLING,
+                    pp_catalog.PROCESS_TYPE_VOICE_REPLACEMENT,
+                    pp_catalog.PROCESS_TYPE_SOUNDTRACK,
+                },
+                "audio": {pp_catalog.PROCESS_TYPE_AUDIO_EDIT},
+            }
+            result: dict[str, Any] = {"image": [], "video": [], "audio": [], "error": None}
+            for kind, allowed in allowed_by_kind.items():
+                processes = []
+                for p in pp_catalog.query_processes(kind, enabled_only=True):
+                    ptype = p.get("type")
+                    if ptype not in allowed:
+                        continue
+                    if ptype == pp_catalog.PROCESS_TYPE_SOUNDTRACK and not any(
+                        param.get("name") == "audio_media_id" for param in (p.get("parameters") or ())
+                    ):
+                        continue
+                    processes.append(p)
                 processes = pp_catalog.call_processes(processes)
                 for process in processes:
-                    process["download_needed"] = self._download_needed(str(process.get("label") or process.get("id") or ""))
+                    process["download_needed"] = self._download_needed(
+                        str(process.get("label") or process.get("id") or ""),
+                        process_id=str(process.get("id") or ""),
+                        process_type=str(process.get("type") or ""),
+                    )
                 result[kind] = processes
             return result
         except Exception as error:
-            return {"image": [], "video": [], "error": f"Could not load post-processing catalog: {error}"}
+            return {"image": [], "video": [], "audio": [], "error": f"Could not load post-processing catalog: {error}"}
 
     def _processor_settings(self, path, kind, payload):
         from postprocessing import catalog as pp_catalog
         process_id = payload["process_id"]
+        allowed_types = (
+            pp_catalog.PROCESS_TYPE_SPATIAL_UPSAMPLING,
+            pp_catalog.PROCESS_TYPE_TEMPORAL_UPSAMPLING,
+            pp_catalog.PROCESS_TYPE_VOICE_REPLACEMENT,
+            pp_catalog.PROCESS_TYPE_AUDIO_EDIT,
+            pp_catalog.PROCESS_TYPE_SOUNDTRACK,
+        )
         matches = pp_catalog.find_processes(kind, process_id, enabled_only=True)
-        if not matches or matches[0].get("status") == "disabled" or matches[0].get("type") not in (
-            pp_catalog.PROCESS_TYPE_SPATIAL_UPSAMPLING, pp_catalog.PROCESS_TYPE_TEMPORAL_UPSAMPLING
-        ):
+        if not matches or matches[0].get("status") == "disabled" or matches[0].get("type") not in allowed_types:
             raise KeyError(f"Unknown or disabled post-process for {kind}: {process_id}")
         process = matches[0]
         raw_params = dict(payload.get("parameters") or {})
@@ -3812,10 +3873,25 @@ class StudioService:
         if err or normalized is None:
             raise ValueError(err or "Invalid post-process parameters.")
         saved_params = copy.deepcopy(normalized)
+        audio_param_names = {"audio_media_id", "voice_sample_media_id", "voice_sample2_media_id"}
         for param in process.get("parameters", ()):
+            key = param["name"]
+            if param.get("media_type") == "audio" or key in audio_param_names:
+                raw_audio = normalized.get(key)
+                if not raw_audio:
+                    if param.get("required", True):
+                        raise ValueError("Choose the required audio file.")
+                    continue
+                if not isinstance(raw_audio, str):
+                    raise ValueError("Invalid audio file.")
+                source = self.resolve_safe_file(raw_audio)
+                if _kind_from_suffix(source) != "audio":
+                    raise ValueError("Choose an audio file from the gallery or Studio uploads.")
+                normalized[key] = str(source)
+                saved_params[key] = source.relative_to(self.outputs_dir()).as_posix() if source.is_relative_to(self.outputs_dir()) else source.name
+                continue
             if param.get("media_type") != "image":
                 continue
-            key = param["name"]
             refs = normalized.get(key, [])
             if not isinstance(refs, list) or (param.get("required", True) and not refs):
                 raise ValueError("Choose the required reference images.")
@@ -3831,6 +3907,13 @@ class StudioService:
                 rel_paths.append(source.relative_to(path.parent).as_posix())
             normalized[key] = paths
             saved_params[key] = rel_paths
+        is_audio_proc = process.get("type") in (
+            pp_catalog.PROCESS_TYPE_VOICE_REPLACEMENT,
+            pp_catalog.PROCESS_TYPE_AUDIO_EDIT,
+            pp_catalog.PROCESS_TYPE_SOUNDTRACK,
+        )
+        if is_audio_proc:
+            return process, saved_params, process_id, dict(normalized), normalized.get("seed", -1)
         value = pp_catalog.build_process_value(process, normalized)
         if not value:
             raise ValueError(f"Invalid parameters for {process.get('label') or process_id}.")
@@ -3845,26 +3928,35 @@ class StudioService:
         process_id = str(payload.get("process_id") or "").strip()
         if not process_id:
             raise ValueError("process_id is required.")
-        path, kind = self._gallery_media(name, revision, allowed_kinds=("image", "video"))
+        path, kind = self._gallery_media(name, revision, allowed_kinds=("image", "video", "audio"))
         session = self._session()
         process, saved_params, value, extra, seed = self._processor_settings(path, kind, payload)
-        is_spatial = process["type"] == pp_catalog.PROCESS_TYPE_SPATIAL_UPSAMPLING
-        kwargs = {"spatial_upsampling": value if is_spatial else "",
-                  "temporal_upsampling": "" if is_spatial else value, "seed": seed, **extra}
+        ptype = process["type"]
+        is_audio_proc = ptype in (
+            pp_catalog.PROCESS_TYPE_VOICE_REPLACEMENT,
+            pp_catalog.PROCESS_TYPE_AUDIO_EDIT,
+            pp_catalog.PROCESS_TYPE_SOUNDTRACK,
+        )
         secondary = payload.get("secondary")
         pair = None
         if secondary:
-            if kind != "video":
-                raise ValueError("Combined processing requires a video.")
+            if kind != "video" or is_audio_proc:
+                raise ValueError("Combined processing is only supported for video upscaling and interpolation.")
             other, params, value2, extra2, seed2 = self._processor_settings(path, kind, secondary)
-            if other["type"] == process["type"] or any(p.get("category") == "refiner" for p in (other, process)):
+            if other["type"] == ptype or any(p.get("category") == "refiner" for p in (other, process)):
                 raise ValueError("Choose one upscaler and one interpolator. Run refinement separately.")
             if extra.keys() & extra2.keys() or (seed >= 0 and seed2 >= 0 and seed != seed2):
                 raise ValueError("These processors require conflicting settings. Run them in separate passes.")
-            kwargs[other["type"]] = value2
-            kwargs.update(extra2)
-            kwargs["seed"] = seed if seed >= 0 else seed2
+            kwargs_secondary = {other["type"]: value2, **extra2}
             pair = {"process_id": other["id"], "parameters": params, "label": other.get("label") or other["id"]}
+        else:
+            kwargs_secondary = {}
+            seed2 = -1
+        if not is_audio_proc:
+            is_spatial = ptype == pp_catalog.PROCESS_TYPE_SPATIAL_UPSAMPLING
+            kwargs = {"spatial_upsampling": value if is_spatial else "",
+                      "temporal_upsampling": "" if is_spatial else value, "seed": seed if seed >= 0 else seed2,
+                      **extra, **kwargs_secondary}
         label = process.get("label") or process_id
         if pair:
             label += " + " + pair["label"]
@@ -3872,7 +3964,7 @@ class StudioService:
         record = {
             "id": job_id,
             "model_type": process_id,
-            "edit_source": name if kind in ("image", "video") else None,
+            "edit_source": name if kind in ("image", "video", "audio") else None,
             "model_name": label,
             "media_type": kind,
             "prompt": f"{label}: {path.name}"[:160],
@@ -3901,11 +3993,34 @@ class StudioService:
             self._prune_jobs_locked()
             self._save_jobs_locked()
         try:
-            handle = session.submit_media_postprocessing(str(path), callbacks=self._job_callbacks(job_id, kind), **kwargs)
+            callbacks = self._job_callbacks(job_id, kind)
+            if ptype == pp_catalog.PROCESS_TYPE_AUDIO_EDIT:
+                handle = session.submit_audio_postprocessing(
+                    str(path),
+                    postprocess_audio=process_id,
+                    replace_voice_sample=extra.get("voice_sample_media_id"),
+                    replace_voice_sample2=extra.get("voice_sample2_media_id"),
+                    callbacks=callbacks,
+                )
+            elif is_audio_proc:
+                handle = session.submit_audio_remux(
+                    str(path),
+                    postprocess_audio=process_id,
+                    audio_source=extra.get("audio_media_id"),
+                    postprocess_audio_prompt=str(extra.get("prompt") or ""),
+                    postprocess_audio_neg_prompt=str(extra.get("negative_prompt") or ""),
+                    seed=int(seed if seed is not None else -1),
+                    replace_voice_sample=extra.get("voice_sample_media_id"),
+                    replace_voice_sample2=extra.get("voice_sample2_media_id"),
+                    callbacks=callbacks,
+                )
+            else:
+                handle = session.submit_media_postprocessing(str(path), callbacks=callbacks, **kwargs)
         except Exception as error:
             with self._lock:
                 self._cancel_requested.discard(job_id)
-                record.update(status="error", status_text=str(error), error=str(error))
+                record.update(status="error", status_text=str(error), error=str(error), finished_at=time.time())
+                self._save_jobs_locked()
             self.publish({"type": "job", "job": copy.deepcopy(record)})
             raise ValueError(f"Post-process failed to queue: {error}") from error
         with self._lock:

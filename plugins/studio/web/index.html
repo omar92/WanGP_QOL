@@ -459,9 +459,11 @@
             <div class="menu-popover hidden" role="menu">
               <button type="button" role="menuitem" data-video-action="upscale">Upscale resolution</button>
               <button type="button" role="menuitem" data-video-action="soundtrack" data-mode-required="audio" data-cap-required="soundtrack">Generate audio</button>
+              <button type="button" role="menuitem" data-video-action="voice-tools">Voice &amp; Audio tools&hellip;</button>
               <button type="button" role="menuitem" data-video-action="interpolate">Interpolate frames</button>
             </div>
           </div>
+          <button type="button" class="small-btn audio-only hidden" id="audio-enhance-btn" title="Edit or enhance audio">Audio tools&hellip;</button>
           <div class="action-menu image-only hidden" id="image-use-menu">
             <button type="button" class="small-btn menu-trigger" aria-expanded="false" aria-haspopup="menu">Use in &#9662;</button>
             <div class="menu-popover hidden" role="menu">
@@ -782,10 +784,12 @@
               <button type="button" role="menuitem" data-video-action="variation">Load with new seed</button>
               <button type="button" role="menuitem" data-video-action="upscale">Upscale resolution</button>
               <button type="button" role="menuitem" data-video-action="soundtrack" data-mode-required="audio" data-cap-required="soundtrack">Generate audio</button>
+              <button type="button" role="menuitem" data-video-action="voice-tools">Voice &amp; Audio tools&hellip;</button>
               <button type="button" role="menuitem" data-video-action="interpolate">Interpolate frames</button>
               <button type="button" role="menuitem" data-video-action="export">Export copy&hellip;</button>
             </div>
           </div>
+          <button type="button" id="lb-audio-tools-btn" class="small-btn audio-only hidden">Audio tools&hellip;</button>
           <a id="lb-download-link" class="small-btn" download>Download</a>
         </div>
       </div>

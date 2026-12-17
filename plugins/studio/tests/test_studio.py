@@ -2853,3 +2853,92 @@ class StudioTests(TestCase):
             self.assertEqual(by_id["done1"]["status"], "done")
             self.assertEqual(by_id["run1"]["status"], "error")
             self.assertEqual(by_id["run1"]["error"], "Interrupted by server restart.")
+
+    def test_dynamic_soundtrack_and_audio_voice_postprocessors(self):
+        import wave
+        from postprocessing import audio_processors
+        from postprocessing import catalog as pp_catalog
+        from plugins.studio.service import _soundtrack_methods, _soundtrack_models
+
+        mock_handler = SimpleNamespace(
+            enabled=lambda: True,
+            query_audio_processor_def=lambda: {
+                "name": "MockSound", "description": "Dynamic soundtrack",
+                "methods": [("MockSound", "mock_sound")],
+            },
+            query_download_defs=lambda: [],
+        )
+        with patch.object(audio_processors, "processor_handlers", return_value=[mock_handler]), \
+             patch.object(audio_processors, "handler_method_available", return_value=True), \
+             patch.object(audio_processors, "method_metadata", return_value={"types": ("soundtrack",), "needs_audio_source": False, "needs_negative_prompt": True}), \
+             patch.object(audio_processors, "find_processor", return_value=mock_handler):
+            methods = _soundtrack_methods()
+            self.assertEqual(methods["studio_mock_sound"], "mock_sound")
+            models = list(_soundtrack_models())
+            self.assertTrue(any(m["model_type"] == "studio_mock_sound" and m["availability"]["status"] == "available" for m in models))
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            wav = root / "voice.wav"
+            with wave.open(str(wav), "wb") as w:
+                w.setparams((1, 2, 8000, 0, "NONE", "NONE"))
+                w.writeframes(b"\x00\x00" * 4000)
+            from shared.tinyvae.media import encode_video
+            vid = root / "clip.mp4"
+            vid.write_bytes(encode_video([Image.new("RGB", (32, 32), "red")] * 6, 6, lambda: False).video)
+
+            audio_edit_proc = {
+                "id": "remove_vocals", "label": "Remove Vocals", "description": "Strip vocals",
+                "type": pp_catalog.PROCESS_TYPE_AUDIO_EDIT, "media": ["audio"], "status": "enabled", "parameters": [],
+            }
+            voice_proc = {
+                "id": "seedvc_one_speaker", "label": "Replace Voice", "description": "Swap speaker",
+                "type": pp_catalog.PROCESS_TYPE_VOICE_REPLACEMENT, "media": ["video"], "status": "enabled",
+                "parameters": [{"name": "voice_sample_media_id", "type": "string", "required": True}],
+            }
+            custom_sound_proc = {
+                "id": "custom", "label": "Custom Audio Track", "description": "Replace with audio file",
+                "type": pp_catalog.PROCESS_TYPE_SOUNDTRACK, "media": ["video"], "status": "enabled",
+                "parameters": [{"name": "audio_media_id", "type": "string", "required": True}],
+            }
+            ai_sound_proc = {
+                "id": "mmaudio", "label": "MMAudio", "description": "AI soundtrack",
+                "type": pp_catalog.PROCESS_TYPE_SOUNDTRACK, "media": ["video"], "status": "enabled",
+                "parameters": [{"name": "prompt", "type": "string", "required": False}],
+            }
+
+            def fake_query(kind, enabled_only=True):
+                return {"image": [], "video": [voice_proc, custom_sound_proc, ai_sound_proc], "audio": [audio_edit_proc]}.get(kind, [])
+
+            def fake_find(kind, pid, enabled_only=True):
+                return [p for p in fake_query(kind, enabled_only) if p["id"] == pid]
+
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            self.session.submit_audio_postprocessing.return_value = SimpleNamespace(
+                result=lambda: SimpleNamespace(success=True, generated_files=[str(wav)], errors=[]),
+                cancel=lambda: None,
+            )
+            self.session.submit_audio_remux.return_value = SimpleNamespace(
+                result=lambda: SimpleNamespace(success=True, generated_files=[str(vid)], errors=[]),
+                cancel=lambda: None,
+            )
+            with patch.object(pp_catalog, "query_processes", side_effect=fake_query), \
+                 patch.object(pp_catalog, "find_processes", side_effect=fake_find):
+                listed = service.list_postprocesses()
+                self.assertEqual([p["id"] for p in listed["audio"]], ["remove_vocals"])
+                self.assertEqual([p["id"] for p in listed["video"]], ["seedvc_one_speaker", "custom"])
+
+                with patch("plugins.studio.service.threading.Thread"):
+                    service.postprocess({"path": wav.name, "revision": str(wav.stat().st_mtime_ns), "process_id": "remove_vocals"})
+                    self.session.submit_audio_postprocessing.assert_called_once()
+                    self.assertEqual(self.session.submit_audio_postprocessing.call_args.kwargs["postprocess_audio"], "remove_vocals")
+
+                    service.postprocess({
+                        "path": vid.name, "revision": str(vid.stat().st_mtime_ns),
+                        "process_id": "seedvc_one_speaker",
+                        "parameters": {"voice_sample_media_id": wav.name},
+                    })
+                    self.session.submit_audio_remux.assert_called_once()
+                    remux_kw = self.session.submit_audio_remux.call_args.kwargs
+                    self.assertEqual(remux_kw["postprocess_audio"], "seedvc_one_speaker")
+                    self.assertEqual(remux_kw["replace_voice_sample"], str(wav.resolve()))

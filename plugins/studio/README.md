@@ -241,7 +241,8 @@ Quick workflows are grouped under consistent action bars in both the main Previe
 - **For Videos** — `[ Extend ]  [ Edit ▾ ]  [ Tools ▾ ]  [ Frames ▾ ]  [ Load settings ]  [ More ▾ ]  [ Details ]  |  [ 🗑 ]`:
   - **Extend**: Sends video straight to `Extend a video`.
   - **Edit ▾**: *Edit / Restyle video*, *Remake a video*, *Outpaint canvas*, *Crop, resize & trim*, *Trim here & Extend*.
-  - **Tools ▾**: *Upscale resolution* (grouped upscaler cards with output-quality stars, speed tags, best-for guidance, and Installed/Download-needed badges), *Generate audio*, *Interpolate frames*.
+  - **Tools ▾**: *Upscale resolution* (grouped upscaler cards with output-quality stars, speed tags, best-for guidance, and Installed/Download-needed badges), *Generate audio*, *Voice & Audio tools…* (native voice replacement & external soundtrack remux), *Interpolate frames*.
+- **Audio** — Preview, Lightbox, and History menus expose **Audio tools…** for native audio post-processing (such as removing vocals or background noise) alongside **Use as audio reference**.
   - **Frames ▾**: *Choose frame…*, *Animate current frame* / *AI Edit current frame* / *Save frame as PNG* (extracts the exact frame at the player's current timestamp), *Animate last frame* / *AI Edit last frame* (decodes the true terminal frame via FFmpeg). (In Lightbox, frame actions and *Crop, resize & trim* live inside **Edit ▾**.)
   - **More ▾**: *Load with new seed*, *Load prompt + seed*, *Copy prompt*, *Compare with another…*, *Compare with original*, *Show source*, and *Export copy…* (in Lightbox, *Load with new seed* and *Export copy…* live inside **Tools ▾**).
 - **Images** — Use **Animate** to send a picture to video. **Edit → Crop & Resize** opens the [shared editor](#crop-resize--trim). In the Lightbox, find it under **Tools**. **Enhance** offers AI Upscale and Upscale & Post-Process. **Use in** sends images to other tasks. **More** includes load, compare and source actions.
@@ -428,7 +429,7 @@ For **AI Upscale**, send `task_name="AI Upscale"`, `model_type`, `attachments.im
 | `POST /api/gallery/{action}` | `settings` (restore, including postprocess lineage), `delete` (trash, returning `trash_id`), `link` (relink refs), `last-frame`, `frame` (timestamped frame extraction) |
 | `POST /api/gallery/delete-batch` | Moves multiple selected outputs and sidecars into a single `.studio-trash/<trash_id>` folder for atomic one-click Undo |
 | `POST /api/gallery/restore-trash` | Restores one or more deleted media items and their `.json` / `.studio-sources` sidecars from `outputs/.studio-trash/<trash_id>` |
-| `GET /api/postprocess/catalog` / `POST /api/postprocess` | Lists processors and submits a selected process with its parameters and any supported reference images |
+| `GET /api/postprocess/catalog` / `POST /api/postprocess` | Lists enabled image, video (spatial, temporal, voice replacement, custom audio remux), and audio (`audio_edit`) processors and submits a selected process with its parameters and reference image or audio files |
 | `GET /api/file` | Serves media from the output folder. Use `download=true` to save the file |
 | `WS /api/events` | Streams real-time `job`, `preview`, `gallery`, and `deleted` events |
 
