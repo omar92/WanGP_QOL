@@ -22,6 +22,7 @@ from typing import Any, Callable
 from zipfile import BadZipFile
 
 from .soundtrack import SoundtrackJob
+from .lipread_dub import build_dub_timeline, format_srt, mux_dubbed_video
 from .video import LocalRender, crop_args, frame_times, inspect_video, publish_file, render_copy, supports_encoder
 from .outpaint import EditorOutpaintJob, placement
 from .upscale import TileJob, positions
@@ -1527,7 +1528,7 @@ class StudioService:
             self._media_meta_cache[cache_key] = dict(meta)
         return meta
 
-    def lip_source(self, name, revision):
+    def lip_probe(self, name, revision):
         if name.startswith("studio_uploads/"):
             path = self.resolve_safe_file(name)
             if (path.parent != self.uploads_dir().resolve() or name != f"studio_uploads/{path.name}"
@@ -1545,7 +1546,196 @@ class StudioService:
                 duration = (clip.duration or 0) / 1_000_000
         if not duration:
             raise ValueError("Could not determine video duration.")
-        return path, details["display_size"], round(float(duration) * 1000)
+        return {
+            "path": path,
+            "display_size": details["display_size"],
+            "duration_ms": round(float(duration) * 1000),
+            "has_audio": bool(details.get("audio")),
+        }
+
+    def lip_source(self, name, revision):
+        info = self.lip_probe(name, revision)
+        return info["path"], info["display_size"], info["duration_ms"]
+
+    def dub_video(self, spec: dict[str, Any]) -> dict[str, Any]:
+        session = self._session()
+        info = self.lip_probe(spec["path"], spec["revision"])
+        source = info["path"]
+        duration_ms = info["duration_ms"]
+        has_audio = info["has_audio"]
+        details = inspect_video(source, spec["revision"], source.stat().st_size)
+        codec = details["video"].get("codec_name")
+
+        cues = sorted(spec.get("cues") or [], key=lambda c: c["start_ms"])
+        if not cues:
+            raise ValueError("Provide at least one subtitle cue to dub.")
+        prev_end = 0
+        for cue in cues:
+            start_ms, end_ms = int(cue["start_ms"]), int(cue["end_ms"])
+            text = str(cue.get("text") or "").strip()
+            if start_ms < prev_end or end_ms <= start_ms or end_ms > duration_ms or not text:
+                raise ValueError("Check cue timestamps, overlaps, and empty text before dubbing.")
+            prev_end = end_ms
+
+        mix_mode = spec.get("mix_mode", "replace")
+        if mix_mode == "mix" and not has_audio:
+            raise ValueError("Mixing requires an original audio track.")
+        original_volume = int(spec.get("original_volume", 20))
+        attach_subtitles = bool(spec.get("attach_subtitles", True))
+        model_type = str(spec["model_type"])
+        model_def = session.get_model_def(model_type)
+        if model_def is None or _classify_media_type(model_def, model_def.get("metadata") or {}) != "speech":
+            raise ValueError("Choose an installed Speech model.")
+
+        audio_guide = spec.get("audio_guide")
+        if audio_guide:
+            guide_path = self.resolve_safe_file(audio_guide)
+            if _kind_from_suffix(guide_path) != "audio":
+                raise ValueError("Voice reference must be an audio file.")
+        task_name = "Voice reference" if audio_guide else "Text to speech"
+        seed_val = spec.get("seed")
+        seed = int(seed_val if seed_val is not None else -1)
+
+        # Validate Speech settings upfront before queueing.
+        base_payload = {
+            "model_type": model_type,
+            "task_name": task_name,
+            "prompt": cues[0]["text"].strip(),
+            "seed": seed,
+            "attachments": {"audio_guide": audio_guide} if audio_guide else {},
+        }
+        self._prepare_settings(session, base_payload, write_temp_media=False)
+        ffmpeg = self._ffmpeg_bin()
+        job_holder: list[str] = []
+
+        def set_status(pct: int, text: str):
+            if not job_holder:
+                return
+            jid = job_holder[0]
+            with self._lock:
+                cur = self._jobs.get(jid)
+                if cur is None:
+                    return
+                cur["progress"] = pct
+                cur["status_text"] = text
+                snap = copy.deepcopy(cur)
+            self.publish({"type": "job", "job": snap})
+
+        def render(stop):
+            work_root = self.outputs_dir() / ".studio-work"
+            work_root.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=work_root, prefix="dub-") as tmp_dir:
+                tmp_path = Path(tmp_dir)
+                cue_files: list[tuple[dict, Path]] = []
+                for idx, cue in enumerate(cues):
+                    if stop.is_set():
+                        raise InterruptedError("Cancelled")
+                    set_status(int((idx / max(1, len(cues))) * 75), f"Synthesizing cue {idx + 1}/{len(cues)}")
+                    cue_artifacts: list[Path] = []
+                    cue_payload = {**base_payload, "prompt": cue["text"].strip()}
+                    if seed >= 0:
+                        cue_payload["seed"] = seed + idx
+                    try:
+                        settings, _, _ = self._prepare_settings(
+                            session, cue_payload, write_temp_media=True, temp_artifacts=cue_artifacts,
+                        )
+                        tts_handle = session.submit_task(settings)
+                        done_evt = threading.Event()
+                        def watch_cancel():
+                            while not done_evt.wait(0.15):
+                                if stop.is_set():
+                                    try:
+                                        tts_handle.cancel()
+                                    except Exception:
+                                        pass
+                                    return
+                        watcher = threading.Thread(target=watch_cancel, daemon=True)
+                        watcher.start()
+                        try:
+                            tts_result = tts_handle.result()
+                        finally:
+                            done_evt.set()
+                            watcher.join(timeout=1.0)
+                    finally:
+                        for artifact in cue_artifacts:
+                            artifact.unlink(missing_ok=True)
+                    if stop.is_set():
+                        raise InterruptedError("Cancelled")
+                    if not getattr(tts_result, "success", False):
+                        errs = getattr(tts_result, "errors", None) or ["Speech synthesis failed."]
+                        raise ValueError(str(errs[0]))
+                    gen_files = [Path(str(p)) for p in (getattr(tts_result, "generated_files", None) or [])]
+                    audio_out = next((p for p in gen_files if _kind_from_suffix(p) == "audio"), None)
+                    if audio_out is None:
+                        raise ValueError("Speech model did not produce an audio file.")
+                    resolved_audio = audio_out if audio_out.is_absolute() else self.outputs_dir() / audio_out
+                    local_audio = tmp_path / f"cue_{idx}{resolved_audio.suffix}"
+                    shutil.copy2(resolved_audio, local_audio)
+                    # Remove intermediate cue output from Gallery outputs if the session wrote it there.
+                    try:
+                        if resolved_audio.resolve().parent == self.outputs_dir().resolve():
+                            resolved_audio.unlink(missing_ok=True)
+                            resolved_audio.with_suffix(".json").unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    cue_files.append((cue, local_audio))
+
+                if stop.is_set():
+                    raise InterruptedError("Cancelled")
+                set_status(80, "Aligning speech timeline")
+                dub_wav = tmp_path / "dub.wav"
+                build_dub_timeline(ffmpeg, cue_files, duration_ms, dub_wav, stop)
+
+                srt_path = None
+                if attach_subtitles:
+                    srt_path = tmp_path / "subtitles.srt"
+                    srt_path.write_text(format_srt(cues), encoding="utf-8")
+
+                set_status(90, "Muxing dubbed video")
+                staged_mp4 = tmp_path / f"Dubbed-{source.stem[:60]}-{uuid.uuid4().hex[:8]}.mp4"
+                mux_dubbed_video(
+                    ffmpeg, source, dub_wav, srt_path, staged_mp4,
+                    duration_ms / 1000.0, mix_mode, original_volume, has_audio, codec, stop,
+                )
+                destination = source.parent / staged_mp4.name
+                publish_file(staged_mp4, destination)
+                return destination
+
+        links = {
+            "video_source": spec["path"],
+            "task": "Lip dubbing",
+            "dub_model": model_type,
+            **({"audio_guide": audio_guide} if audio_guide else {}),
+        }
+        job_id = uuid.uuid4().hex
+        job_holder.append(job_id)
+        record = dict(
+            id=job_id,
+            media_type="video",
+            model_type=model_type,
+            model_name=str(model_def.get("name") or model_type),
+            task_name="Dub video",
+            prompt=cues[0]["text"].strip()[:200],
+            edit_source=spec["path"],
+            status="running",
+            phase="render",
+            status_text="Synthesizing speech",
+            progress=0,
+            outputs=[],
+            error=None,
+            created_at=time.time(),
+        )
+        handle = LocalRender(render)
+        with self._lock:
+            self._ensure_storage_initialized_locked()
+            self._jobs[job_id] = record
+            self._job_handles[job_id] = handle
+            snapshot = dict(record)
+            self._save_jobs_locked()
+        self.publish({"type": "job", "job": snapshot})
+        threading.Thread(target=self._watch_job, args=(job_id, handle, links),
+                         name=f"StudioDub-{job_id}", daemon=True).start()
+        return {"jobs": [snapshot]}
 
     def video_details(self, name: str, revision: str) -> dict:
         path, _ = self._gallery_media(name, revision, ("video",))

@@ -2509,6 +2509,17 @@ dialog#lip-dialog { width:min(1040px,96vw); max-height:94dvh; overflow:hidden; }
 #lip-rows:empty::before { content:'Your transcript will appear here.'; color:var(--muted); margin:auto; padding:22px 0; font-size:13px; }
 #lip-rows article { padding:10px; border:1px solid var(--border); border-radius:8px; background:var(--panel); }
 #lip-rows textarea { width:100%; min-height:78px; resize:vertical; margin:8px 0 0; line-height:1.45; }
+.lr-alts { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:8px; }
+.lr-alt { text-align:left; white-space:normal; line-height:1.35; }
+dialog#lip-download-dialog { width:min(460px,92vw); }
+dialog#lip-download-dialog .lr-body { display:flex; flex-direction:column; gap:14px; }
+#lip-dl-body { margin:0; font-size:13px; color:var(--text); }
+.lr-dl-actions { justify-content:flex-end; }
+dialog#lip-dub-dialog { width:min(480px,92vw); }
+.lr-dub-body { display:flex; flex-direction:column; gap:12px; }
+.lr-field { display:flex; flex-direction:column; gap:4px; font-size:12px; min-width:160px; flex:1; }
+.lr-check { display:flex; align-items:center; gap:8px; font-size:13px; }
+.lr-check input { width:auto!important; }
 @media(max-width:800px) {
   .lr-grid { grid-template-columns:minmax(0,1fr); }
   .lr-body { padding:12px; }

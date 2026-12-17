@@ -7869,7 +7869,20 @@ function openCropDialog(item) {
 async function openLipRead(item) {
   try {
     const {openReader} = await import('./lipread.js');
-    openReader(item, api);
+    openReader(item, api, {
+      sendToSpeech(text) {
+        if ($('lightbox').open) $('lightbox').close();
+        setMode('speech', 'Text to speech');
+        $('prompt-input').value = text;
+        inputsChanged();
+        $('prompt-input').focus();
+        toast('Transcript sent to Speech composer.');
+      },
+      onDubQueued(job) {
+        if (job) upsertJob(job);
+        toast('Video dubbing queued.');
+      },
+    });
   } catch (err) { toast(err.message, 'error'); }
 }
 

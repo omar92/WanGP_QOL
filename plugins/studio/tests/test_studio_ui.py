@@ -71,7 +71,7 @@ class StudioBrowserTests(TestCase):
             definitions["music_demo"]["audio_prompt_type_sources"]["selection"].append("1")
             definitions["music_demo"]["custom_settings"] = [
                 dict(id="save_score", type="dropdown", label="Save score", default=0, choices=[("Off", 0), ("ABC", 1)])]
-        if self._testMethodName == "test_audio_switch":
+        if self._testMethodName in ("test_audio_switch", "test_lip_reading_long_chunking_speech_and_dub"):
             for key, seconds, strength in (("stable_demo", 60, .9), ("voice_demo", 0, .5)):
                 meta = dict(song, model_type=key, name="Speech" if key == "voice_demo" else "Effects")
                 session.list_model_metadata.return_value.append(meta)
@@ -118,7 +118,7 @@ class StudioBrowserTests(TestCase):
         self.addCleanup(sock.close)
         sock.bind(("127.0.0.1", 0))
         app = create_app(self.service)
-        if self._testMethodName in ("test_video_processor_tools", "test_lip_reading"):
+        if self._testMethodName in ("test_video_processor_tools", "test_lip_reading", "test_lip_reading_audio_download_confirm_and_alternatives", "test_lip_reading_long_chunking_speech_and_dub"):
             from fastapi import FastAPI
             mounted = FastAPI()
             mounted.mount("/studio-dev", app)
@@ -662,7 +662,7 @@ class StudioBrowserTests(TestCase):
             page.evaluate(f"document.documentElement.dataset.theme = '{theme}'")
             for width in (390, 1366):
                 page.set_viewport_size({"width": width, "height": 800})
-                self.assertTrue(page.locator(".lr-body").evaluate("d=>d.scrollWidth<=d.clientWidth"))
+                self.assertTrue(page.locator("#lip-dialog .lr-body").evaluate("d=>d.scrollWidth<=d.clientWidth"))
         page.click("#lip-close")
         page.keyboard.press("Escape")
         card.click(button="right")
@@ -680,6 +680,185 @@ class StudioBrowserTests(TestCase):
         self.assertEqual(page.locator("#lip-rows textarea").first.input_value(), "Corrected")
         page.click("#lip-close")
         self.assertTrue(page.evaluate("document.activeElement && document.activeElement.isConnected"))
+        self.assertFalse(self.errors)
+
+    @patch("plugins.studio.lipread_jobs.readiness")
+    @patch("plugins.studio.lipread_jobs.worker")
+    def test_lip_reading_audio_download_confirm_and_alternatives(self, worker, readiness):
+        page = self.page
+        silent = Path(self.service.outputs_dir()) / "silent.mp4"
+        silent.write_bytes(encode_video([Image.new("RGB", (160, 96), "blue") for _ in range(18)],
+                                        6, lambda: False).video)
+        talk = Path(self.service.outputs_dir()) / "talk.mp4"
+        talk.write_bytes(silent.read_bytes())
+
+        audio_ready = False
+
+        def get_status():
+            return {
+                "ready": True,
+                "missing": [],
+                "language": "English",
+                "device": "CPU",
+                "min_ms": 520,
+                "max_ms": 16000,
+                "modes": {
+                    "lip": {"label": "Lip motion only", "ready": True, "missing": [], "download_bytes": 0},
+                    "audio": {
+                        "label": "Audio only (Whisper)",
+                        "ready": audio_ready,
+                        "missing": [] if audio_ready else ["Whisper processor"],
+                        "download_bytes": 0 if audio_ready else 3500000,
+                        "reuses_local_weights": True,
+                    },
+                    "audiovisual": {
+                        "label": "Audio + Lips",
+                        "ready": audio_ready,
+                        "missing": [] if audio_ready else ["Whisper processor"],
+                        "download_bytes": 0 if audio_ready else 3500000,
+                        "reuses_local_weights": True,
+                    },
+                },
+                "languages": [
+                    {"code": "auto", "label": "Auto-detect"},
+                    {"code": "en", "label": "English"},
+                    {"code": "ar", "label": "Arabic"},
+                ],
+            }
+
+        readiness.side_effect = get_status
+
+        def simulate(spec, update, cancel):
+            nonlocal audio_ready
+            if spec.get("setup_target") == "audio":
+                update({"stage": "Downloading Whisper processor"})
+                audio_ready = True
+                return {"result": {"setup_target": "audio", "ready": True}}
+            return {
+                "result": {
+                    "start_ms": spec["start_ms"],
+                    "end_ms": spec["end_ms"],
+                    "estimated_transcript": "Primary transcript",
+                    "alternatives": ["Second candidate", "Third candidate"],
+                    "mode": spec.get("mode", "lip"),
+                    "language": spec.get("language", "auto"),
+                    "face_coverage": None,
+                    "elapsed_s": 0.4,
+                }
+            }
+
+        worker.side_effect = simulate
+
+        def fake_inspect(path, revision, size):
+            has_audio = path.name == "talk.mp4"
+            return {
+                "video": {"duration": "3.0"},
+                "audio": [{"codec_type": "audio"}] if has_audio else [],
+                "display_size": [160, 96],
+            }
+
+        with patch("plugins.studio.service.inspect_video", side_effect=fake_inspect):
+            page.goto(page.url + "studio-dev/")
+            # 1) Silent video disables audio modes.
+            page.locator(".media-card", has_text="silent.mp4").press("Enter")
+            page.click("#lb-video-tools-menu .menu-trigger")
+            page.click('#lb-video-tools-menu [data-video-action="lipread"]')
+            page.locator("#lip-run:enabled").wait_for()
+            page.wait_for_function("document.querySelector('#lip-mode-note').textContent.includes('Silent video')")
+            self.assertTrue(page.locator('#lip-mode option[value="audio"]').is_disabled())
+            page.click("#lip-close")
+            page.keyboard.press("Escape")
+
+            # 2) Audio video enables audio modes + language, prompts to download when missing, then runs with Arabic.
+            page.locator(".media-card", has_text="talk.mp4").press("Enter")
+            page.click("#lb-video-tools-menu .menu-trigger")
+            page.click('#lb-video-tools-menu [data-video-action="lipread"]')
+            page.locator("#lip-run:enabled").wait_for()
+            page.wait_for_function("!document.querySelector('#lip-mode option[value=\"audio\"]').disabled")
+            page.select_option("#lip-mode", "audio")
+            page.select_option("#lip-lang", "ar")
+            self.assertTrue(page.is_disabled("#lip-select"))
+            page.click("#lip-run")
+            page.locator("#lip-download-dialog[open]").wait_for()
+            self.assertIn("Whisper processor", page.inner_text("#lip-dl-body"))
+            with page.expect_request("**/api/video/lipread") as req:
+                page.click("#lip-dl-confirm")
+            page.locator("#lip-rows textarea").wait_for()
+            self.assertEqual(req.value.post_data_json["mode"], "audio")
+            self.assertEqual(req.value.post_data_json["language"], "ar")
+            self.assertEqual(page.locator("#lip-rows textarea").input_value(), "Primary transcript")
+            page.locator("#lip-rows .lr-alt", has_text="Second candidate").click()
+            self.assertEqual(page.locator("#lip-rows textarea").input_value(), "Second candidate")
+            self.assertFalse(self.errors)
+
+    @patch("plugins.studio.lipread_jobs.readiness", return_value={
+        "ready": True, "missing": [], "language": "English", "device": "CPU",
+        "min_ms": 520, "max_ms": 600000, "chunk_ms": 16000,
+        "modes": {
+            "lip": {"label": "Lip motion only", "ready": True, "missing": [], "download_bytes": 0},
+            "audio": {"label": "Audio only (Whisper)", "ready": True, "missing": [], "download_bytes": 0},
+            "audiovisual": {"label": "Audio + Lips", "ready": True, "missing": [], "download_bytes": 0},
+        },
+        "languages": [{"code": "auto", "label": "Auto-detect"}, {"code": "en", "label": "English"}],
+    })
+    @patch("plugins.studio.lipread_jobs.worker")
+    def test_lip_reading_long_chunking_speech_and_dub(self, worker, readiness):
+        page = self.page
+        long_path = Path(self.service.outputs_dir()) / "long_clip.mp4"
+        long_path.write_bytes(encode_video([Image.new("RGB", (64, 48), "blue") for _ in range(150)],
+                                           6, lambda: False).video)
+
+        def simulate(spec, update, cancel):
+            return {
+                "result": {
+                    "start_ms": spec["start_ms"],
+                    "end_ms": spec["end_ms"],
+                    "estimated_transcript": "Part one. Part two.",
+                    "cues": [
+                        {"start_ms": 0, "end_ms": 12500, "estimated_transcript": "Part one.", "alternatives": [], "track": [], "face_coverage": 1.0},
+                        {"start_ms": 12500, "end_ms": 25000, "estimated_transcript": "Part two.", "alternatives": [], "track": [], "face_coverage": 1.0},
+                    ],
+                    "face_coverage": 1.0,
+                    "elapsed_s": 1.2,
+                }
+            }
+
+        worker.side_effect = simulate
+        page.goto(page.url + "studio-dev/")
+        page.locator(".media-card", has_text=long_path.name).press("Enter")
+        page.click("#lb-video-tools-menu .menu-trigger")
+        page.click('#lb-video-tools-menu [data-video-action="lipread"]')
+        page.locator("#lip-run:enabled").wait_for()
+        self.assertEqual(page.input_value("#lip-out"), "25.000")
+        self.assertIn("2 chunks", page.inner_text("#lip-length"))
+        page.click("#lip-run")
+        page.locator("#lip-rows textarea").nth(1).wait_for()
+        self.assertIn("2 chunks merged", page.inner_text("#lip-message"))
+
+        # Test Dub video... dialog submission.
+        page.click("#lip-dub-open")
+        page.locator("#lip-dub-dialog[open]").wait_for()
+        page.route("**/api/video/lipread/dub", lambda route: route.fulfill(
+            json={"jobs": [{"id": "dub1", "status": "done", "media_type": "video", "task_name": "Dub video", "prompt": "Part one.", "outputs": []}]}
+        ))
+        with page.expect_request("**/api/video/lipread/dub") as dub_req:
+            page.click("#lip-dub-run")
+        page.wait_for_function("!document.querySelector('#lip-dialog').open")
+        payload = dub_req.value.post_data_json
+        self.assertEqual(payload["model_type"], "voice_demo")
+        self.assertEqual(len(payload["cues"]), 2)
+        self.assertTrue(payload["attach_subtitles"])
+
+        # Reopen draft from History card menu and test Send to Speech.
+        if page.locator("#lightbox").is_visible():
+            page.click('[data-close-dialog="lightbox"]')
+        page.locator(".media-card", has_text=long_path.name).click(button="right")
+        self.history_action("Lip Reading")
+        page.locator("#lip-rows textarea").nth(1).wait_for()
+        page.click("#lip-to-speech")
+        page.wait_for_function("!document.querySelector('#lip-dialog').open")
+        self.assertEqual(page.evaluate("state.mode"), "speech")
+        self.assertEqual(page.input_value("#prompt-input"), "Part one.\nPart two.")
         self.assertFalse(self.errors)
 
     def test_video_cut(self):

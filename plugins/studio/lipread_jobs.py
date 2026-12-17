@@ -46,12 +46,47 @@ def readiness():
         _checked_checkpoint(lipread.WEIGHTS, stat.st_size, stat.st_mtime_ns)
     except (OSError, ValueError):
         missing.append("verified English checkpoint")
+
+    audio_ok, audio_missing, audio_bytes, reuses_local = lipread.whisper_ready()
+    lip_bytes = 0 if not missing else (1_050_000_000 if any("checkpoint" in m for m in missing) else 150_000_000)
+    lip_ok = not missing
+    av_missing = list(dict.fromkeys([*missing, *audio_missing]))
     device = "CPU"
-    if not missing:
+    if lip_ok or audio_ok:
         import torch
         device = "CUDA" if torch.cuda.is_available() else "CPU"
-    return dict(ready=not missing, missing=missing, language="English", device=device,
-                min_ms=520, max_ms=16000)
+    return dict(
+        ready=lip_ok,
+        missing=missing,
+        language="English",
+        device=device,
+        min_ms=lipread.MIN_MS,
+        max_ms=lipread.RANGE_MAX_MS,
+        chunk_ms=lipread.CHUNK_MAX_MS,
+        modes={
+            "lip": {
+                "label": "Lip motion only",
+                "ready": lip_ok,
+                "missing": missing,
+                "download_bytes": lip_bytes,
+            },
+            "audio": {
+                "label": "Audio only (Whisper)",
+                "ready": audio_ok,
+                "missing": audio_missing,
+                "download_bytes": audio_bytes,
+                "reuses_local_weights": reuses_local,
+            },
+            "audiovisual": {
+                "label": "Audio + Lips",
+                "ready": lip_ok and audio_ok,
+                "missing": av_missing,
+                "download_bytes": lip_bytes + audio_bytes,
+                "reuses_local_weights": reuses_local,
+            },
+        },
+        languages=[{"code": code, "label": label} for code, label in lipread.WHISPER_LANGUAGES],
+    )
 
 
 def stop_process(proc):
@@ -70,11 +105,17 @@ def stop_process(proc):
 
 
 def worker(spec, update, cancel):
+    if spec.get("setup_target"):
+        timeout_s = 900
+    elif "start_ms" in spec and "end_ms" in spec:
+        timeout_s = max(180, min(1800, 90 * len(lipread.plan_chunks(spec["start_ms"], spec["end_ms"]))))
+    else:
+        timeout_s = 180
     with subprocess.Popen([sys.executable, "-u", WORKER, "--worker"], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf8",
                           creationflags=HIDDEN, start_new_session=os.name != "nt") as proc:
         def watch():
-            if not done.wait(180):
+            if not done.wait(timeout_s):
                 stop_process(proc)
 
         done = threading.Event()
@@ -120,24 +161,57 @@ class LipJobs:
         self.cancel = {}
 
     def prepare(self, spec, preview):
-        path, size, duration = self.service.lip_source(spec["path"], spec["revision"])
+        info = self.service.lip_probe(spec["path"], spec["revision"])
+        path, size, duration = info["path"], info["display_size"], info["duration_ms"]
+        mode = spec.get("mode", "lip")
         if preview:
             if spec["at_ms"] >= duration:
                 raise ValueError("Choose a frame inside the video.")
             spec = dict(spec, start_ms=spec["at_ms"])
         else:
             start, end = spec["start_ms"], spec["end_ms"]
-            if not 520 <= end - start <= 16000 or end > duration:
-                raise ValueError("Select 0.52 to 16 seconds inside the video.")
-            choice = spec.get("speaker")
-            if choice:
-                x, y, w, h = choice["box"]
-                if not (start <= choice["at_ms"] < end and x >= 0 and y >= 0 and
-                        w > 0 and h > 0 and x+w <= 1.000001 and y+h <= 1.000001):
-                    raise ValueError("Select a face inside the frame and time range.")
-        if not readiness()["ready"]:
+            if not lipread.MIN_MS <= end - start <= lipread.RANGE_MAX_MS or end > duration:
+                raise ValueError("Select 0.52 to 600 seconds inside the video.")
+            if mode in ("audio", "audiovisual") and not info["has_audio"]:
+                raise ValueError("This video has no audio track. Use Lip motion only.")
+            if mode == "audio":
+                spec = dict(spec, speaker=None)
+            else:
+                choice = spec.get("speaker")
+                if choice:
+                    x, y, w, h = choice["box"]
+                    if not (start <= choice["at_ms"] < end and x >= 0 and y >= 0 and
+                            w > 0 and h > 0 and x+w <= 1.000001 and y+h <= 1.000001):
+                        raise ValueError("Select a face inside the frame and time range.")
+        status = readiness()
+        modes = status.get("modes")
+        check_mode = "lip" if preview else mode
+        if modes is not None:
+            mode_info = modes.get(check_mode, {})
+            if not mode_info.get("ready"):
+                raise ValueError(f"Download required for {mode_info.get('label', check_mode)}.")
+        elif not status.get("ready"):
             raise ValueError("Lip reading is unavailable. Check setup.")
         return dict(spec, file=str(path), display=size, preview=preview)
+
+    def submit_setup(self, target):
+        if target not in ("lip", "audio", "audiovisual"):
+            raise ValueError("Unsupported setup target.")
+        with self.lock:
+            if self.active:
+                raise ValueError("Lip reading is busy. Wait for the current task or cancel it.")
+            if any(j["status"] in ("queued", "running", "cancelling")
+                   for j in self.service.list_jobs()):
+                raise ValueError("Wait for Studio generation to finish before downloading.")
+            while len(self.records) >= 32:
+                self.records.pop(next(iter(self.records)))
+            jid = self.active = uuid.uuid4().hex
+            self.cancel = {}
+            self.records[jid] = dict(id=jid, status="running", stage="Preparing download",
+                                     revision="", path="")
+        payload = {"setup_target": target}
+        threading.Thread(target=self._run, args=(jid, {}, False, payload), daemon=True).start()
+        return dict(id=jid)
 
     def submit(self, spec, preview=False):
         payload = self.prepare(spec, preview)
@@ -151,8 +225,8 @@ class LipJobs:
                 self.records.pop(next(iter(self.records)))
             jid = self.active = uuid.uuid4().hex
             self.cancel = {}
-            record = self.records[jid] = dict(id=jid, status="running", stage="Preparing",
-                                               revision=spec["revision"], path=spec["path"])
+            self.records[jid] = dict(id=jid, status="running", stage="Preparing",
+                                     revision=spec["revision"], path=spec["path"])
         if preview:
             self._run(jid, spec, True, payload)
             result = self.get(jid)
@@ -167,11 +241,16 @@ class LipJobs:
             with self.lock:
                 self.records[jid].update(event)
 
+        is_setup = bool(payload.get("setup_target"))
         atexit.register(self.shutdown)
         try:
-            self.service.lip_source(spec["path"], spec["revision"])
+            if not is_setup:
+                self.service.lip_source(spec["path"], spec["revision"])
             result = worker(payload, update, self.cancel)
-            self.service.lip_source(spec["path"], spec["revision"])
+            if is_setup:
+                _checked_checkpoint.cache_clear()
+            else:
+                self.service.lip_source(spec["path"], spec["revision"])
             final = dict(result or {}, status="completed")
         except (ValueError, FileNotFoundError, PermissionError) as exc:
             final = dict(status="failed", error=str(exc))

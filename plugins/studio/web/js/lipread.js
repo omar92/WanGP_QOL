@@ -2,9 +2,11 @@
 const el = id => document.getElementById('lip-' + id);
 const base = 'api/video/lipread';
 const dialog = el('dialog'), video = el('video'), boxes = el('boxes');
+const dlDialog = el('download-dialog');
+const dubDialog = el('dub-dialog');
 const storageKey = location.pathname + ':lip-drafts-v1';
-let drafts = [], current, api, ready = false, loading = false, polling, stopAt, drawing, serial = 0;
-let playback, animation, returnFocus = null;
+let drafts = [], current, api, statusInfo = null, loading = false, polling, stopAt, drawing, serial = 0;
+let playback, animation, returnFocus = null, callbacks = {}, dubVoice = null;
 try { drafts = JSON.parse(sessionStorage.getItem(storageKey) || '[]'); } catch {}
 const save = () => {
   try { sessionStorage.setItem(storageKey, JSON.stringify(drafts)); }
@@ -13,34 +15,97 @@ const save = () => {
 const post = (url, data) => api(url, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
 const ms = seconds => Math.round(seconds * 1000);
 const seconds = time => (time / 1000).toFixed(3);
+const maxMs = () => statusInfo?.max_ms || 600000;
+const chunkMs = () => statusInfo?.chunk_ms || 16000;
 const range = () => ({start_ms:ms(el('in').valueAsNumber), end_ms:ms(el('out').valueAsNumber)});
-const valid = (a,b) => a >= 0 && b <= current.duration && b-a >= 520 && b-a <= 16000;
+const valid = (a,b) => a >= 0 && b <= current.duration && b-a >= 520 && b-a <= maxMs();
 const sortRows = rows => [...rows].sort((a,b) => a.start_ms-b.start_ms);
 const stamp = time => [Math.floor(time/3600000), Math.floor(time/60000)%60, Math.floor(time/1000)%60]
   .map(n => String(n).padStart(2,'0')).join(':') + ',' + String(time%1000).padStart(3,'0');
+
+function modeInfo(mode) {
+  if (statusInfo?.modes?.[mode]) return statusInfo.modes[mode];
+  if (mode === 'lip') {
+    return {
+      label: 'Lip motion only',
+      ready: !!statusInfo?.ready,
+      missing: statusInfo?.missing || [],
+      download_bytes: statusInfo?.ready ? 0 : 1050000000,
+    };
+  }
+  return {
+    label: mode === 'audio' ? 'Audio only (Whisper)' : 'Audio + Lips',
+    ready: false,
+    missing: ['Whisper'],
+    download_bytes: 0,
+  };
+}
+function formatBytes(bytes) {
+  if (!bytes) return 'required files';
+  if (bytes >= 1e9) return '~' + (bytes / 1e9).toFixed(1) + ' GB';
+  if (bytes >= 1e6) return '~' + Math.max(1, Math.round(bytes / 1e6)) + ' MB';
+  return '~' + Math.max(1, Math.round(bytes / 1e3)) + ' KB';
+}
+const selectedMode = () => el('mode').value || 'lip';
+const selectedLang = () => selectedMode() === 'lip' ? null : (el('lang').value || 'auto');
 
 function message(text, error=false) {
   el('message').textContent = text;
   el('message').classList.toggle('error', error);
 }
+function syncModeOptions() {
+  const hasAudio = current?.has_audio;
+  for (const opt of el('mode').options) {
+    if (opt.value === 'lip') continue;
+    opt.disabled = hasAudio !== true;
+  }
+  if (hasAudio !== true && selectedMode() !== 'lip') el('mode').value = 'lip';
+  const mode = selectedMode();
+  el('lang').hidden = mode === 'lip';
+  const langLabel = el('lang').selectedOptions[0]?.textContent || 'Auto-detect';
+  el('badge').textContent = mode === 'lip'
+    ? 'English · Lip motion only'
+    : (langLabel + (mode === 'audio' ? ' · Audio only' : ' · Audio + Lips'));
+}
 function update() {
+  syncModeOptions();
   const job = current?.job, busy = loading || !!job;
+  const mode = selectedMode();
+  const info = modeInfo(mode);
   const {start_ms:a,end_ms:b} = range();
   const playable = current && video.readyState >= 1 && current.duration;
   const ok = playable && valid(a,b);
+  const chunks = ok && b - a > chunkMs() ? Math.ceil((b - a) / chunkMs()) : 1;
   el('controls').disabled = busy || !playable;
-  el('select').disabled = !ready || !ok;
+  el('select').disabled = !statusInfo || !ok || mode === 'audio';
+  el('clear').disabled = mode === 'audio';
   boxes.inert = busy;
-  el('run').disabled = busy || !ready || !ok || !!drawing;
+  el('run').disabled = busy || !statusInfo || !ok || !!drawing;
   el('cancel').hidden = !job;
   el('cancel').disabled = !job?.id;
   el('files').disabled = busy || !drafts.length;
   el('import').disabled = busy;
   el('play').disabled = !ok;
   el('next').disabled = !ok || current.duration-b < 520;
-  el('length').textContent = !playable ? '' : ok ? seconds(b-a)+' s / 16 s' : 'Choose 0.52–16 s inside the video';
-  el('speaker').textContent = current?.speaker ? 'Selected at '+seconds(current.speaker.at_ms)+' s' : 'Automatic · one face';
-  for (const id of ['copy','txt','srt']) el(id).disabled = !current?.rows.length;
+  el('length').textContent = !playable ? ''
+    : ok ? (chunks > 1 ? seconds(b-a)+' s · '+chunks+' chunks' : seconds(b-a)+' s')
+    : 'Choose 0.52–' + Math.round(maxMs()/1000) + ' s inside the video';
+  el('speaker').textContent = mode === 'audio'
+    ? 'Ignored in audio-only mode'
+    : (current?.speaker ? 'Selected at '+seconds(current.speaker.at_ms)+' s' : 'Automatic · one face');
+  if (!statusInfo) {
+    el('mode-note').textContent = '';
+  } else if (!info.ready) {
+    el('mode-note').textContent = 'Download needed (' + formatBytes(info.download_bytes) + ') on first run';
+  } else if (mode === 'lip' && current?.has_audio) {
+    el('mode-note').textContent = 'Audio detected — Audio + Lips or Audio only available';
+  } else if (current && current.has_audio === false) {
+    el('mode-note').textContent = 'Silent video · lip motion only';
+  } else {
+    el('mode-note').textContent = '';
+  }
+  const noRows = !current?.rows.length;
+  for (const id of ['copy','txt','srt','to-speech','dub-open']) el(id).disabled = noRows;
   el('rows').inert = busy;
 }
 function clearBoxes() {
@@ -61,6 +126,15 @@ function setRange(a,b) {
   clearChoice();
   if (current) { current.range = {start_ms:a,end_ms:b}; save(); }
 }
+async function probeSource(item) {
+  const token = serial;
+  try {
+    const info = await post(base + '/probe', item.source);
+    if (token !== serial || current !== item) return;
+    item.has_audio = !!info.has_audio;
+    update();
+  } catch {}
+}
 function select(item) {
   clearTimeout(polling);
   serial++;
@@ -80,6 +154,7 @@ function select(item) {
   if (item) {
     if (item.job && !item.job.id) delete item.job;
     video.src = 'api/file?' + new URLSearchParams(item.source);
+    probeSource(item);
     if (item.job?.id) poll(item);
   } else video.removeAttribute('src');
   update();
@@ -108,7 +183,7 @@ video.onloadedmetadata = () => {
   if (r && valid(r.start_ms,r.end_ms)) {
     el('in').value = seconds(r.start_ms);
     el('out').value = seconds(r.end_ms);
-  } else setRange(0, Math.min(16000,current.duration));
+  } else setRange(0, Math.min(maxMs(),current.duration));
   sizePicture();
   update();
 };
@@ -141,10 +216,10 @@ video.onpause = () => { cancelAnimationFrame(animation); stopAt = null; };
 video.onplay = () => { clearBoxes(); update(); cancelAnimationFrame(animation); tick(); };
 video.onseeking = () => { clearBoxes(); update(); };
 el('play').onclick = () => play(range().start_ms,range().end_ms);
-el('reset').onclick = () => setRange(0, Math.min(16000,current.duration));
+el('reset').onclick = () => setRange(0, Math.min(maxMs(),current.duration));
 el('next').onclick = () => {
   const t = range().end_ms;
-  setRange(t, Math.min(current.duration,t+16000));
+  setRange(t, Math.min(current.duration,t+chunkMs()));
   video.pause(); video.currentTime = t/1000;
 };
 for (const id of ['in','out']) {
@@ -154,6 +229,11 @@ for (const id of ['in','out']) {
   };
   el('set-'+id).onclick = () => { el(id).value = video.currentTime.toFixed(3); el(id).oninput(); };
 }
+el('mode').onchange = () => {
+  if (selectedMode() === 'audio') clearBoxes();
+  update();
+};
+el('lang').onchange = () => update();
 el('clear').onclick = () => { clearChoice(); save(); message(''); };
 el('files').onchange = () => select(drafts[+el('files').value]);
 el('import').onclick = () => el('file').click();
@@ -187,10 +267,82 @@ function pick(box) {
   mark(box,'✓').onclick = () => el('clear').click();
   save(); update(); message('Speaker selected. The tracker will follow this face in both directions.');
 }
+async function refreshStatus() {
+  const status = await api(base + '/status');
+  statusInfo = status;
+  const prevLang = el('lang').value;
+  const langs = status.languages || [{code:'auto',label:'Auto-detect'},{code:'en',label:'English'},{code:'ar',label:'Arabic'}];
+  el('lang').replaceChildren(...langs.map(l => new Option(l.label, l.code, false, l.code === (prevLang || 'auto'))));
+  el('device').textContent = status.ready
+    ? 'Auto-AVSR · ' + status.device
+    : (status.modes?.audio?.ready ? 'Whisper · ' + status.device : 'Models download on demand · ' + status.device);
+  return status;
+}
+function confirmDownload(target) {
+  const info = modeInfo(target);
+  if (info.ready) return Promise.resolve(true);
+  const parts = [];
+  if (info.missing?.length) parts.push('Missing: ' + info.missing.join(', ') + '.');
+  if (info.reuses_local_weights) parts.push('Reuses local ckpts/whisper-large-v3 weights.');
+  parts.push('Download size: ' + formatBytes(info.download_bytes) + '.');
+  el('dl-title').textContent = 'Download ' + info.label + '?';
+  el('dl-body').textContent = parts.join(' ');
+  return new Promise(resolve => {
+    const finishDl = ok => {
+      el('dl-confirm').onclick = null;
+      el('dl-cancel').onclick = null;
+      dlDialog.oncancel = null;
+      if (dlDialog.open) dlDialog.close();
+      resolve(ok);
+    };
+    el('dl-confirm').onclick = () => finishDl(true);
+    el('dl-cancel').onclick = () => finishDl(false);
+    dlDialog.oncancel = e => { e.preventDefault(); finishDl(false); };
+    dlDialog.showModal();
+  });
+}
+async function ensureModelReady(target) {
+  const info = modeInfo(target);
+  if (info.ready) return true;
+  const approved = await confirmDownload(target);
+  if (!approved) return false;
+  const draft = current, token = serial;
+  draft.job = {};
+  loading = true; update(); message('Preparing download…');
+  try {
+    const started = await post(base + '/setup', {target});
+    draft.job = started;
+    loading = false; update();
+    while (true) {
+      const record = await api(base + '/' + started.id);
+      if (serial !== token || draft.job?.id !== started.id) return false;
+      if (!['running', 'cancelling'].includes(record.status)) {
+        delete draft.job;
+        update();
+        if (record.status !== 'completed') {
+          message(record.error || 'Download cancelled.', !!record.error);
+          return false;
+        }
+        await refreshStatus();
+        update();
+        return true;
+      }
+      message((record.stage || 'Downloading') + '…');
+      await new Promise(r => setTimeout(r, 650));
+    }
+  } catch (err) {
+    delete draft.job;
+    loading = false; update();
+    if (current === draft) message(err.message, true);
+    return false;
+  }
+}
+
 el('select').onclick = async () => {
   video.pause();
   const at_ms = ms(video.currentTime), token = serial;
   if (!(at_ms>=range().start_ms && at_ms<range().end_ms)) return message('Seek inside the selected range first.',true);
+  if (!(await ensureModelReady('lip'))) return;
   clearChoice(); save(); loading = true; update(); message('Looking for faces…');
   try {
     const result = await post(base+'/faces',{...current.source,at_ms});
@@ -246,6 +398,27 @@ function renderRows() {
     const text = node.querySelector('textarea');
     text.value = row.text;
     text.oninput = () => { row.text = text.value; changed(); };
+    if (row.alternatives?.length) {
+      const alts = document.createElement('div');
+      alts.className = 'lr-alts';
+      const label = document.createElement('span');
+      label.className = 'lr-note';
+      label.textContent = 'Alternatives:';
+      alts.append(label);
+      for (const alt of row.alternatives) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'small-btn lr-alt';
+        btn.textContent = alt;
+        btn.onclick = () => {
+          row.text = alt;
+          text.value = alt;
+          changed();
+        };
+        alts.append(btn);
+      }
+      node.append(alts);
+    }
     el('rows').append(node);
   }
 }
@@ -254,10 +427,23 @@ function finish(draft,record) {
   const {result:r} = record;
   if (record.status==='completed' && r) {
     draft.rows = draft.rows.filter(row => row.end_ms<=r.start_ms || row.start_ms>=r.end_ms);
-    draft.rows.push({start_ms:r.start_ms,end_ms:r.end_ms,text:r.estimated_transcript,
-                     anchor:r.start_ms,track:r.track});
+    const cues = r.cues?.length ? r.cues : [r];
+    for (const cue of cues) {
+      draft.rows.push({
+        start_ms: cue.start_ms,
+        end_ms: cue.end_ms,
+        text: cue.estimated_transcript,
+        alternatives: cue.alternatives || [],
+        mode: cue.mode || r.mode || 'lip',
+        language: cue.language || r.language || null,
+        anchor: cue.start_ms,
+        track: cue.track || [],
+      });
+    }
     renderRows();
-    message('Face visible in '+(r.face_coverage*100).toFixed(1)+'% of frames · '+r.elapsed_s+' s processing. '+(r.warnings || []).join(' '));
+    const cov = r.face_coverage != null ? 'Face visible in '+(r.face_coverage*100).toFixed(1)+'% of frames · ' : '';
+    const multi = cues.length > 1 ? cues.length + ' chunks merged · ' : '';
+    message(multi+cov+r.elapsed_s+' s processing. '+(r.warnings || []).join(' '));
     draft.dirty = true;
   } else message(record.error || 'Analysis cancelled.',!!record.error);
   delete draft.job;
@@ -285,14 +471,17 @@ async function poll(draft) {
 }
 el('retry').onclick = () => { el('retry').hidden=true; poll(current); };
 el('run').onclick = async () => {
-  const draft = current, r = range();
+  const draft = current, r = range(), mode = selectedMode(), language = selectedLang();
   if (draft.rows.some(row => row.end_ms>r.start_ms && row.start_ms<r.end_ms) &&
       !confirm('Replace overlapping cues, including their edits, if analysis succeeds?')) return;
+  if (!(await ensureModelReady(mode))) return;
   clearBoxes();
   draft.job = {};
   loading = true; update(); message('Preparing…'); el('mouth').hidden=true;
   try {
-    draft.job = await post(base,{...draft.source,...r,speaker:draft.speaker || null});
+    const payload = {...draft.source,...r,speaker:mode==='audio' ? null : (draft.speaker || null),mode};
+    if (language) payload.language = language;
+    draft.job = await post(base,payload);
     save();
     if (current===draft && dialog.open) poll(draft);
   } catch(err) {
@@ -306,14 +495,25 @@ el('cancel').onclick = async () => {
   catch(err) { if (draft===current) message(err.message,true); }
 };
 
-async function output(kind) {
-  const draft = current, rows = sortRows(draft.rows);
+function validatedCues(draft) {
+  const rows = sortRows(draft?.rows || []);
+  if (!rows.length) {
+    message('Analyze speech first.', true);
+    return null;
+  }
   let end = 0;
   for (const row of rows) {
-    if (!(row.start_ms>=end && row.end_ms>row.start_ms && row.end_ms<=draft.duration && row.text.trim()))
-      return message('Check cue times, overlaps and empty text before exporting.',true);
+    if (!(row.start_ms>=end && row.end_ms>row.start_ms && row.end_ms<=draft.duration && row.text.trim())) {
+      message('Check cue times, overlaps and empty text before continuing.', true);
+      return null;
+    }
     end = row.end_ms;
   }
+  return rows;
+}
+async function output(kind) {
+  const draft = current, rows = validatedCues(draft);
+  if (!rows) return;
   const text = rows.map((r,i) => kind==='srt'
     ? (i+1)+'\n'+stamp(r.start_ms)+' --> '+stamp(r.end_ms)+'\n'+r.text.trim().replace(/\n{2,}/g,'\n')
     : r.text.trim()).join(kind==='srt'?'\n\n':'\n');
@@ -329,6 +529,99 @@ async function output(kind) {
   draft.dirty=false; save();
 }
 for (const kind of ['copy','srt','txt']) el(kind).onclick = () => output(kind);
+
+el('to-speech').onclick = () => {
+  const rows = validatedCues(current);
+  if (!rows) return;
+  const text = rows.map(r => r.text.trim()).join('\n');
+  current.dirty = false; save();
+  dialog.close();
+  callbacks.sendToSpeech?.(text);
+};
+
+function syncDubMix() {
+  el('dub-vol-wrap').hidden = el('dub-mix').value !== 'mix';
+}
+el('dub-mix').onchange = syncDubMix;
+el('dub-voice-btn').onclick = () => el('dub-voice-file').click();
+el('dub-voice-clear').onclick = () => {
+  dubVoice = null;
+  el('dub-voice-name').textContent = 'Default model voice';
+  el('dub-voice-clear').hidden = true;
+};
+el('dub-voice-file').onchange = async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  e.target.value = '';
+  const data = new FormData();
+  data.append('file', file);
+  el('dub-msg').textContent = 'Uploading voice reference…';
+  try {
+    const item = await api('api/upload', {method:'POST', body:data});
+    if (item.kind !== 'audio') throw Error('Select an audio file.');
+    dubVoice = item;
+    el('dub-voice-name').textContent = item.name;
+    el('dub-voice-clear').hidden = false;
+    el('dub-msg').textContent = '';
+  } catch (err) {
+    el('dub-msg').textContent = err.message;
+  }
+};
+el('dub-open').onclick = async () => {
+  const rows = validatedCues(current);
+  if (!rows) return;
+  el('dub-msg').textContent = '';
+  try {
+    const catalog = await api('api/catalog');
+    const speechModels = (catalog.models || []).filter(m => m.media_type === 'speech')
+      .sort((a, b) => (b.availability?.status === 'available') - (a.availability?.status === 'available'));
+    if (!speechModels.length) {
+      message('No Speech (TTS) model is available in Studio.', true);
+      return;
+    }
+    el('dub-model').replaceChildren(...speechModels.map(m => new Option(
+      m.name + (m.availability?.status === 'available' ? '' : ' (needs download)'),
+      m.model_type,
+    )));
+    const mixOpt = el('dub-mix').querySelector('option[value="mix"]');
+    if (mixOpt) mixOpt.disabled = current?.has_audio !== true;
+    if (current?.has_audio !== true) el('dub-mix').value = 'replace';
+    syncDubMix();
+    dubDialog.showModal();
+  } catch (err) {
+    message(err.message, true);
+  }
+};
+el('dub-cancel').onclick = () => { if (dubDialog.open) dubDialog.close(); };
+dubDialog.oncancel = e => { e.preventDefault(); el('dub-cancel').click(); };
+el('dub-run').onclick = async () => {
+  const rows = validatedCues(current);
+  if (!rows) return;
+  const modelType = el('dub-model').value;
+  if (!modelType) return;
+  el('dub-run').disabled = true;
+  el('dub-msg').textContent = '';
+  try {
+    const res = await post(base + '/dub', {
+      ...current.source,
+      cues: rows.map(r => ({start_ms: r.start_ms, end_ms: r.end_ms, text: r.text.trim()})),
+      model_type: modelType,
+      audio_guide: dubVoice?.path || null,
+      mix_mode: el('dub-mix').value || 'replace',
+      original_volume: Number(el('dub-vol').value || 20),
+      attach_subtitles: el('dub-srt').checked,
+    });
+    current.dirty = false; save();
+    if (dubDialog.open) dubDialog.close();
+    dialog.close();
+    callbacks.onDubQueued?.(res.jobs?.[0]);
+  } catch (err) {
+    el('dub-msg').textContent = err.message;
+  } finally {
+    el('dub-run').disabled = false;
+  }
+};
+
 el('close').onclick = () => {
   if (current?.dirty && !confirm('This draft is saved only in this tab. Close without exporting?')) return;
   dialog.close();
@@ -344,18 +637,19 @@ dialog.onclose = () => {
   returnFocus = null;
 };
 dialog.onkeydown = e => e.stopPropagation();
+dlDialog.onkeydown = e => e.stopPropagation();
+dubDialog.onkeydown = e => e.stopPropagation();
 
-export async function openReader(item, request) {
+export async function openReader(item, request, hooks = {}) {
   api = request;
+  callbacks = hooks;
   if (dialog.open) return;
   returnFocus = document.activeElement;
   dialog.showModal();
-  ready = false; choose(item);
+  statusInfo = null; choose(item);
   el('device').textContent = 'Checking model…';
   try {
-    const status = await api(base+'/status');
-    ready = status.ready;
-    el('device').textContent = ready ? 'Auto-AVSR · '+status.device : 'Missing '+status.missing.join(', ')+'. From plugins/studio run ..\\..\\env\\Scripts\\python.exe lipread.py --setup';
+    await refreshStatus();
   } catch(err) { el('device').textContent=err.message; }
   update();
 }

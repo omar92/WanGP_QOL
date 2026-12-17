@@ -1,17 +1,47 @@
 """Standalone Studio experiment. Run with the WanGP Python environment."""
 import argparse
 import hashlib
+from importlib.util import find_spec
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from time import perf_counter
 
+APP_ROOT = Path(__file__).resolve().parents[2]
 ROOT = Path(__file__).resolve().parent / ".lipread"
 SOURCE = ROOT / "auto_avsr"
 WEIGHTS = ROOT / "english.pth"
 REVISION = "182b62837773ab01052d4ac21ef1d2203ea7d267"
 SHA256 = "fbf7cd70ff1c0e694b3030fb779dbb4570f04e4b841d62f9296c229e94878ddb"
+MIN_MS = 520
+CHUNK_MAX_MS = 16000
+RANGE_MAX_MS = 600_000
+LOCAL_WHISPER_DIR = APP_ROOT / "ckpts" / "whisper-large-v3"
+WHISPER_PROC_DIR = ROOT / "whisper-processor"
+WHISPER_MODEL_DIR = ROOT / "whisper-model"
+WHISPER_PROC_FILES = (
+    "preprocessor_config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "vocab.json",
+    "merges.txt",
+    "normalizer.json",
+    "added_tokens.json",
+    "special_tokens_map.json",
+    "generation_config.json",
+)
+WHISPER_LANGUAGES = (
+    ("auto", "Auto-detect"),
+    ("en", "English"),
+    ("ar", "Arabic"),
+    ("fr", "French"),
+    ("es", "Spanish"),
+    ("de", "German"),
+    ("zh", "Chinese"),
+    ("ja", "Japanese"),
+)
 
 
 def verify(path):
@@ -41,6 +71,65 @@ def setup():
     part.replace(WEIGHTS)
 
 
+def has_local_whisper_weights():
+    return (LOCAL_WHISPER_DIR / "model.safetensors").is_file() and (LOCAL_WHISPER_DIR / "config.json").is_file()
+
+
+def whisper_dirs():
+    if has_local_whisper_weights():
+        return LOCAL_WHISPER_DIR, WHISPER_PROC_DIR
+    return WHISPER_MODEL_DIR, WHISPER_MODEL_DIR
+
+
+def whisper_ready():
+    missing = []
+    if not shutil.which("ffmpeg"):
+        missing.append("ffmpeg")
+    for name in ("torch", "transformers", "numpy"):
+        if not find_spec(name):
+            missing.append(name)
+    reuses_local = has_local_whisper_weights()
+    if reuses_local:
+        ready_files = ((WHISPER_PROC_DIR / "preprocessor_config.json").is_file()
+                       and (WHISPER_PROC_DIR / "tokenizer_config.json").is_file())
+        if not ready_files:
+            missing.append("Whisper processor")
+        return not missing, missing, 0 if ready_files else 3_500_000, True
+    ready_files = ((WHISPER_MODEL_DIR / "model.safetensors").is_file()
+                   and (WHISPER_MODEL_DIR / "preprocessor_config.json").is_file())
+    if not ready_files:
+        missing.append("Whisper model (whisper-large-v3-turbo)")
+    return not missing, missing, 0 if ready_files else 1_620_000_000, False
+
+
+def setup_audio(emit=None):
+    ROOT.mkdir(exist_ok=True)
+    from huggingface_hub import hf_hub_download, snapshot_download
+
+    if has_local_whisper_weights():
+        if emit:
+            emit(stage="Downloading Whisper processor")
+        WHISPER_PROC_DIR.mkdir(parents=True, exist_ok=True)
+        for name in WHISPER_PROC_FILES:
+            dest = WHISPER_PROC_DIR / name
+            if dest.is_file():
+                continue
+            try:
+                hf_hub_download(repo_id="openai/whisper-large-v3", filename=name, local_dir=str(WHISPER_PROC_DIR))
+            except Exception:
+                if name in ("preprocessor_config.json", "tokenizer_config.json", "vocab.json", "merges.txt"):
+                    raise
+        return
+    if emit:
+        emit(stage="Downloading Whisper model")
+    WHISPER_MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    snapshot_download(
+        repo_id="openai/whisper-large-v3-turbo",
+        local_dir=str(WHISPER_MODEL_DIR),
+        allow_patterns=["*.json", "*.txt", "*.safetensors"],
+    )
+
+
 def video_command(path, spec=None):
     seek = []
     if spec:
@@ -52,6 +141,42 @@ def video_command(path, spec=None):
             "-map", "0:v:0", "-an", "-vf",
             "fps=25,scale=640:640:force_original_aspect_ratio=decrease,pad=640:640:(ow-iw)/2:(oh-ih)/2",
             "-frames:v", "1" if spec and spec.get("preview") else "401", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
+
+
+def plan_chunks(start_ms, end_ms, chunk_ms=CHUNK_MAX_MS, min_ms=MIN_MS):
+    total = int(end_ms) - int(start_ms)
+    if total < min_ms:
+        raise ValueError("Choose a clip at least 0.52 seconds long.")
+    if total <= chunk_ms:
+        return [(int(start_ms), int(end_ms))]
+    count = (total + chunk_ms - 1) // chunk_ms
+    base, rem = divmod(total, count)
+    chunks, pos = [], int(start_ms)
+    for i in range(count):
+        step = base + (1 if i < rem else 0)
+        chunks.append((pos, pos + step))
+        pos += step
+    return chunks
+
+
+def audio_command(path, spec=None):
+    seek = []
+    if spec:
+        seek = ["-ss", str(spec["start_ms"] / 1000), "-t", str((spec["end_ms"] - spec["start_ms"]) / 1000)]
+    return ["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file",
+            *seek, "-i", str(path.resolve()),
+            "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"]
+
+
+def read_audio(path, spec=None):
+    import numpy as np
+    if not path.is_file():
+        raise ValueError("Missing local clip.")
+    raw = subprocess.run(audio_command(path, spec), stdout=subprocess.PIPE, check=True, timeout=90).stdout
+    audio = np.frombuffer(raw, dtype=np.float32)
+    if not len(audio):
+        raise ValueError("No readable audio in the selected range.")
+    return audio.copy()
 
 
 def check_motion(openings):
@@ -84,7 +209,7 @@ def read_frames(path, spec=None):
     return frames
 
 
-def mouth_frames(path, spec=None):
+def mouth_frames(path, spec=None, require_motion=True):
     import numpy as np
     from preparation.detectors.mediapipe.video_process import VideoProcess
     try:
@@ -118,7 +243,12 @@ def mouth_frames(path, spec=None):
                                 landmarks[[61, 291, 13, 14]].mean(0)]))
     coverage = sum(p is not None for p in points) / len(frames)
     if coverage >= 0.8:
-        check_motion(openings)
+        try:
+            check_motion(openings)
+        except ValueError:
+            if require_motion:
+                raise
+            spec["low_motion"] = True
         return VideoProcess()(frames, points)[:, 4:92, 4:92], coverage
     raise ValueError("No consistent face. Use a clear frontal view of one speaker.")
 
@@ -133,7 +263,7 @@ def load_model(torch, device):
     return model.eval().to(device), tokens
 
 
-def decode(torch, model, tokens, crops, device):
+def decode_candidates(torch, model, tokens, crops, device, limit=3):
     from espnet.nets.batch_beam_search import BatchBeamSearch
 
     x = torch.as_tensor(crops, device=device).float().div_(255).sub_(0.421).div_(0.165)
@@ -144,9 +274,59 @@ def decode(torch, model, tokens, crops, device):
                              token_list=tokens, pre_beam_score_key="decoder")
     hypotheses = search(encoded[0])
     if not hypotheses:
-        return "[unclear]"
-    pieces = [tokens[int(i)] for i in hypotheses[0].yseq[1:] if int(i) != end]
-    return "".join(pieces).replace("\u2581", " ").strip() or "[unclear]"
+        return ["[unclear]"]
+    out, seen = [], set()
+    for hyp in hypotheses:
+        pieces = [tokens[int(i)] for i in hyp.yseq[1:] if int(i) != end]
+        text = "".join(pieces).replace("\u2581", " ").strip()
+        if text and text.lower() not in seen:
+            seen.add(text.lower())
+            out.append(text)
+            if len(out) >= limit:
+                break
+    return out or ["[unclear]"]
+
+
+def decode(torch, model, tokens, crops, device):
+    return decode_candidates(torch, model, tokens, crops, device, limit=1)[0]
+
+
+def load_whisper(torch, device):
+    from transformers import GenerationConfig, WhisperForConditionalGeneration, WhisperProcessor
+
+    model_dir, proc_dir = whisper_dirs()
+    processor = WhisperProcessor.from_pretrained(str(proc_dir), local_files_only=True)
+    dtype = torch.float16 if device == "cuda" else torch.float32
+    model = WhisperForConditionalGeneration.from_pretrained(
+        str(model_dir), local_files_only=True, torch_dtype=dtype,
+    ).to(device).eval()
+    gen_cfg = (GenerationConfig.from_pretrained(str(proc_dir), local_files_only=True)
+               if (proc_dir / "generation_config.json").is_file() else None)
+    return model, processor, gen_cfg, dtype
+
+
+def decode_whisper(torch, audio, device, language=None, limit=3, loaded=None):
+    model, processor, gen_cfg, dtype = loaded or load_whisper(torch, device)
+    inputs = processor(audio, sampling_rate=16000, return_tensors="pt")
+    feats = inputs.input_features.to(device=device, dtype=dtype)
+    gen_kwargs = dict(num_beams=limit, num_return_sequences=limit, task="transcribe")
+    if gen_cfg is not None:
+        gen_kwargs["generation_config"] = gen_cfg
+    if language and language != "auto":
+        gen_kwargs["language"] = language
+    ids = model.generate(feats, **gen_kwargs)
+    decoded = processor.batch_decode(ids, skip_special_tokens=True)
+    out, seen = [], set()
+    for raw in decoded:
+        text = " ".join(raw.strip().split())
+        if text and text.lower() not in seen:
+            seen.add(text.lower())
+            out.append(text)
+            if len(out) >= limit:
+                break
+    if not out:
+        return "[unclear]", []
+    return out[0], out[1:]
 
 
 def main():
@@ -158,13 +338,24 @@ def main():
     if args.worker:
         sys.path[:0] = [str(ROOT / "deps"), str(SOURCE)]
         try:
-            from lipread_tracking import run
+            from lipread_tracking import emit, run
             spec = json.load(sys.stdin)
-            run(Path(spec.pop("file")), spec, read_frames, mouth_frames, load_model, decode)
+            target = spec.get("setup_target")
+            if target:
+                if target in ("lip", "audiovisual"):
+                    emit(stage="Downloading Auto-AVSR")
+                    setup()
+                if target in ("audio", "audiovisual"):
+                    setup_audio(emit)
+                emit(result={"setup_target": target, "ready": True})
+                return
+            run(Path(spec.pop("file")), spec, read_frames, mouth_frames, load_model,
+                decode_candidates, read_audio=read_audio, decode_whisper=decode_whisper,
+                load_whisper=load_whisper)
         except (ValueError, OverflowError) as exc:
             print(json.dumps({"error": str(exc)}))
         except ImportError:
-            print(json.dumps({"error": "Missing dependencies. Run lipread.py --setup."}))
+            print(json.dumps({"error": "Missing dependencies. Install the required model first."}))
         except Exception:
             print(json.dumps({"error": "Analysis failed. Check video format, model setup and free GPU memory."}))
         return

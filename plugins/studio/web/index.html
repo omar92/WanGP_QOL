@@ -904,7 +904,7 @@
   <dialog id="lip-dialog" class="studio-dialog" aria-labelledby="lip-title">
     <header class="lr-bar">
       <h2 id="lip-title">Lip Reading</h2>
-      <span class="lr-note">English · Lip motion only</span>
+      <span id="lip-badge" class="lr-note">English · Lip motion only</span>
       <button id="lip-close" aria-label="Close lip reading" class="small-btn">Close</button>
     </header>
     <section class="lr-body">
@@ -934,6 +934,15 @@
               <span id="lip-length" class="lr-note"></span>
             </div>
             <div class="lr-bar">
+              <select id="lip-mode" aria-label="Recognition mode">
+                <option value="lip">Lip motion only</option>
+                <option value="audiovisual">Audio + Lips</option>
+                <option value="audio">Audio only (Whisper)</option>
+              </select>
+              <select id="lip-lang" aria-label="Speech language" hidden></select>
+              <span id="lip-mode-note" class="lr-note"></span>
+            </div>
+            <div class="lr-bar">
               <button id="lip-select" class="small-btn">Select face</button>
               <button id="lip-clear" class="small-btn">Clear</button>
               <span id="lip-speaker" class="lr-note">Automatic · one face</span>
@@ -954,8 +963,55 @@
             <button id="lip-copy" class="small-btn">Copy</button>
             <button id="lip-txt" class="small-btn">Export TXT</button>
             <button id="lip-srt" class="small-btn">Export SRT</button>
+            <button id="lip-to-speech" class="small-btn">Send to Speech</button>
+            <button id="lip-dub-open" class="small-btn">Dub video&hellip;</button>
           </div>
         </div>
+      </div>
+    </section>
+  </dialog>
+  <dialog id="lip-download-dialog" class="studio-dialog" aria-labelledby="lip-dl-title">
+    <header class="lr-bar">
+      <h2 id="lip-dl-title">Download required</h2>
+    </header>
+    <section class="lr-body">
+      <p id="lip-dl-body" class="lr-note"></p>
+      <div class="lr-bar lr-dl-actions">
+        <button id="lip-dl-cancel" type="button" class="small-btn">Cancel</button>
+        <button id="lip-dl-confirm" type="button" class="primary-btn">Download &amp; continue</button>
+      </div>
+    </section>
+  </dialog>
+  <dialog id="lip-dub-dialog" class="studio-dialog" aria-labelledby="lip-dub-title">
+    <header class="lr-bar">
+      <h2 id="lip-dub-title">Dub video from transcript</h2>
+    </header>
+    <section class="lr-body lr-dub-body">
+      <label class="lr-field">Speech model (TTS)
+        <select id="lip-dub-model"></select>
+      </label>
+      <div class="lr-bar">
+        <button id="lip-dub-voice-btn" type="button" class="small-btn">Voice reference&hellip;</button>
+        <button id="lip-dub-voice-clear" type="button" class="small-btn" hidden>Clear voice</button>
+        <input id="lip-dub-voice-file" type="file" accept="audio/*" hidden>
+        <span id="lip-dub-voice-name" class="lr-note">Default model voice</span>
+      </div>
+      <div class="lr-bar">
+        <label class="lr-field">Audio mix
+          <select id="lip-dub-mix">
+            <option value="replace">Replace original audio</option>
+            <option value="mix">Mix with original audio</option>
+          </select>
+        </label>
+        <label id="lip-dub-vol-wrap" class="lr-field" hidden>Original volume
+          <input id="lip-dub-vol" type="range" min="0" max="100" value="20">
+        </label>
+      </div>
+      <label class="lr-check"><input id="lip-dub-srt" type="checkbox" checked> Embed SRT subtitles in MP4</label>
+      <div id="lip-dub-msg" class="lr-note error" role="status" aria-live="polite"></div>
+      <div class="lr-bar lr-dl-actions">
+        <button id="lip-dub-cancel" type="button" class="small-btn">Cancel</button>
+        <button id="lip-dub-run" type="button" class="primary-btn">Generate dubbed video</button>
       </div>
     </section>
   </dialog>

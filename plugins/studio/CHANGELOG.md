@@ -4,6 +4,27 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.59.0 (2026-12-18)
+
+- **Automatic multi-chunk long-range analysis & Milestone 4 Speech Reconstruction / Dubbing** (`lipread.py`, `lipread_tracking.py`, `lipread_jobs.py`, `lipread_dub.py`, `service.py`, `api.py`, `web/index.html`, `web/js/app.js`, `web/js/lipread.js`, `web/css/studio.css`):
+  - **Multi-chunk long-range lip reading (up to 600 s)**: Added `plan_chunks()` to split ranges >16 s evenly into ≤16 s chunks without tiny trailing slivers, reused a single loaded Auto-AVSR or Whisper model across all chunks in one job, propagated manual speaker boxes across adjacent chunks around the anchor chunk, and returned per-chunk `cues` plus a merged `estimated_transcript` in `#lip-dialog`.
+  - **Send to Speech & Timed Video Dubbing (`lipread_dub.py`, `POST /api/video/lipread/dub`)**: Added **Send to Speech** (switches Studio to `Speech → Text to speech` with the merged transcript) and **Dub video…** (`#lip-dub-dialog` with Speech TTS model picker, optional voice reference upload, `replace`/`mix` audio + volume slider, and optional embedded `mov_text` SRT subtitles). Synthesizes each cue through Studio's Speech generation pipeline, aligns timing via bounded FFmpeg `atempo` (`0.85x–1.25x`) + `adelay` + `amix`, cleans intermediate cue files, and publishes a new `Dubbed-*.mp4` in History with `.studio-sources` lineage.
+  - **Simulated tests**: Added `test_lip_reading_chunking_and_multi_chunk_tracking` and `test_lip_reading_dubbing_timeline_and_api` in `tests/test_studio.py`, and `test_lip_reading_long_chunking_speech_and_dub` in `tests/test_studio_ui.py`.
+  - **Real GPU check (RTX 4080 SUPER, `long.mp4`, 0–20.640 s)**: Single request automatically balanced into 2 chunks (`0–10.320 s` and `10.320–20.640 s`), loaded Auto-AVSR once (`Chunk 1/2 · Loading Auto-AVSR`), and merged `"THANK YOU THANK YOU"` (`1.0` coverage, `10.79 s`, `1,401 MiB` peak CUDA).
+
+## v0.58.0 (2026-12-18)
+
+- **Lip Reading Milestone 3A — On-demand downloads, audio-assisted & Arabic Whisper modes, and alternative predictions** (`lipread.py`, `lipread_tracking.py`, `lipread_jobs.py`, `service.py`, `api.py`, `web/index.html`, `web/js/lipread.js`, `web/css/studio.css`):
+  - **On-demand model setup with confirmation popup**: Replaced manual CLI setup notices with `#lip-download-dialog` confirmation before downloading missing Auto-AVSR or Whisper files (`POST /api/video/lipread/setup` + `GET /api/video/lipread/{id}` polling and cancellation). Automatically detects and reuses local `ckpts/whisper-large-v3/model.safetensors` (`~3.5 MB` processor download into `.lipread/whisper-processor/`) or downloads `openai/whisper-large-v3-turbo` when local weights are absent.
+  - **Audio-assisted (`Audio + Lips`) & `Audio only (Whisper)` modes + Multilingual / Arabic**: Added `StudioService.lip_probe()`, `POST /api/video/lipread/probe`, `audio_command()` (`-vn -ac 1 -ar 16000 -f f32le`), and `decode_whisper()` supporting `Auto-detect`, `English`, `Arabic` (`ar`), `French`, `Spanish`, `German`, `Chinese`, and `Japanese`. Silent videos disable audio modes; `Audio + Lips` runs face/mouth tracking alongside Whisper and warns without failing on low visible mouth movement.
+  - **Alternative sentence predictions**: Added `decode_candidates()` in `lipread.py` (Auto-AVSR beam hypotheses) and multi-beam Whisper candidate deduplication, surfaced as clickable `.lr-alt` chips below each cue textarea.
+  - **Simulated tests**: Added `test_lip_reading_audio_modes_probe_setup_and_alternatives` in `tests/test_studio.py` and `test_lip_reading_audio_download_confirm_and_alternatives` in `tests/test_studio_ui.py`.
+  - **Real GPU inference checks (RTX 4080 SUPER, `00003.mp4`, 0–1.72 s)**:
+    - On-demand setup downloaded the Whisper processor into `.lipread/whisper-processor/` while reusing local `ckpts/whisper-large-v3`.
+    - `lip` mode: `"THROUGH WHAT THEY CALL A KNIFE BLOCK"` + 2 alternatives (`"TO WHAT THEY CALL A KNIFE BLOCK"`, `"SO WHAT THEY CALL A KNIFE BLOCK"`), `1.0` coverage, `7.419 s`, `1,150 MiB` peak CUDA.
+    - `audio` mode: `"Through what they call a knife block."`, `16.185 s`, `5,157 MiB` peak CUDA.
+    - `audiovisual` mode: `"Through what they call a knife block."`, `1.0` coverage, `13.582 s`, `5,157 MiB` peak CUDA.
+
 ## v0.57.0 (2026-12-18)
 
 - **Lip Reading Phase 2 in Studio** (`lipread.py`, `lipread_tracking.py`, `lipread_jobs.py`, `service.py`, `api.py`, `web/index.html`, `web/js/app.js`, `web/js/lipread.js`, `web/css/studio.css`):
