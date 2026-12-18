@@ -71,7 +71,7 @@ class StudioBrowserTests(TestCase):
             definitions["music_demo"]["audio_prompt_type_sources"]["selection"].append("1")
             definitions["music_demo"]["custom_settings"] = [
                 dict(id="save_score", type="dropdown", label="Save score", default=0, choices=[("Off", 0), ("ABC", 1)])]
-        if self._testMethodName in ("test_audio_switch", "test_lip_reading_long_chunking_speech_and_dub", "test_lip_reading_phase5_timeline_and_editing", "test_lip_reading_refresh_id_collision_stale_words_and_dub_limits", "test_lip_reading_reorder_selection_and_keyboard_focus"):
+        if self._testMethodName in ("test_audio_switch", "test_lip_reading_long_chunking_speech_and_dub", "test_lip_reading_phase5_timeline_and_editing", "test_lip_reading_refresh_id_collision_stale_words_and_dub_limits", "test_lip_reading_reorder_selection_and_keyboard_focus", "test_lip_reading_transactional_timestamp_and_blur_first_click"):
             for key, seconds, strength in (("stable_demo", 60, .9), ("voice_demo", 0, .5)):
                 meta = dict(song, model_type=key, name="Speech" if key == "voice_demo" else "Effects")
                 session.list_model_metadata.return_value.append(meta)
@@ -118,7 +118,7 @@ class StudioBrowserTests(TestCase):
         self.addCleanup(sock.close)
         sock.bind(("127.0.0.1", 0))
         app = create_app(self.service)
-        if self._testMethodName in ("test_video_processor_tools", "test_lip_reading", "test_lip_reading_audio_download_confirm_and_alternatives", "test_lip_reading_long_chunking_speech_and_dub", "test_lip_reading_phase5_timeline_and_editing", "test_lip_reading_refresh_id_collision_stale_words_and_dub_limits", "test_lip_reading_reorder_selection_and_keyboard_focus"):
+        if self._testMethodName in ("test_video_processor_tools", "test_lip_reading", "test_lip_reading_audio_download_confirm_and_alternatives", "test_lip_reading_long_chunking_speech_and_dub", "test_lip_reading_phase5_timeline_and_editing", "test_lip_reading_refresh_id_collision_stale_words_and_dub_limits", "test_lip_reading_reorder_selection_and_keyboard_focus", "test_lip_reading_transactional_timestamp_and_blur_first_click"):
             from fastapi import FastAPI
             mounted = FastAPI()
             mounted.mount("/studio-dev", app)
@@ -1490,6 +1490,177 @@ class StudioBrowserTests(TestCase):
         page.click("#lip-to-speech")
         page.wait_for_function("!document.querySelector('#lip-dialog').open")
         self.assertEqual(page.input_value("#prompt-input"), "Second phrase here.\nFirst hello world.")
+        self.assertFalse(self.errors)
+
+    @patch("plugins.studio.lipread_jobs.readiness", return_value={
+        "ready": True, "missing": [], "language": "English", "device": "CPU",
+        "min_ms": 520, "max_ms": 600000, "chunk_ms": 16000, "max_dub_cues": 600,
+        "modes": {
+            "lip": {"label": "Lip motion only", "ready": True, "missing": [], "download_bytes": 0},
+            "audio": {"label": "Audio only (Whisper)", "ready": True, "missing": [], "download_bytes": 0},
+            "audiovisual": {"label": "Audio + Lips", "ready": True, "missing": [], "download_bytes": 0},
+        },
+        "languages": [{"code": "auto", "label": "Auto-detect"}, {"code": "en", "label": "English"}],
+    })
+    @patch("plugins.studio.lipread_jobs.worker")
+    def test_lip_reading_transactional_timestamp_and_blur_first_click(self, worker, readiness):
+        page = self.page
+        vid = Path(self.service.outputs_dir()) / "txn_blur_clip.mp4"
+        vid.write_bytes(encode_video([Image.new("RGB", (128, 72), "teal") for _ in range(36)],
+                                     6, lambda: False).video)  # 6.000 s
+
+        worker.return_value = {
+            "result": {
+                "start_ms": 0, "end_ms": 6000,
+                "estimated_transcript": "Alpha beta gamma. Second cue.",
+                "cues": [
+                    {
+                        "start_ms": 200, "end_ms": 2600,
+                        "estimated_transcript": "Alpha beta gamma.",
+                        "alternatives": [], "track": [], "face_coverage": 1.0,
+                        "timing_source": "whisper_word",
+                        "words": [
+                            {"text": "Alpha", "start_ms": 200, "end_ms": 400},
+                            {"text": "beta", "start_ms": 420, "end_ms": 900},
+                            {"text": "gamma.", "start_ms": 950, "end_ms": 2550},
+                        ],
+                    },
+                    {
+                        "start_ms": 3000, "end_ms": 5600,
+                        "estimated_transcript": "Second cue.",
+                        "alternatives": [], "track": [], "face_coverage": 1.0,
+                        "timing_source": "whisper_word",
+                        "words": [
+                            {"text": "Second", "start_ms": 3000, "end_ms": 4100},
+                            {"text": "cue.", "start_ms": 4150, "end_ms": 5550},
+                        ],
+                    },
+                ],
+                "face_coverage": 1.0, "elapsed_s": 0.4,
+            }
+        }
+
+        page.goto(page.url + "studio-dev/")
+        page.locator(".media-card", has_text=vid.name).press("Enter")
+        page.click("#lb-video-tools-menu .menu-trigger")
+        page.click('#lb-video-tools-menu [data-video-action="lipread"]')
+        page.locator("#lip-run:enabled").wait_for()
+        page.click("#lip-run")
+        page.locator("#lip-rows textarea").nth(1).wait_for()
+
+        # Export TXT once so dirty starts false before transactional timestamp checks.
+        page.click("#lip-export summary")
+        with page.expect_download():
+            page.click("#lip-txt")
+
+        # 1A) Transactional rollback on invalid timestamp after intermediate valid keystroke.
+        end0 = page.locator("#lip-rows article").nth(0).locator("input").nth(1)
+        end0.click()
+        page.keyboard.press("Control+a")
+        page.keyboard.type("1.800")  # Intermediate valid value -> badge becomes Edited.
+        self.assertEqual(page.inner_text("#lip-rows .lr-timing >> nth=0"), "Edited")
+        page.keyboard.press("Control+a")
+        page.keyboard.type("5.800")  # Now invalid (overlaps cue 2: 3.000..5.600).
+        self.assertEqual(end0.get_attribute("aria-invalid"), "true")
+        end0.blur()
+
+        # Must restore complete original 2.600, Timed badge, and original word timestamps (not 1.800 / Edited), with no extra undo entry.
+        self.assertEqual(end0.input_value(), "2.600")
+        self.assertEqual(page.inner_text("#lip-rows .lr-timing >> nth=0"), "Timed")
+        page.click("#lip-undo")
+        self.assertEqual(page.locator("#lip-rows textarea").count(), 0)
+        page.click("#lip-redo")
+        page.locator("#lip-rows textarea").nth(1).wait_for()
+        # Verify restored word timestamps drive split boundary (~0.925 <= 1.0s rather than 1.4s midpoint).
+        page.evaluate("const t = document.querySelector('#lip-rows textarea'); t.focus(); t.setSelectionRange(10, 10); t.dispatchEvent(new Event('select'));")
+        page.click("#lip-split")
+        self.assertEqual(page.locator("#lip-rows textarea").count(), 3)
+        self.assertLessEqual(float(page.locator("#lip-rows article").nth(0).locator("input").nth(1).input_value()), 1.0)
+        page.click("#lip-undo")
+        self.assertEqual(page.locator("#lip-rows textarea").count(), 2)
+        self.assertEqual(page.inner_text("#lip-rows .lr-timing >> nth=0"), "Timed")
+
+        # 1B) Escape after intermediate valid keystrokes restores original value, badge, and words.
+        end0 = page.locator("#lip-rows article").nth(0).locator("input").nth(1)
+        end0.click()
+        page.keyboard.press("Control+a")
+        page.keyboard.type("1.900")
+        self.assertEqual(page.inner_text("#lip-rows .lr-timing >> nth=0"), "Edited")
+        page.keyboard.press("Escape")
+        self.assertEqual(end0.input_value(), "2.600")
+        self.assertEqual(page.inner_text("#lip-rows .lr-timing >> nth=0"), "Timed")
+        end0.blur()
+        self.assertEqual(end0.input_value(), "2.600")
+        self.assertEqual(page.inner_text("#lip-rows .lr-timing >> nth=0"), "Timed")
+        page.click("#lip-undo")
+        self.assertEqual(page.locator("#lip-rows textarea").count(), 0)
+        page.click("#lip-redo")
+        page.locator("#lip-rows textarea").nth(1).wait_for()
+        end0 = page.locator("#lip-rows article").nth(0).locator("input").nth(1)
+
+        # 2A) First click on Play cue button of cue 2 during cue 1 timestamp blur preserves DOM & executes Play.
+        page.evaluate("""() => {
+            const rows = document.querySelectorAll('#lip-rows article');
+            window._row0Ref = rows[0];
+            window._row1Ref = rows[1];
+        }""")
+        end0.click()
+        page.keyboard.press("Control+a")
+        page.keyboard.type("2.200")
+        page.locator("#lip-rows article").nth(1).get_by_label("Play cue").click()
+        self.assertFalse(page.evaluate("document.querySelector('#lip-video').paused"))
+        self.assertGreaterEqual(page.evaluate("document.querySelector('#lip-video').currentTime"), 2.9)
+        self.assertEqual(page.locator("#lip-rows article").nth(0).locator("input").nth(1).input_value(), "2.200")
+        self.assertTrue(page.evaluate("document.querySelectorAll('#lip-rows article')[1] === window._row1Ref"))
+        page.evaluate("document.querySelector('#lip-video').pause()")
+
+        # 2B) Sequential reordering edit (5.650-6.000) + immediate first click on cue 2 Remove button!
+        start0 = page.locator("#lip-rows article").nth(0).locator("input").nth(0)
+        start0.click()
+        page.keyboard.press("Control+a")
+        page.keyboard.type("5.650")
+        page.keyboard.press("Tab")
+        page.keyboard.type("6.000")
+        page.once("dialog", lambda d: d.accept())
+        page.locator("#lip-rows article").nth(1).get_by_label("Remove cue").click()
+        self.assertEqual(page.locator("#lip-rows textarea").count(), 1)
+        self.assertEqual(page.locator("#lip-rows textarea").first.input_value(), "Alpha beta gamma.")
+        self.assertEqual(page.locator("#lip-rows input >> nth=0").input_value(), "5.650")
+        self.assertEqual(page.locator("#lip-rows input >> nth=1").input_value(), "6.000")
+
+        # Undo removal -> restores both in chronological order [Second cue. (3.0..5.6), Alpha beta gamma. (5.65..6.0)].
+        page.click("#lip-undo")
+        self.assertEqual(page.locator("#lip-rows textarea").count(), 2)
+        self.assertEqual(page.locator("#lip-rows textarea").nth(0).input_value(), "Second cue.")
+        self.assertEqual(page.locator("#lip-rows textarea").nth(1).input_value(), "Alpha beta gamma.")
+
+        # 2C) Reorder cue 0 back before cue 1, blur via Enter -> moves existing DOM node without recreating row 1!
+        page.evaluate("""() => {
+            const rows = document.querySelectorAll('#lip-rows article');
+            window._alphaRef = rows[1];
+            window._secondRef = rows[0];
+        }""")
+        alpha_start = page.locator("#lip-rows article").nth(1).locator("input").nth(0)
+        alpha_start.click()
+        page.keyboard.press("Control+a")
+        page.keyboard.type("0.400")
+        page.keyboard.press("Tab")
+        page.keyboard.type("2.200")
+        page.keyboard.press("Enter")
+        self.assertEqual(page.locator("#lip-rows textarea").nth(0).input_value(), "Alpha beta gamma.")
+        self.assertTrue(page.evaluate("document.querySelectorAll('#lip-rows article')[0] === window._alphaRef"))
+        self.assertTrue(page.evaluate("document.querySelectorAll('#lip-rows article')[1] === window._secondRef"))
+
+        # 2D) Edit cue 0 start -> immediate click on cue 1 textarea + type works on first click.
+        page.locator("#lip-rows article").nth(0).locator("input").nth(0).click()
+        page.keyboard.press("Control+a")
+        page.keyboard.type("0.350")
+        page.locator("#lip-rows article").nth(1).locator("textarea").click()
+        page.keyboard.press("End")
+        page.keyboard.type(" Edited!")
+        self.assertEqual(page.locator("#lip-rows textarea").nth(0).input_value(), "Alpha beta gamma.")
+        self.assertEqual(page.locator("#lip-rows textarea").nth(1).input_value(), "Second cue. Edited!")
+        self.assertEqual(page.locator("#lip-rows article").nth(0).locator("input").nth(0).input_value(), "0.350")
         self.assertFalse(self.errors)
 
     def test_video_cut(self):

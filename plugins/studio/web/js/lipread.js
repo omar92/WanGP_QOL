@@ -10,7 +10,21 @@ const storageKey = location.pathname + ':lip-drafts-v1';
 let drafts = [], current, api, statusInfo = null, loading = false, polling, stopAt, drawing, serial = 0;
 let playback, animation, returnFocus = null, callbacks = {}, dubVoice = null;
 let selectedId = null, cueSeq = 0;
+let pointerDownInRows = false, pendingReorderRowId = null;
 const historyMap = new WeakMap();
+
+el('rows').addEventListener('pointerdown', () => { pointerDownInRows = true; }, true);
+const finishRowsPointer = () => {
+  if (!pointerDownInRows && !pendingReorderRowId) return;
+  pointerDownInRows = false;
+  if (pendingReorderRowId) {
+    const id = pendingReorderRowId;
+    pendingReorderRowId = null;
+    setTimeout(() => moveRowNode(id), 0);
+  }
+};
+window.addEventListener('pointerup', finishRowsPointer, true);
+window.addEventListener('pointercancel', finishRowsPointer, true);
 try { drafts = JSON.parse(sessionStorage.getItem(storageKey) || '[]'); } catch {}
 const save = () => {
   try { sessionStorage.setItem(storageKey, JSON.stringify(drafts)); }
@@ -739,7 +753,55 @@ function applyTimingBadge(badge, source) {
   }
 }
 
+function moveRowNode(movedId = null) {
+  const container = el('rows');
+  const sorted = sortRows(current?.rows || []);
+  const nodes = Array.from(container.children);
+  if (nodes.length !== sorted.length || sorted.some(r => !nodes.some(n => n.dataset.cueId === r.id))) {
+    renderRows();
+    return;
+  }
+  const domOrder = nodes.map(n => n.dataset.cueId);
+  const targetOrder = sorted.map(r => r.id);
+  if (domOrder.every((id, idx) => id === targetOrder[idx])) {
+    syncSelectedRow();
+    refreshPreview();
+    return;
+  }
+  const focusDesc = describeFocus(document.activeElement);
+  const moveEl = (node, refNode) => {
+    if (typeof container.moveBefore === 'function') {
+      try {
+        container.moveBefore(node, refNode);
+        return;
+      } catch {}
+    }
+    container.insertBefore(node, refNode);
+  };
+  if (movedId) {
+    const targetIdx = targetOrder.indexOf(movedId);
+    const movedNode = findRowNode(movedId);
+    if (targetIdx >= 0 && movedNode) {
+      const others = Array.from(container.children).filter(n => n !== movedNode);
+      const refNode = others[targetIdx] || null;
+      if (movedNode.nextElementSibling !== refNode) moveEl(movedNode, refNode);
+    }
+  }
+  const afterNodes = Array.from(container.children).map(n => n.dataset.cueId);
+  if (!afterNodes.every((id, idx) => id === targetOrder[idx])) {
+    for (let i = 0; i < sorted.length; i++) {
+      const want = findRowNode(sorted[i].id);
+      const currentAt = container.children[i] || null;
+      if (want && want !== currentAt) moveEl(want, currentAt);
+    }
+  }
+  syncSelectedRow();
+  restoreFocus(focusDesc);
+  refreshPreview();
+}
+
 function renderRows(focusTarget = null, {syncTimeline = true} = {}) {
+  pendingReorderRowId = null;
   const focusDesc = describeFocus(focusTarget || document.activeElement);
   el('rows').replaceChildren();
   const sorted = sortRows(current?.rows || []);
@@ -774,7 +836,7 @@ function renderRows(focusTarget = null, {syncTimeline = true} = {}) {
     remove.onclick = () => {
       if (!confirm('Remove this subtitle?')) return;
       const before = cloneRows(current.rows);
-      current.rows.splice(current.rows.indexOf(row), 1);
+      current.rows = current.rows.filter(r => r.id !== row.id);
       pushUndo(before);
       renderRows();
       changed();
@@ -783,7 +845,18 @@ function renderRows(focusTarget = null, {syncTimeline = true} = {}) {
     const [startInput, endInput] = timeInputs;
     startInput.value = seconds(row.start_ms);
     endInput.value = seconds(row.end_ms);
-    let pairBefore = null, pairDirty = false, pairApplied = false, committingPair = false;
+    let pairTxn = null, pairDirty = false, committingPair = false;
+    const captureTxn = () => {
+      if (pairTxn) return;
+      pairTxn = {
+        beforeRows: cloneRows(current.rows),
+        start_ms: row.start_ms,
+        end_ms: row.end_ms,
+        timing_source: row.timing_source,
+        words: row.words ? row.words.map(w => ({...w})) : undefined,
+        dirty: !!current.dirty,
+      };
+    };
     const clearTimeError = () => {
       startInput.removeAttribute('aria-invalid');
       endInput.removeAttribute('aria-invalid');
@@ -793,10 +866,31 @@ function renderRows(focusTarget = null, {syncTimeline = true} = {}) {
       startInput.value.trim() ? ms(startInput.valueAsNumber) : NaN,
       endInput.value.trim() ? ms(endInput.valueAsNumber) : NaN,
     ];
+    const rollbackTimePair = (errorMsg = '', {keepTxn = false} = {}) => {
+      if (!pairTxn) return;
+      row.start_ms = pairTxn.start_ms;
+      row.end_ms = pairTxn.end_ms;
+      row.timing_source = pairTxn.timing_source;
+      if (pairTxn.words) row.words = pairTxn.words.map(w => ({...w}));
+      else delete row.words;
+      current.dirty = pairTxn.dirty;
+      startInput.value = seconds(row.start_ms);
+      endInput.value = seconds(row.end_ms);
+      startInput.removeAttribute('aria-invalid');
+      endInput.removeAttribute('aria-invalid');
+      applyTimingBadge(badge, row.timing_source);
+      timeline.rows(sortRows(current.rows), selectedId);
+      refreshPreview();
+      save();
+      update();
+      message(errorMsg, !!errorMsg);
+      pairDirty = false;
+      if (!keepTxn) pairTxn = null;
+    };
     const commitTimePair = (nextTarget = null) => {
-      if (committingPair || !pairDirty) {
+      if (committingPair || !pairDirty || !pairTxn) {
         if (!nextTarget || (nextTarget !== startInput && nextTarget !== endInput)) {
-          pairBefore = null; pairDirty = false; pairApplied = false;
+          pairTxn = null; pairDirty = false;
         }
         return;
       }
@@ -805,52 +899,45 @@ function renderRows(focusTarget = null, {syncTimeline = true} = {}) {
         const [candStart, candEnd] = parsePair();
         const err = validateCueRange(row, candStart, candEnd);
         if (err) {
-          startInput.value = seconds(row.start_ms);
-          endInput.value = seconds(row.end_ms);
-          startInput.removeAttribute('aria-invalid');
-          endInput.removeAttribute('aria-invalid');
-          message(err + ' Reverted to previous valid timestamps.', true);
-          if (pairApplied && pairBefore) {
-            pushUndo(pairBefore);
-            current.rows = sortRows(current.rows);
-            renderRows(nextTarget);
-            save();
-            update();
-          } else {
-            refreshPreview();
-            updateEditButtons();
-          }
+          rollbackTimePair(err + ' Reverted to previous valid timestamps.');
           return;
         }
         clearTimeError();
-        const changedAny = pairApplied || candStart !== row.start_ms || candEnd !== row.end_ms;
+        if (candStart === pairTxn.start_ms && candEnd === pairTxn.end_ms) {
+          rollbackTimePair('');
+          return;
+        }
         row.start_ms = candStart;
         row.end_ms = candEnd;
-        if (changedAny) {
-          delete row.words;
-          row.timing_source = 'manual';
-          applyTimingBadge(badge, row.timing_source);
-          if (pairBefore) pushUndo(pairBefore);
-          current.dirty = true;
-          current.rows = sortRows(current.rows);
-          const timelineOrder = Array.from(el('clips').children).map(n => n.dataset.cueId);
-          const sortedOrder = current.rows.map(r => r.id);
-          const sameTimeline = timelineOrder.length === sortedOrder.length && timelineOrder.every((v, i) => v === sortedOrder[i]);
-          renderRows(nextTarget, {syncTimeline: !sameTimeline});
-          if (sameTimeline) timeline.setSelected(selectedId);
-          save();
-          update();
+        delete row.words;
+        row.timing_source = 'manual';
+        applyTimingBadge(badge, row.timing_source);
+        pushUndo(pairTxn.beforeRows);
+        current.dirty = true;
+        current.rows = sortRows(current.rows);
+        const timelineOrder = Array.from(el('clips').children).map(n => n.dataset.cueId);
+        const sortedOrder = current.rows.map(r => r.id);
+        const sameTimeline = timelineOrder.length === sortedOrder.length && timelineOrder.every((v, i) => v === sortedOrder[i]);
+        if (!sameTimeline) timeline.rows(current.rows, selectedId);
+        else timeline.setSelected(selectedId);
+        if (pointerDownInRows) {
+          pendingReorderRowId = row.id;
+          syncSelectedRow();
+          refreshPreview();
+        } else {
+          moveRowNode(row.id);
         }
+        save();
+        update();
       } finally {
-        pairBefore = null; pairDirty = false; pairApplied = false;
+        pairTxn = null; pairDirty = false;
         committingPair = false;
       }
     };
     timeInputs.forEach(input => {
-      input.onfocus = () => {
-        if (!pairBefore) pairBefore = cloneRows(current.rows);
-      };
+      input.onfocus = captureTxn;
       input.oninput = () => {
+        captureTxn();
         pairDirty = true;
         const [candStart, candEnd] = parsePair();
         const err = validateCueRange(row, candStart, candEnd);
@@ -866,8 +953,9 @@ function renderRows(focusTarget = null, {syncTimeline = true} = {}) {
         delete row.words;
         row.timing_source = 'manual';
         applyTimingBadge(badge, row.timing_source);
-        pairApplied = true;
-        changed();
+        timeline.rows(sortRows(current.rows), selectedId);
+        refreshPreview();
+        updateEditButtons();
       };
       input.onkeydown = e => {
         if (e.key === 'Enter') {
@@ -876,10 +964,7 @@ function renderRows(focusTarget = null, {syncTimeline = true} = {}) {
         } else if (e.key === 'Escape') {
           e.preventDefault();
           e.stopPropagation();
-          startInput.value = seconds(row.start_ms);
-          endInput.value = seconds(row.end_ms);
-          clearTimeError();
-          pairDirty = false;
+          rollbackTimePair('', {keepTxn: true});
         }
       };
       input.onblur = e => {

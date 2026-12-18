@@ -4,6 +4,16 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.61.4 (2026-12-18)
+
+### Subtitle Editor — Transactional Timestamp Recovery & Non-Destructive Blur Reordering
+
+- **Transactional timestamp editing (`web/js/lipread.js`)**: Captures the complete pre-edit snapshot (`pairTxn` with `start_ms`, `end_ms`, `timing_source`, `words`, `dirty`, and `beforeRows`) once on focus into a row's start/end pair. Intermediate valid keystrokes update the live timeline and `"Edited"` badge without overwriting `pairTxn` or pushing undo history; invalid/overlapping blur, `Escape`, or unchanged commit restores the full original timestamp pair, `"Timed"` / prior badge, `words` metadata, and timeline state cleanly.
+- **Preserve transcript DOM elements across blur & reordering (`web/js/lipread.js`)**: Added `moveRowNode(movedId)` (reordering existing `<article>` elements in place with `moveBefore` / `insertBefore` rather than rebuilding `#lip-rows`), deferred chronological row moves across active pointer gestures in `#lip-rows` until `pointerup` + `click` complete so the first click on **Remove**, **Play**, or another cue's `<textarea>` executes reliably during timestamp blur, and switched `remove.onclick` to ID-based filtering (`r.id !== row.id`).
+- **Playwright regressions (`tests/test_studio_ui.py`)**: Added `test_lip_reading_transactional_timestamp_and_blur_first_click` testing sequential typing + invalid blur rollback (verifying restored `words` via word-timed Split), sequential typing + `Escape` rollback, immediate first-click **Play cue**, immediate first-click **Remove cue** after reordering, `Enter` commit preserving DOM node references (`moveRowNode`), and immediate click + typing into another `<textarea>`.
+
+---
+
 ## v0.61.3 (2026-12-18)
 
 ### Face Tracking Deduplication for Selected-Speaker Lip Reading
