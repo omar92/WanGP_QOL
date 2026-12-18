@@ -1,15 +1,17 @@
 // Milliseconds in source time throughout. The upper lane owns analysis bounds,
-// the lower lane only seeks to existing, independently editable subtitles.
-export function createTimeline(el, video, {read, commit, seek, play, limit}) {
+// the lower lane lets users select, drag, resize, zoom, and seek subtitles independently.
+export function createTimeline(el, video, {read, commit, seek, play, limit, onSelectCue, onEditCue, onCommitCue, onDeleteCue}) {
   const track = el('track'), lane = el('clips'), wave = el('wave');
+  const scrollWrap = el('lanes-scroll'), lanesInner = el('lanes-inner');
   const ctx = wave.getContext('2d');
-  let duration = 0, drag, request, cues = [], active, lastTime;
+  let duration = 0, drag, clipDrag, request, cues = [], active, lastTime, selectedId = null, zoom = 1;
   const clamp = (n,min,max) => Math.max(min,Math.min(max,n));
   const percent = t => clamp(t / duration,0,1)*100 + '%';
   const clock = t => Math.floor(t/60000)+':'+String(Math.floor(t/1000)%60).padStart(2,'0');
+  const clockMs = t => clock(t)+'.'+String(Math.max(0,Math.round(t))%1000).padStart(3,'0');
   const timeAt = event => {
     const r = track.getBoundingClientRect();
-    return clamp(Math.round((event.clientX-r.left)*duration/r.width),0,duration);
+    return clamp(Math.round((event.clientX-r.left)*duration/Math.max(1,r.width)),0,duration);
   };
   function bounds(edge) {
     const {start_ms:a,end_ms:b} = read();
@@ -37,7 +39,7 @@ export function createTimeline(el, video, {read, commit, seek, play, limit}) {
     };
   }
   track.onpointerdown = e => {
-    if (drag || el('timeline').disabled || e.button!==0) return;
+    if (drag || clipDrag || el('timeline').disabled || e.button!==0) return;
     e.preventDefault();
     video.pause();
     const edge = e.target===el('start') ? 'start' : e.target===el('end') ? 'end' : null;
@@ -61,8 +63,49 @@ export function createTimeline(el, video, {read, commit, seek, play, limit}) {
     if (drag?.selection) commit(...drag.selection);
     drag=null;
   };
+
+  function renderRuler() {
+    el('ruler').replaceChildren();
+    if (!duration) return;
+    const ticks = Math.min(48, Math.max(8, Math.round(8 * zoom)));
+    for (let i=0;i<=ticks;i++) {
+      const label=document.createElement('span'), t=duration*i/ticks;
+      label.textContent=duration<16000 || zoom>=4 ? (t/1000).toFixed(2)+'s' : clock(t);
+      el('ruler').append(label);
+    }
+  }
+  function setZoom(next, anchorRatio=null) {
+    const clamped = clamp(Math.round(next * 10) / 10, 1, 20);
+    const viewW = scrollWrap.clientWidth || 1;
+    const focusFrac = anchorRatio ?? (duration ? clamp(Math.round(video.currentTime*1000) / duration, 0, 1) : 0);
+    zoom = clamped;
+    lanesInner.style.width = (zoom * 100) + '%';
+    el('zoom-level').textContent = (Number.isInteger(zoom) ? zoom : zoom.toFixed(1)) + '×';
+    el('zoom-out').disabled = !duration || zoom <= 1;
+    el('zoom-in').disabled = !duration || zoom >= 20;
+    el('zoom-fit').disabled = !duration || zoom <= 1;
+    renderRuler();
+    if (zoom > 1) {
+      const totalW = lanesInner.scrollWidth || viewW * zoom;
+      scrollWrap.scrollLeft = clamp(focusFrac * totalW - viewW / 2, 0, Math.max(0, totalW - viewW));
+    } else scrollWrap.scrollLeft = 0;
+  }
+  el('zoom-in').onclick = () => setZoom(zoom * 1.5);
+  el('zoom-out').onclick = () => setZoom(zoom / 1.5);
+  el('zoom-fit').onclick = () => setZoom(1);
+  scrollWrap.addEventListener('wheel', e => {
+    if (!e.ctrlKey || !duration) return;
+    e.preventDefault();
+    const rect = lanesInner.getBoundingClientRect();
+    const frac = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+    setZoom(e.deltaY < 0 ? zoom * 1.25 : zoom / 1.25, frac);
+  }, {passive: false});
+
   function update(enabled,valid) {
     el('timeline').disabled = !enabled || duration<520;
+    el('zoom-out').disabled = !enabled || !duration || zoom <= 1;
+    el('zoom-in').disabled = !enabled || !duration || zoom >= 20;
+    el('zoom-fit').disabled = !enabled || !duration || zoom <= 1;
     if (!duration) return;
     const {start_ms:a,end_ms:b} = read();
     el('selection').hidden = !valid;
@@ -80,6 +123,13 @@ export function createTimeline(el, video, {read, commit, seek, play, limit}) {
       el('selection').style.width=percent(b-a);
     }
   }
+  function setSelected(id) {
+    selectedId = id;
+    Array.from(lane.children).forEach((node, i) => {
+      const sel = cues[i]?.id === selectedId;
+      node.setAttribute('aria-selected', sel ? 'true' : 'false');
+    });
+  }
   function position() {
     if (!duration) return;
     const t = Math.round(video.currentTime*1000);
@@ -93,25 +143,140 @@ export function createTimeline(el, video, {read, commit, seek, play, limit}) {
     el('caption').textContent=row?.text || '';
     el('caption').hidden=!row || el('cc').getAttribute('aria-pressed')!=='true';
     Array.from(lane.children).forEach((node,i)=>{
-      const selected=cues[i]===row;
-      node.setAttribute('aria-current',selected);
-      el('rows').children[i]?.classList.toggle('lr-current',selected);
+      const playing=cues[i]===row;
+      node.setAttribute('aria-current',playing ? 'true' : 'false');
+      const rowNode = el('rows').children[i];
+      rowNode?.classList.toggle('lr-current',playing);
+      if (playing && rowNode && !['TEXTAREA','INPUT'].includes(document.activeElement?.tagName)) {
+        rowNode.scrollIntoView({block:'nearest',behavior:'smooth'});
+      }
     });
   }
-  function rows(items) {
+  function clipBounds(idx) {
+    return [idx > 0 ? cues[idx - 1].end_ms : 0, idx < cues.length - 1 ? cues[idx + 1].start_ms : duration];
+  }
+  function rows(items, selId=selectedId) {
     cues=items;
+    selectedId=selId;
     lane.replaceChildren();
     active=null; lastTime=null;
     if (!duration) return;
-    for (const cue of cues) {
-      const b=document.createElement('button');
-      b.textContent=cue.text;
-      b.title='Play '+clock(cue.start_ms)+' · '+cue.text;
-      b.style.left=percent(cue.start_ms);
-      b.style.width=percent(cue.end_ms-cue.start_ms);
-      b.onclick=()=>play(cue.start_ms,cue.end_ms,cue);
-      lane.append(b);
-    }
+    cues.forEach((cue, idx) => {
+      const box = document.createElement('div');
+      box.className = 'lr-clip';
+      box.tabIndex = 0;
+      box.setAttribute('role', 'option');
+      box.setAttribute('aria-selected', cue.id === selectedId ? 'true' : 'false');
+      box.title = `${clockMs(cue.start_ms)} – ${clockMs(cue.end_ms)} · ${cue.text}`;
+      box.style.left = percent(cue.start_ms);
+      box.style.width = percent(cue.end_ms - cue.start_ms);
+
+      const leftH = document.createElement('span');
+      leftH.className = 'lr-clip-l';
+      leftH.title = 'Drag left edge to trim start';
+      const body = document.createElement('span');
+      body.className = 'lr-clip-body';
+      body.textContent = cue.text;
+      const rightH = document.createElement('span');
+      rightH.className = 'lr-clip-r';
+      rightH.title = 'Drag right edge to trim end';
+      box.append(leftH, body, rightH);
+
+      box.onpointerdown = e => {
+        if (e.button !== 0 || el('timeline').disabled) return;
+        e.preventDefault();
+        e.stopPropagation();
+        video.pause();
+        onSelectCue?.(cue.id);
+        setSelected(cue.id);
+        const edge = e.target === leftH ? 'start' : e.target === rightH ? 'end' : 'move';
+        const [minS, maxE] = clipBounds(idx);
+        clipDrag = {
+          id: e.pointerId,
+          node: box,
+          cue,
+          edge,
+          x: e.clientX,
+          origS: cue.start_ms,
+          origE: cue.end_ms,
+          curS: cue.start_ms,
+          curE: cue.end_ms,
+          minS,
+          maxE,
+          moved: false,
+        };
+        box.setPointerCapture(e.pointerId);
+        box.focus({preventScroll:true});
+      };
+      box.onpointermove = e => {
+        if (!clipDrag || clipDrag.id !== e.pointerId) return;
+        const dx = e.clientX - clipDrag.x;
+        if (!clipDrag.moved && Math.abs(dx) < 3) return;
+        clipDrag.moved = true;
+        const pxW = Math.max(1, lanesInner.getBoundingClientRect().width);
+        const dt = Math.round(dx * duration / pxW);
+        const minDur = 200;
+        let ns = clipDrag.origS, ne = clipDrag.origE;
+        if (clipDrag.edge === 'move') {
+          const span = clipDrag.origE - clipDrag.origS;
+          ns = clamp(clipDrag.origS + dt, clipDrag.minS, clipDrag.maxE - span);
+          ne = ns + span;
+        } else if (clipDrag.edge === 'start') {
+          ns = clamp(clipDrag.origS + dt, clipDrag.minS, clipDrag.origE - minDur);
+        } else {
+          ne = clamp(clipDrag.origE + dt, clipDrag.origS + minDur, clipDrag.maxE);
+        }
+        clipDrag.curS = ns;
+        clipDrag.curE = ne;
+        clipDrag.node.style.left = percent(ns);
+        clipDrag.node.style.width = percent(ne - ns);
+        clipDrag.node.title = `${clockMs(ns)} – ${clockMs(ne)} · ${clipDrag.cue.text}`;
+        onEditCue?.(clipDrag.cue.id, ns, ne);
+      };
+      const finishClipDrag = () => {
+        if (!clipDrag) return;
+        const d = clipDrag;
+        clipDrag = null;
+        if (d.moved && (d.curS !== d.origS || d.curE !== d.origE)) {
+          onCommitCue?.(d.cue.id, d.origS, d.origE, d.curS, d.curE);
+        } else if (!d.moved) {
+          seek(d.cue.start_ms);
+        }
+      };
+      box.onpointerup = finishClipDrag;
+      box.onlostpointercapture = finishClipDrag;
+      box.ondblclick = () => play(cue.start_ms, cue.end_ms, cue);
+      box.onkeydown = e => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          play(cue.start_ms, cue.end_ms, cue);
+          return;
+        }
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          onDeleteCue?.(cue.id);
+          return;
+        }
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          e.preventDefault();
+          const [minS, maxE] = clipBounds(idx);
+          const step = (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 500 : 40);
+          const span = cue.end_ms - cue.start_ms;
+          let ns = cue.start_ms, ne = cue.end_ms;
+          if (e.altKey) {
+            ne = clamp(cue.end_ms + step, cue.start_ms + 200, maxE);
+          } else {
+            ns = clamp(cue.start_ms + step, minS, maxE - span);
+            ne = ns + span;
+          }
+          if (ns !== cue.start_ms || ne !== cue.end_ms) {
+            onCommitCue?.(cue.id, cue.start_ms, cue.end_ms, ns, ne);
+            seek(ns);
+          }
+        }
+      };
+      lane.append(box);
+    });
     position();
   }
   async function waveform(url,signal) {
@@ -135,17 +300,15 @@ export function createTimeline(el, video, {read, commit, seek, play, limit}) {
   function reset(item) {
     request?.abort();
     drag=null;
+    clipDrag=null;
     ctx.clearRect(0,0,wave.width,wave.height);
     duration=item?.duration || 0;
     el('clock').textContent='';
     el('caption').hidden=true;
     el('ruler').replaceChildren();
+    setZoom(1);
     if (!duration) return;
-    for (let i=0;i<=8;i++) {
-      const label=document.createElement('span'), t=duration*i/8;
-      label.textContent=duration<16000 ? (t/1000).toFixed(2)+'s' : clock(t);
-      el('ruler').append(label);
-    }
+    renderRuler();
     if (item.has_audio!==false) {
       request=new AbortController();
       waveform(video.src,request.signal).catch(()=>{});
@@ -156,5 +319,5 @@ export function createTimeline(el, video, {read, commit, seek, play, limit}) {
     el('cc').setAttribute('aria-pressed',show);
     el('caption').hidden=!show || !active;
   };
-  return {update,position,rows,reset};
+  return {update,position,rows,reset,setSelected,setZoom};
 }

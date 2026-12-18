@@ -116,6 +116,14 @@ def _plan_chunks(start_ms, end_ms):
     return plan_chunks(start_ms, end_ms)
 
 
+def _segment_mod():
+    try:
+        from . import lipread_segment
+    except ImportError:
+        import lipread_segment
+    return lipread_segment
+
+
 def speech_ranges(chunks, activity):
     """Move internal boundaries toward 240 ms pauses, with context at hard cuts.
 
@@ -235,6 +243,8 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
 
     first_ms = spec["start_ms"]
     track = []
+    openings_seq = []
+    activity = np.array([])
     if skipped:
         # A gap breaks context. Decode surviving chunks independently in source time.
         partial = {a: entry for (a, _), entry in zip(chunks, tracked) if entry is not None}
@@ -245,6 +255,7 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
         ranges = [(a,b,a,b) for a,b in chunks if a in partial]
     elif mode != "audio":
         track = [box for _, _, chunk in tracked for box in chunk.get("track", [])]
+        openings_seq = [val for _, _, chunk in tracked for val in chunk.get("openings", [])]
         crops = np.concatenate([entry[0] for entry in tracked]) if total > 1 else tracked[0][0]
         if total > 1 and mode == "lip" and all(entry[2].get("low_motion") for entry in tracked):
             raise ValueError("Too little visible mouth movement to estimate speech.")
@@ -253,6 +264,16 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
         activity = np.mean(np.abs(np.diff(center.astype(np.int16),axis=0)), axis=tuple(range(1,center.ndim)))
         if len(activity):
             activity = activity / max(1., float(np.percentile(activity,75))*.45)
+            if len(openings_seq) == len(crops):
+                diffs = np.array([
+                    0.0 if (openings_seq[i] is None or openings_seq[i + 1] is None)
+                    else abs(openings_seq[i + 1] - openings_seq[i])
+                    for i in range(len(openings_seq) - 1)
+                ], dtype=float)
+                valid_diffs = diffs[diffs > 0]
+                if len(valid_diffs):
+                    open_act = diffs / max(0.004, float(np.percentile(valid_diffs, 75)) * 0.45)
+                    activity = np.maximum(activity, open_act)
             if len(track) == len(crops):
                 activity[[box is None for box in track[1:]]] = np.inf
         low_motion = any(entry[2].get("low_motion") for entry in tracked)
@@ -261,12 +282,14 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
         activity = audio_activity(audio)
     if not skipped:
         ranges = speech_ranges(chunks, activity)
+    seg_mod = _segment_mod()
     total = len(ranges)
     cues = []
     all_warnings = skipped.copy()
     loaded = None
     for idx, (a,b,left,right) in enumerate(ranges):
         warnings = []
+        words = None
         if audio is not None:
             segment = audio[(left-first_ms)*16:(right-first_ms)*16]
             if not len(segment) or (total > 1 and np.max(np.abs(segment)) < 1e-5):
@@ -277,8 +300,12 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
                 loaded = load_whisper(torch, device)
             emit(stage=_chunk_label(idx,total,"Decoding speech"))
             with torch.inference_mode():
-                kwargs = {"loaded":loaded} if loaded is not None else {}
-                text, alternatives = decode_whisper(torch, segment, device, language, **kwargs)
+                if load_whisper is not None:
+                    kwargs = {"loaded": loaded} if loaded is not None else {}
+                    decoded_wh = decode_whisper(torch, segment, device, language, return_words=True, **kwargs)
+                    text, alternatives, words = decoded_wh
+                else:
+                    text, alternatives = decode_whisper(torch, segment, device, language)
             if mode == "audiovisual" and low_motion:
                 warnings.append("Low visible mouth movement. Transcript came from the full soundtrack.")
         else:
@@ -290,6 +317,7 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
             if skipped:
                 crops, _, chunk = partial[a]
                 track = chunk.get("track", [])
+                openings_seq = chunk.get("openings", [])
                 first_ms = a
             start_frame = round((left-first_ms)/40)
             end_frame = min(start_frame+400, round((right-first_ms)/40))
@@ -297,18 +325,65 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
                 text, *alternatives = decode_candidates(torch, *loaded, crops[start_frame:end_frame], device)
         if left < a:
             previous = cues[-1]["estimated_transcript"]
+            before_count = len(text.split())
             text = remove_overlap(previous, text)
+            removed = before_count - len(text.split())
             alternatives = [remove_overlap(previous, alt) for alt in alternatives]
+            if words is not None and removed > 0:
+                words = words[removed:]
+        if words is not None:
+            shifted_words = [
+                {"text": w["text"], "start_ms": left + int(w["start_ms"]), "end_ms": left + int(w["end_ms"])}
+                for w in words
+            ]
+            if " ".join(w["text"] for w in shifted_words).split() != text.split():
+                shifted_words = None
+        else:
+            shifted_words = None
+
         boxes = track[round((a-first_ms)/40):round((b-first_ms)/40)]
-        coverage = None
-        if mode != "audio":
-            coverage = round(sum(box is not None for box in boxes)/len(boxes),3) if boxes else 1.
-            if coverage < 1:
-                warnings.append("Some landmarks were interpolated.")
-        all_warnings.extend(warnings)
-        cues.append(dict(start_ms=a, end_ms=b, estimated_transcript=text, alternatives=alternatives,
-                         mode=mode, language="en" if mode=="lip" else language or "auto",
-                         track=boxes, face_coverage=coverage, warnings=warnings))
+        valid_mask = [box is not None for box in boxes] if (mode != "audio" and boxes) else None
+        if shifted_words:
+            sub_segments = seg_mod.segment_timed_words(shifted_words, a, b)
+        else:
+            act_slice = None
+            if len(activity):
+                act_lo = max(0, round((a - first_ms) / 40))
+                act_hi = max(act_lo, round((b - first_ms) / 40))
+                act_slice = activity[act_lo:act_hi]
+            seg_source = "audio_estimated" if audio is not None else "visual_estimated"
+            sub_segments = seg_mod.segment_from_activity(
+                text, a, b, activity=act_slice, step_ms=40, valid_mask=valid_mask, source=seg_source,
+            )
+        if not sub_segments:
+            sub_segments = [{"start_ms": a, "end_ms": b, "text": text, "timing_source": "chunk"}]
+
+        chunk_lang = "en" if mode == "lip" else language or "auto"
+        for sub in sub_segments:
+            sa, sb = sub["start_ms"], sub["end_ms"]
+            sub_boxes = track[round((sa - first_ms) / 40):round((sb - first_ms) / 40)] if mode != "audio" else []
+            coverage = None
+            sub_warnings = list(warnings)
+            if mode != "audio":
+                coverage = round(sum(box is not None for box in sub_boxes) / len(sub_boxes), 3) if sub_boxes else 1.0
+                if coverage < 1:
+                    sub_warnings.append("Some landmarks were interpolated.")
+            all_warnings.extend(sub_warnings)
+            cue_item = dict(
+                start_ms=sa,
+                end_ms=sb,
+                estimated_transcript=sub["text"],
+                alternatives=alternatives if len(sub_segments) == 1 else [],
+                mode=mode,
+                language=chunk_lang,
+                track=sub_boxes,
+                face_coverage=coverage,
+                timing_source=sub.get("timing_source", "estimated"),
+                warnings=sub_warnings,
+            )
+            if sub.get("words"):
+                cue_item["words"] = sub["words"]
+            cues.append(cue_item)
 
     if not cues:
         raise ValueError("No audible speech in this range. Try lip motion only.")

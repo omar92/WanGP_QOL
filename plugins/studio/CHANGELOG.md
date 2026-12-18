@@ -4,6 +4,18 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.61.0 (2026-12-18)
+
+- **Lip Reading Phase 5 — Subtitle Intelligence & Interactive Timeline Editing** (`lipread_segment.py`, `lipread.py`, `lipread_tracking.py`, `web/js/lipTimeline.js`, `web/js/lipread.js`, `web/index.html`, `web/css/studio.css`, `tests/test_studio.py`, `tests/test_studio_ui.py`):
+  - **Post-recognition subtitle segmentation (`lipread_segment.py`)**: Preserves long-chunk recognition context while splitting chunks into readable sentences/phrases (0.7 s min, 1.5–4 s preferred, 6 s max, ≤42 chars/line × 2 lines, ~350 ms pause sensitivity) with strict word preservation, chronological non-overlapping bounds, and whole-chunk alternative suppression on split cues.
+  - **Whisper word timestamps & visual/fallback timing**: Extracted word-level timestamps in `decode_whisper(..., return_words=True)` (`return_token_timestamps=True`, `ts_beams = min(limit, 2)`, and `torch.cuda.empty_cache()` between chunks to prevent multi-chunk VRAM spikes); combined mouth pixel motion with normalized mouth-opening velocity and missing-face masks (`valid_mask`) for `Lip motion` cues (`visual_estimated`) with explicit proportional fallback (`proportional_estimated`) and `Timed` / `Est.` badges.
+  - **Interactive subtitle lane, zoom & editing (`lipTimeline.js`, `lipread.js`)**: Added `1×–20×` timeline zoom (`−`/`+`/`Fit`, `Ctrl+Wheel`, horizontal scroll), independent upper analysis selection vs lower draggable/resizable subtitle blocks (clamped to neighboring cues), selected vs playing highlights with auto-scroll, `+ Cue`, `Split` (playhead or text cursor, shortcut `S`), `Merge ↑`/`Merge ↓`, `Delete`, `▶ Cue`, and grouped `Undo`/`Redo` (`Ctrl+Z`/`Ctrl+Y`) synchronized across Transcript, SRT Preview, captions, TXT/SRT exports, Send to Speech, Dubbing, and `sessionStorage` drafts.
+  - **Automated tests**: Added `SubtitleSegmentationTests` (3 tests) in `tests/test_studio.py` and `test_lip_reading_phase5_timeline_and_editing` in `tests/test_studio_ui.py`.
+  - **Real GPU inference checks (RTX 4080 SUPER)**:
+    - `tvdl-x-media-720p.mp4` full (`0..17.263 s`, `audio`): `20.252 s`, `10,294 MiB` peak CUDA, `9` `whisper_word` cues (`word_match=True`).
+    - `tvdl-x-media-720p.mp4` range (`1.000..7.000 s`, `audio`): `23.101 s`, `9,824 MiB` peak CUDA, `3` `whisper_word` cues (`word_match=True`).
+    - `2026-11-08-16h33m50s_seed735285245_generate a video.mp4` full (`0..8.667 s`, `lip`): `12.969 s`, `1,642 MiB` peak CUDA, `0.995` coverage, `3` `proportional_estimated` cues (`word_match=True`).
+
 ## v0.60.1 (2026-12-18)
 
 - Cap timeline selections at the video track duration when audio extends beyond the final frame.

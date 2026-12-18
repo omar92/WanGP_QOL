@@ -257,15 +257,21 @@ def mouth_frames(path, spec=None, require_motion=True):
     points, openings = [], []
     if "display" in spec:
         spec["track"] = []
+        spec["openings"] = []
     for landmarks in track:
         if "track" in spec:
             spec["track"].append(None if landmarks is None else
                                  [round(v, 4) for v in transform_box(box_for(landmarks), spec["display"], True)])
         if landmarks is None:
             points.append(None)
+            if "openings" in spec:
+                spec["openings"].append(None)
             continue
         width = np.linalg.norm(landmarks[61] - landmarks[291])
-        openings.append(np.linalg.norm(landmarks[13] - landmarks[14]) / max(width, 1))
+        opening = float(np.linalg.norm(landmarks[13] - landmarks[14]) / max(width, 1))
+        openings.append(opening)
+        if "openings" in spec:
+            spec["openings"].append(round(opening, 5))
         # Match the four anchors of Auto-AVSR's MediaPipe reference.
         points.append(np.array([landmarks[[33, 133]].mean(0),
                                 landmarks[[362, 263]].mean(0),
@@ -335,28 +341,84 @@ def load_whisper(torch, device):
     return model, processor, gen_cfg, dtype
 
 
-def decode_whisper(torch, audio, device, language=None, limit=3, loaded=None):
+def decode_whisper(torch, audio, device, language=None, limit=3, loaded=None, return_words=False):
     model, processor, gen_cfg, dtype = loaded or load_whisper(torch, device)
-    inputs = processor(audio, sampling_rate=16000, return_tensors="pt")
+    inputs = processor(audio, sampling_rate=16000, return_tensors="pt", return_attention_mask=True)
     feats = inputs.input_features.to(device=device, dtype=dtype)
+    mask = inputs.attention_mask.to(device=device) if getattr(inputs, "attention_mask", None) is not None else None
     gen_kwargs = dict(num_beams=limit, num_return_sequences=limit, task="transcribe")
+    if mask is not None:
+        gen_kwargs["attention_mask"] = mask
     if gen_cfg is not None:
         gen_kwargs["generation_config"] = gen_cfg
     if language and language != "auto":
         gen_kwargs["language"] = language
-    ids = model.generate(feats, **gen_kwargs)
-    decoded = processor.batch_decode(ids, skip_special_tokens=True)
-    out, seen = [], set()
+
+    words = None
+    decoded = None
+    if return_words:
+        ts_beams = min(limit, 2)
+        ts_kwargs = dict(gen_kwargs, num_beams=ts_beams, num_return_sequences=ts_beams)
+        try:
+            out = model.generate(
+                feats,
+                **ts_kwargs,
+                return_timestamps=True,
+                return_token_timestamps=True,
+                return_dict_in_generate=True,
+            )
+            seqs = out["sequences"]
+            decoded = processor.batch_decode(seqs, skip_special_tokens=True)
+            tok_ts = out.get("token_timestamps")
+            if tok_ts is not None and len(seqs) and len(tok_ts):
+                asr = processor.tokenizer._decode_asr(
+                    [{"tokens": seqs[0].unsqueeze(0), "token_timestamps": tok_ts[0].unsqueeze(0)}],
+                    return_timestamps="word",
+                    return_language=None,
+                    time_precision=0.02,
+                )
+                raw_chunks = (asr[1] or {}).get("chunks") if isinstance(asr, (list, tuple)) and len(asr) > 1 else None
+                if raw_chunks:
+                    parsed = []
+                    for ch in raw_chunks:
+                        w_text = " ".join(str(ch.get("text") or "").split())
+                        ts = ch.get("timestamp")
+                        if not w_text or not ts or ts[0] is None:
+                            continue
+                        ws = round(float(ts[0]) * 1000)
+                        we = round(float(ts[1] if ts[1] is not None else ts[0] + 0.16) * 1000)
+                        parsed.append({"text": w_text, "start_ms": ws, "end_ms": max(ws + 20, we)})
+                    if parsed:
+                        words = parsed
+            del out, seqs, tok_ts
+        except Exception:
+            decoded = None
+            words = None
+
+    if decoded is None:
+        ids = model.generate(feats, **gen_kwargs)
+        decoded = processor.batch_decode(ids, skip_special_tokens=True)
+        del ids
+    del feats, mask, inputs
+    if device == "cuda":
+        torch.cuda.empty_cache()
+
+    out_texts, seen = [], set()
     for raw in decoded:
         text = " ".join(raw.strip().split())
         if text and text.lower() not in seen:
             seen.add(text.lower())
-            out.append(text)
-            if len(out) >= limit:
+            out_texts.append(text)
+            if len(out_texts) >= limit:
                 break
-    if not out:
-        return "[unclear]", []
-    return out[0], out[1:]
+    if not out_texts:
+        return ("[unclear]", [], None) if return_words else ("[unclear]", [])
+    primary = out_texts[0]
+    if words is not None and " ".join(w["text"] for w in words).split() != primary.split():
+        words = None
+    if return_words:
+        return primary, out_texts[1:], words
+    return primary, out_texts[1:]
 
 
 def main():

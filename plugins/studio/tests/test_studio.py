@@ -543,6 +543,116 @@ class LipReadTests(TestCase):
             self.assertEqual(service._read_sources(result)["video_source"], upload["path"])
 
 
+class SubtitleSegmentationTests(TestCase):
+    def test_audio_word_timestamp_segmentation_english_and_arabic(self):
+        from plugins.studio.lipread_segment import segment_timed_words
+
+        # English: two sentences separated by a 600 ms pause.
+        words = [
+            {"text": "Hello", "start_ms": 100, "end_ms": 450},
+            {"text": "everyone,", "start_ms": 470, "end_ms": 950},
+            {"text": "welcome.", "start_ms": 980, "end_ms": 1450},
+            {"text": "Today", "start_ms": 2050, "end_ms": 2400},
+            {"text": "we", "start_ms": 2420, "end_ms": 2600},
+            {"text": "test", "start_ms": 2620, "end_ms": 2950},
+            {"text": "subtitles.", "start_ms": 2980, "end_ms": 3600},
+        ]
+        segs = segment_timed_words(words, 0, 4000)
+        self.assertEqual(len(segs), 2)
+        self.assertEqual(segs[0]["text"], "Hello everyone, welcome.")
+        self.assertEqual(segs[1]["text"], "Today we test subtitles.")
+        self.assertGreaterEqual(segs[1]["start_ms"] - segs[0]["end_ms"], 300)
+        self.assertTrue(all(s["timing_source"] == "whisper_word" for s in segs))
+        self.assertEqual(" ".join(s["text"] for s in segs).split(), [w["text"] for w in words])
+
+        # Arabic RTL preservation and clause/pause segmentation.
+        ar_words = [
+            {"text": "مرحبا", "start_ms": 0, "end_ms": 500},
+            {"text": "بكم", "start_ms": 520, "end_ms": 900},
+            {"text": "في", "start_ms": 920, "end_ms": 1150},
+            {"text": "الاستوديو،", "start_ms": 1170, "end_ms": 1800},
+            {"text": "كيف", "start_ms": 2400, "end_ms": 2800},
+            {"text": "حالكم", "start_ms": 2820, "end_ms": 3300},
+            {"text": "اليوم؟", "start_ms": 3320, "end_ms": 3900},
+        ]
+        ar_segs = segment_timed_words(ar_words, 0, 4200)
+        self.assertEqual(len(ar_segs), 2)
+        self.assertEqual(ar_segs[0]["text"], "مرحبا بكم في الاستوديو،")
+        self.assertEqual(ar_segs[1]["text"], "كيف حالكم اليوم؟")
+
+    def test_visual_pause_missing_faces_and_fallback_segmentation(self):
+        import numpy as np
+        from plugins.studio.lipread_segment import segment_from_activity, validate_segments
+
+        # 8.6s visual utterance with a genuine 600ms pause at frames 85..100 (3400..4000 ms)
+        # and leading missing-face frames 0..19 (0..800 ms).
+        activity = np.full(215, 2.5, dtype=float)
+        activity[85:100] = 0.2
+        # Brief 2-frame closure should NOT trigger a split.
+        activity[40:42] = 0.1
+        valid_mask = [False] * 20 + [True] * 195
+        text = "I AM GOING TO START A NEW TEST AND THEN WE WILL SEE IT WORK"
+        segs = segment_from_activity(text, 0, 8600, activity=activity, step_ms=40, valid_mask=valid_mask, source="visual_estimated")
+        self.assertGreaterEqual(len(segs), 2)
+        self.assertGreaterEqual(segs[0]["start_ms"], 800)
+        self.assertEqual(" ".join(s["text"] for s in segs).split(), text.split())
+        self.assertTrue(all(segs[i]["end_ms"] <= segs[i + 1]["start_ms"] for i in range(len(segs) - 1)))
+
+        # Missing timing fallback: long text without pauses still preserves words proportionally.
+        prop = segment_from_activity(
+            "THIS IS A VERY LONG SINGLE UTTERANCE WITHOUT ANY PAUSES OR PUNCTUATION MARKS AT ALL SO IT NEEDS SPLITTING",
+            0, 9000, activity=None, source="visual_estimated",
+        )
+        self.assertGreaterEqual(len(prop), 2)
+        self.assertEqual(" ".join(s["text"] for s in prop).split(),
+                         "THIS IS A VERY LONG SINGLE UTTERANCE WITHOUT ANY PAUSES OR PUNCTUATION MARKS AT ALL SO IT NEEDS SPLITTING".split())
+        self.assertTrue(any(s["timing_source"] == "proportional_estimated" for s in prop))
+
+        # Short intact utterance stays 1 cue; validate_segments rejects word loss.
+        short = segment_from_activity("HELLO WORLD", 0, 1800, activity=None)
+        self.assertEqual(len(short), 1)
+        guarded = validate_segments([{"start_ms": 0, "end_ms": 900, "text": "HELLO"}], "HELLO WORLD", 0, 1800)
+        self.assertEqual(len(guarded), 1)
+        self.assertEqual(guarded[0]["text"], "HELLO WORLD")
+
+    def test_worker_segments_cues_and_clears_split_alternatives(self):
+        import numpy as np
+        from plugins.studio.lipread_tracking import run as run_worker
+
+        events = []
+        with patch("plugins.studio.lipread_tracking.emit", side_effect=lambda **kw: events.append(kw)):
+            # Mocked Whisper returning word timestamps across two sentences -> 2 cues, alternatives cleared on split.
+            run_worker(
+                Path("av.mp4"),
+                {"mode": "audio", "language": "en", "start_ms": 0, "end_ms": 5000},
+                read_frames=lambda *_: None,
+                mouth_frames=lambda *_, **__: None,
+                load_model=lambda *_: None,
+                decode_candidates=lambda *_: ["X"],
+                read_audio=lambda *_: np.ones(16000 * 5, dtype=np.float32) * 0.1,
+                load_whisper=lambda *_: ("m", "p", None, None),
+                decode_whisper=lambda *_, **__: (
+                    "First sentence here. Second sentence now.",
+                    ["Alt whole chunk"],
+                    [
+                        {"text": "First", "start_ms": 100, "end_ms": 500},
+                        {"text": "sentence", "start_ms": 520, "end_ms": 1000},
+                        {"text": "here.", "start_ms": 1020, "end_ms": 1500},
+                        {"text": "Second", "start_ms": 2300, "end_ms": 2800},
+                        {"text": "sentence", "start_ms": 2820, "end_ms": 3400},
+                        {"text": "now.", "start_ms": 3420, "end_ms": 4200},
+                    ],
+                ),
+            )
+        res = events[-1]["result"]
+        self.assertEqual(len(res["cues"]), 2)
+        self.assertEqual(res["cues"][0]["estimated_transcript"], "First sentence here.")
+        self.assertEqual(res["cues"][1]["estimated_transcript"], "Second sentence now.")
+        self.assertEqual(res["cues"][0]["alternatives"], [])
+        self.assertEqual(res["cues"][0]["timing_source"], "whisper_word")
+        self.assertEqual(res["estimated_transcript"], "First sentence here. Second sentence now.")
+
+
 class DownloadSizeTests(TestCase):
     def test_remaining_download(self):
         from plugins.studio import download_size as sizes

@@ -966,6 +966,16 @@
             <button id="lip-preview" aria-pressed="false">Preview</button>
             <img id="lip-mouth" hidden alt="Aligned mouth at range midpoint">
           </div>
+          <div class="lr-bar lr-edit-tools" role="toolbar" aria-label="Subtitle editing">
+            <button id="lip-add" type="button" class="small-btn" title="Add subtitle at playhead">+ Cue</button>
+            <button id="lip-split" type="button" class="small-btn" title="Split selected subtitle (S)">Split</button>
+            <button id="lip-merge-prev" type="button" class="small-btn" title="Merge with previous subtitle">Merge ↑</button>
+            <button id="lip-merge-next" type="button" class="small-btn" title="Merge with next subtitle">Merge ↓</button>
+            <button id="lip-delete" type="button" class="small-btn" title="Delete selected subtitle">Delete</button>
+            <button id="lip-replay" type="button" class="small-btn" title="Replay selected subtitle">▶ Cue</button>
+            <button id="lip-undo" type="button" class="small-btn" title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
+            <button id="lip-redo" type="button" class="small-btn" title="Redo (Ctrl+Y)" aria-label="Redo">↷</button>
+          </div>
           <div id="lip-rows"></div>
           <pre id="lip-subtitles" hidden></pre>
           <span class="lr-note">Estimated speech · Review before exporting</span>
@@ -979,20 +989,28 @@
           <div class="lr-bound"><label>End (s)<input id="lip-out" type="number" min="0" step=".001" value="0"></label>
           <button id="lip-set-out" class="small-btn" title="Set end at playhead">Set out</button></div>
           <span id="lip-length" class="lr-note"></span>
+          <div class="lr-zoom" role="group" aria-label="Timeline zoom">
+            <button id="lip-zoom-out" type="button" class="small-btn" title="Zoom out timeline" aria-label="Zoom out timeline">−</button>
+            <span id="lip-zoom-level" class="lr-note">1×</span>
+            <button id="lip-zoom-in" type="button" class="small-btn" title="Zoom in timeline" aria-label="Zoom in timeline">+</button>
+            <button id="lip-zoom-fit" type="button" class="small-btn" title="Fit entire video">Fit</button>
+          </div>
           <button id="lip-reset" class="small-btn">Reset</button>
           <button id="lip-next" class="small-btn">+ Add range</button>
           <button id="lip-play" class="small-btn">▶ Play range</button>
         </div>
-        <div class="lr-lanes">
-          <div id="lip-ruler"></div>
-          <div id="lip-track" title="Click to seek or drag to select a range">
-            <canvas id="lip-wave" width="1600" height="90"></canvas>
-            <div id="lip-selection"></div>
-            <button id="lip-start" role="slider" aria-label="Range start" class="lr-grip"></button>
-            <button id="lip-end" role="slider" aria-label="Range end" class="lr-grip"></button>
-            <span id="lip-head"></span>
+        <div id="lip-lanes-scroll" class="lr-lanes">
+          <div id="lip-lanes-inner" class="lr-lanes-inner">
+            <div id="lip-ruler"></div>
+            <div id="lip-track" title="Click to seek or drag to select a range">
+              <canvas id="lip-wave" width="1600" height="90"></canvas>
+              <div id="lip-selection"></div>
+              <button id="lip-start" role="slider" aria-label="Range start" class="lr-grip"></button>
+              <button id="lip-end" role="slider" aria-label="Range end" class="lr-grip"></button>
+              <span id="lip-head"></span>
+            </div>
+            <div id="lip-clips" role="listbox" aria-label="Subtitles"></div>
           </div>
-          <div id="lip-clips"></div>
         </div>
       </fieldset>
     </section>

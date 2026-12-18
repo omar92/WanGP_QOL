@@ -2538,6 +2538,11 @@ dialog#lip-dub-dialog { width:min(480px,92vw); }
 .lr-picks button { display:grid; place-items:center; gap:4px; background:var(--elev); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 4px; font:inherit; font-size:12px; cursor:pointer; }
 .lr-picks svg { width:17px; height:17px; stroke:currentColor; fill:none; stroke-width:1.7; stroke-linecap:round; }
 .lr-picks button[aria-pressed=true], #lip-cc[aria-pressed=true], #lip-rows article.lr-current { color:var(--accent); border-color:var(--accent); background:color-mix(in srgb,var(--accent) 10%,var(--panel)); }
+#lip-rows article.lr-selected { border-color:var(--cue); box-shadow:0 0 0 1px color-mix(in srgb,var(--cue) 45%,transparent); }
+.lr-edit-tools { gap:5px; }
+.lr-edit-tools .small-btn { padding:4px 8px; font-size:12px; }
+.lr-timing { margin-left:auto; font-size:11px; padding:1px 6px; border-radius:999px; border:1px solid var(--border); color:var(--muted); }
+.lr-timing.timed { color:var(--accent); border-color:color-mix(in srgb,var(--accent) 40%,var(--border)); }
 .lr-tabs { border-bottom:1px solid var(--border); }
 .lr-tabs button { padding:8px 4px; border:none; border-bottom:2px solid transparent; background:none; color:var(--muted); font:inherit; cursor:pointer; }
 .lr-tabs button[aria-pressed=true] { color:var(--accent); border-color:currentColor; }
@@ -2551,8 +2556,11 @@ dialog#lip-dub-dialog { width:min(480px,92vw); }
 .lr-bound { display:flex; gap:6px; align-items:center; }
 .lr-times label { flex-direction:row; align-items:center; }
 #lip-length { margin-right:auto; }
+.lr-zoom { display:flex; align-items:center; gap:4px; }
+#lip-zoom-level { min-width:30px; text-align:center; }
 #lip-dialog .lr-times input { width:92px; }
-.lr-lanes { margin:10px 15px 0; }
+.lr-lanes { margin:10px 4px 0; overflow-x:auto; overflow-y:hidden; padding:0 11px 6px; }
+.lr-lanes-inner { position:relative; min-width:100%; }
 #lip-ruler { display:flex; justify-content:space-between; font-size:11px; color:var(--muted); margin-bottom:6px; }
 #lip-track { position:relative; height:46px; cursor:crosshair; touch-action:none; background:var(--elev); border-radius:6px; user-select:none; }
 #lip-wave { display:block; width:100%; height:100%; color:var(--accent); opacity:.8; }
@@ -2565,10 +2573,16 @@ dialog#lip-dub-dialog { width:min(480px,92vw); }
 #lip-end { border-radius:0 6px 6px 0; }
 #lip-head { position:absolute; top:0; bottom:0; pointer-events:none; width:2px; background:var(--text); }
 #lip-head::before { content:''; position:absolute; top:-3px; left:-4px; border-top:8px solid var(--text); border-inline:5px solid transparent; }
-#lip-clips { position:relative; margin-top:6px; height:30px; }
+#lip-clips { position:relative; margin-top:6px; height:34px; }
 #lip-clips:empty { display:none; }
-#lip-clips button { position:absolute; height:30px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-align:left; padding:0; text-indent:8px; cursor:pointer; color:var(--cue); background:color-mix(in srgb,var(--cue) 16%,var(--panel)); border:1px solid var(--panel); border-radius:6px; font-size:12px; }
-#lip-clips [aria-current=true] { color:var(--panel); background:var(--cue); }
+.lr-clip { position:absolute; top:0; height:34px; display:flex; align-items:stretch; overflow:hidden; color:var(--cue); background:color-mix(in srgb,var(--cue) 16%,var(--panel)); border:1px solid color-mix(in srgb,var(--cue) 45%,var(--panel)); border-radius:6px; font-size:12px; user-select:none; touch-action:none; }
+.lr-clip:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.lr-clip[aria-selected=true] { border-color:var(--cue); box-shadow:0 0 0 2px color-mix(in srgb,var(--cue) 40%,transparent); }
+.lr-clip[aria-current=true] { color:var(--panel); background:var(--cue); }
+.lr-clip-body { flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; line-height:32px; padding:0 6px; cursor:grab; }
+.lr-clip-body:active { cursor:grabbing; }
+.lr-clip-l,.lr-clip-r { width:7px; flex:0 0 7px; cursor:ew-resize; opacity:.6; }
+.lr-clip-l:hover,.lr-clip-r:hover { background:color-mix(in srgb,var(--cue) 35%,transparent); opacity:1; }
 @media(max-width:800px) {
   #lip-dialog .lr-body { display:flex; flex-direction:column; gap:10px; padding:8px; }
   #lip-dialog .lr-grid { display:contents; }
