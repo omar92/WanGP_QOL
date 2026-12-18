@@ -111,12 +111,11 @@ const timeline = createTimeline(el, video, {
   },
   onEditCue(id, ns, ne) {
     if (!current) return;
-    const rows = sortRows(current.rows);
-    const idx = rows.findIndex(r => r.id === id);
-    if (idx < 0) return;
-    rows[idx].start_ms = ns;
-    rows[idx].end_ms = ne;
-    const rowEl = el('rows').children[idx];
+    const row = current.rows.find(r => r.id === id);
+    if (!row) return;
+    row.start_ms = ns;
+    row.end_ms = ne;
+    const rowEl = findRowNode(id);
     if (rowEl) {
       const inputs = rowEl.querySelectorAll('input');
       if (inputs[0]) inputs[0].value = seconds(ns);
@@ -124,29 +123,37 @@ const timeline = createTimeline(el, video, {
     }
     refreshPreview();
   },
-  onCommitCue(id, origS, origE, curS, curE) {
+  onCommitCue(id, origS, origE, curS, curE, opts = {}) {
     if (!current) return;
     const before = cloneRows(current.rows);
     const bRow = before.find(r => r.id === id);
     if (bRow) { bRow.start_ms = origS; bRow.end_ms = origE; }
     const row = current.rows.find(r => r.id === id);
     if (!row) return;
-    if (row.words?.length) {
-      if (curE - curS === origE - origS) {
-        const delta = curS - origS;
-        row.words = row.words.map(w => ({...w, start_ms: w.start_ms + delta, end_ms: w.end_ms + delta}));
-      } else {
-        delete row.words;
-        if (row.timing_source === 'whisper_word') row.timing_source = 'manual';
-      }
-    } else if (row.timing_source === 'whisper_word') {
-      row.timing_source = 'manual';
+    if (row.words?.length && curE - curS === origE - origS) {
+      const delta = curS - origS;
+      row.words = row.words.map(w => ({...w, start_ms: w.start_ms + delta, end_ms: w.end_ms + delta}));
+    } else {
+      delete row.words;
     }
+    row.timing_source = 'manual';
     row.start_ms = curS;
     row.end_ms = curE;
     pushUndo(before);
     selectedId = id;
     current.dirty = true;
+    const domIds = Array.from(el('rows').children).map(n => n.dataset.cueId);
+    const sortedIds = sortRows(current.rows).map(r => r.id);
+    const sameOrder = opts.inPlace && domIds.length === sortedIds.length && domIds.every((v, i) => v === sortedIds[i]);
+    if (sameOrder) {
+      timeline.updateCueBounds(id, curS, curE);
+      updateRowInPlace(row);
+      syncSelectedRow();
+      refreshPreview();
+      save();
+      update();
+      return;
+    }
     renderRows();
     save();
     update();
@@ -242,10 +249,68 @@ function syncModeOptions() {
     ? 'English · Lip motion only'
     : (langLabel + (mode === 'audio' ? ' · Audio only' : ' · Audio with face tracking'));
 }
+function findRowNode(id) {
+  return Array.from(el('rows').children).find(n => n.dataset.cueId === id) || null;
+}
+function validateCueRange(row, startMs, endMs) {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return 'Enter valid start and end timestamps.';
+  if (startMs < 0) return 'Start time cannot be negative.';
+  if (current?.duration > 0 && endMs > current.duration) return 'End time exceeds the video duration.';
+  if (endMs <= startMs) return 'End time must follow start time.';
+  for (const other of current?.rows || []) {
+    if (other !== row && other.id !== row.id && startMs < other.end_ms && endMs > other.start_ms) {
+      return 'Subtitle times cannot overlap another cue.';
+    }
+  }
+  return null;
+}
+function updateRowInPlace(row) {
+  const rowEl = findRowNode(row.id);
+  if (!rowEl) return;
+  const inputs = rowEl.querySelectorAll('input');
+  if (inputs[0]) { inputs[0].value = seconds(row.start_ms); inputs[0].removeAttribute('aria-invalid'); }
+  if (inputs[1]) { inputs[1].value = seconds(row.end_ms); inputs[1].removeAttribute('aria-invalid'); }
+  const badge = rowEl.querySelector('.lr-timing');
+  if (badge) applyTimingBadge(badge, row.timing_source);
+}
+function describeFocus(target) {
+  if (!target || target === document.body) return null;
+  const clip = target.closest?.('#lip-clips .lr-clip');
+  if (clip?.dataset?.cueId) return {kind: 'clip', cueId: clip.dataset.cueId};
+  const rowNode = target.closest?.('#lip-rows article');
+  if (!rowNode?.dataset?.cueId) return null;
+  let control = 'row';
+  if (target.tagName === 'TEXTAREA') control = 'textarea';
+  else if (target.tagName === 'INPUT') {
+    const inputs = rowNode.querySelectorAll('input');
+    control = target === inputs[0] ? 'start' : 'end';
+  } else if (target.tagName === 'BUTTON') {
+    const buttons = rowNode.querySelectorAll('button');
+    control = target === buttons[0] ? 'play' : target === buttons[1] ? 'remove' : 'alt';
+  }
+  return {kind: 'row', cueId: rowNode.dataset.cueId, control};
+}
+function restoreFocus(desc) {
+  if (!desc) return;
+  if (desc.kind === 'clip') {
+    timeline.focusCue(desc.cueId);
+    return;
+  }
+  if (desc.kind === 'row') {
+    const rowNode = findRowNode(desc.cueId);
+    if (!rowNode) return;
+    let target = null;
+    if (desc.control === 'textarea') target = rowNode.querySelector('textarea');
+    else if (desc.control === 'start') target = rowNode.querySelectorAll('input')[0];
+    else if (desc.control === 'end') target = rowNode.querySelectorAll('input')[1];
+    else if (desc.control === 'play') target = rowNode.querySelectorAll('button')[0];
+    else if (desc.control === 'remove') target = rowNode.querySelectorAll('button')[1];
+    target?.focus({preventScroll: true});
+  }
+}
 function syncSelectedRow() {
-  const rows = sortRows(current?.rows || []);
-  Array.from(el('rows').children).forEach((node, idx) => {
-    node.classList.toggle('lr-selected', rows[idx]?.id === selectedId);
+  Array.from(el('rows').children).forEach(node => {
+    node.classList.toggle('lr-selected', node.dataset.cueId === selectedId);
   });
   timeline.setSelected(selectedId);
 }
@@ -674,7 +739,8 @@ function applyTimingBadge(badge, source) {
   }
 }
 
-function renderRows() {
+function renderRows(focusTarget = null, {syncTimeline = true} = {}) {
+  const focusDesc = describeFocus(focusTarget || document.activeElement);
   el('rows').replaceChildren();
   const sorted = sortRows(current?.rows || []);
   ensureRowIds(sorted);
@@ -683,6 +749,7 @@ function renderRows() {
   }
   for (const row of sorted) {
     const node = document.createElement('article');
+    node.dataset.cueId = row.id;
     node.classList.toggle('lr-selected', row.id === selectedId);
     node.innerHTML = '<div class="lr-bar"><button class="small-btn" aria-label="Play cue">▶</button><input type="number" min="0" step=".001" aria-label="Cue start seconds">–<input type="number" min="0" step=".001" aria-label="Cue end seconds"><span class="lr-timing" hidden></span><button class="small-btn" aria-label="Remove cue">×</button></div><textarea aria-label="Estimated speech"></textarea>';
     const [listen, remove] = node.querySelectorAll('button');
@@ -712,25 +779,112 @@ function renderRows() {
       renderRows();
       changed();
     };
-    node.querySelectorAll('input').forEach((input, i) => {
-      const key = i ? 'end_ms' : 'start_ms';
-      let beforeInput = null, inputDirty = false;
-      input.value = seconds(row[key]);
-      input.onfocus = () => { beforeInput = cloneRows(current.rows); inputDirty = false; };
-      input.oninput = () => {
-        inputDirty = true;
-        row[key] = input.value ? ms(input.valueAsNumber) : -1;
-        if (row.timing_source === 'whisper_word') {
+    const timeInputs = node.querySelectorAll('input');
+    const [startInput, endInput] = timeInputs;
+    startInput.value = seconds(row.start_ms);
+    endInput.value = seconds(row.end_ms);
+    let pairBefore = null, pairDirty = false, pairApplied = false, committingPair = false;
+    const clearTimeError = () => {
+      startInput.removeAttribute('aria-invalid');
+      endInput.removeAttribute('aria-invalid');
+      message('');
+    };
+    const parsePair = () => [
+      startInput.value.trim() ? ms(startInput.valueAsNumber) : NaN,
+      endInput.value.trim() ? ms(endInput.valueAsNumber) : NaN,
+    ];
+    const commitTimePair = (nextTarget = null) => {
+      if (committingPair || !pairDirty) {
+        if (!nextTarget || (nextTarget !== startInput && nextTarget !== endInput)) {
+          pairBefore = null; pairDirty = false; pairApplied = false;
+        }
+        return;
+      }
+      committingPair = true;
+      try {
+        const [candStart, candEnd] = parsePair();
+        const err = validateCueRange(row, candStart, candEnd);
+        if (err) {
+          startInput.value = seconds(row.start_ms);
+          endInput.value = seconds(row.end_ms);
+          startInput.removeAttribute('aria-invalid');
+          endInput.removeAttribute('aria-invalid');
+          message(err + ' Reverted to previous valid timestamps.', true);
+          if (pairApplied && pairBefore) {
+            pushUndo(pairBefore);
+            current.rows = sortRows(current.rows);
+            renderRows(nextTarget);
+            save();
+            update();
+          } else {
+            refreshPreview();
+            updateEditButtons();
+          }
+          return;
+        }
+        clearTimeError();
+        const changedAny = pairApplied || candStart !== row.start_ms || candEnd !== row.end_ms;
+        row.start_ms = candStart;
+        row.end_ms = candEnd;
+        if (changedAny) {
+          delete row.words;
           row.timing_source = 'manual';
           applyTimingBadge(badge, row.timing_source);
+          if (pairBefore) pushUndo(pairBefore);
+          current.dirty = true;
+          current.rows = sortRows(current.rows);
+          const timelineOrder = Array.from(el('clips').children).map(n => n.dataset.cueId);
+          const sortedOrder = current.rows.map(r => r.id);
+          const sameTimeline = timelineOrder.length === sortedOrder.length && timelineOrder.every((v, i) => v === sortedOrder[i]);
+          renderRows(nextTarget, {syncTimeline: !sameTimeline});
+          if (sameTimeline) timeline.setSelected(selectedId);
+          save();
+          update();
         }
+      } finally {
+        pairBefore = null; pairDirty = false; pairApplied = false;
+        committingPair = false;
+      }
+    };
+    timeInputs.forEach(input => {
+      input.onfocus = () => {
+        if (!pairBefore) pairBefore = cloneRows(current.rows);
+      };
+      input.oninput = () => {
+        pairDirty = true;
+        const [candStart, candEnd] = parsePair();
+        const err = validateCueRange(row, candStart, candEnd);
+        if (err) {
+          startInput.setAttribute('aria-invalid', 'true');
+          endInput.setAttribute('aria-invalid', 'true');
+          message(err, true);
+          return;
+        }
+        clearTimeError();
+        row.start_ms = candStart;
+        row.end_ms = candEnd;
         delete row.words;
+        row.timing_source = 'manual';
+        applyTimingBadge(badge, row.timing_source);
+        pairApplied = true;
         changed();
       };
-      input.onblur = () => {
-        if (inputDirty && beforeInput) pushUndo(beforeInput);
-        beforeInput = null; inputDirty = false;
-        updateEditButtons();
+      input.onkeydown = e => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commitTimePair(input);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          startInput.value = seconds(row.start_ms);
+          endInput.value = seconds(row.end_ms);
+          clearTimeError();
+          pairDirty = false;
+        }
+      };
+      input.onblur = e => {
+        if (e.relatedTarget === startInput || e.relatedTarget === endInput) return;
+        commitTimePair(e.relatedTarget || null);
       };
     });
     const text = node.querySelector('textarea');
@@ -793,7 +947,8 @@ function renderRows() {
     }
     el('rows').append(node);
   }
-  timeline.rows(sorted, selectedId);
+  if (syncTimeline) timeline.rows(sorted, selectedId);
+  restoreFocus(focusDesc);
   refreshPreview();
 }
 function changed() {
@@ -1051,8 +1206,7 @@ function addCueAtPlayhead() {
   renderRows();
   save();
   update();
-  const idx = sortRows(current.rows).findIndex(r => r.id === item.id);
-  el('rows').children[idx]?.querySelector('textarea')?.focus();
+  findRowNode(item.id)?.querySelector('textarea')?.focus();
 }
 
 function deleteSelected() {

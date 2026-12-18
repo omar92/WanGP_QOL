@@ -4,6 +4,16 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.61.2 (2026-12-18)
+
+### Phase 5 — UI Selection & Keyboard Focus Fixes
+
+- **ID-authoritative subtitle mapping & chronological timestamp commits (`web/js/lipread.js`, `web/js/lipTimeline.js`)**: Attached `data-cue-id` attributes to every timeline block (`.lr-clip`) and transcript row (`article`), and replaced all array-index `children[idx]` lookups across `syncSelectedRow()`, `timeline.position()`, `timeline.setSelected()`, `onEditCue()`, `addCueAtPlayhead()`, and pointer/keyboard clip handlers. Manual timestamp inputs now validate as a start/end pair (`validateCueRange()`), defer transcript DOM reordering until `Enter` or blur outside the pair (preserving Tab navigation and safely reverting invalid/overlapping timestamps), keep transcript, timeline, playback highlighting, exports, Send to Speech, and dubbing payloads synchronized in chronological order, and delete only the intended subtitle.
+- **In-place keyboard adjustments & focus preservation (`web/js/lipTimeline.js`, `web/js/lipread.js`)**: Added `timeline.updateCueBounds()` and `timeline.focusCue()` plus `describeFocus()` / `restoreFocus()` across `renderRows()`. Non-reordering keyboard adjustments (`ArrowLeft`/`ArrowRight`, `Shift` 500 ms, `Alt` end trim) update the existing block, transcript inputs, and `"Edited"` timing badge in place without rebuilding DOM or losing zoom/scroll position, and timeline/transcript rebuilds (such as `Ctrl+Z` / `Ctrl+Y` or reordered timestamps) restore focus to the same logical subtitle via `data-cue-id`.
+- **Browser regression tests (`tests/test_studio_ui.py`)**: Added `test_lip_reading_reorder_selection_and_keyboard_focus` reproducing both reported bugs directly (post-reorder timeline click + `Delete` + `Undo`/`Redo` + chronological TXT/SRT/Speech/Dubbing + invalid overlap revert + playback highlighting + duplicate-text selection, plus consecutive unrefocused `page.keyboard.press` checks for arrows, `Shift`, `Alt`, zoom/scroll, and undo/redo).
+
+---
+
 ## v0.61.1 (2026-12-18)
 
 ### Phase 5 Review Fixes — Subtitle Intelligence, Dubbing Scale & Test Stability

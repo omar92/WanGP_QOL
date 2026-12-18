@@ -123,10 +123,17 @@ export function createTimeline(el, video, {read, commit, seek, play, limit, onSe
       el('selection').style.width=percent(b-a);
     }
   }
+  function clipNode(id) {
+    return Array.from(lane.children).find(n => n.dataset.cueId === id) || null;
+  }
+  function focusCue(id) {
+    const node = clipNode(id) || clipNode(selectedId) || lane.firstElementChild;
+    if (node) node.focus({preventScroll: true});
+  }
   function setSelected(id) {
     selectedId = id;
-    Array.from(lane.children).forEach((node, i) => {
-      const sel = cues[i]?.id === selectedId;
+    Array.from(lane.children).forEach(node => {
+      const sel = node.dataset.cueId === selectedId;
       node.setAttribute('aria-selected', sel ? 'true' : 'false');
     });
   }
@@ -140,14 +147,16 @@ export function createTimeline(el, video, {read, commit, seek, play, limit, onSe
     const row=cues.find(c=>c.start_ms<=t && t<c.end_ms);
     if (row===active) return;
     active=row;
+    const activeId = row?.id || null;
     el('caption').textContent=row?.text || '';
     el('caption').hidden=!row || el('cc').getAttribute('aria-pressed')!=='true';
-    Array.from(lane.children).forEach((node,i)=>{
-      const playing=cues[i]===row;
-      node.setAttribute('aria-current',playing ? 'true' : 'false');
-      const rowNode = el('rows').children[i];
-      rowNode?.classList.toggle('lr-current',playing);
-      if (playing && rowNode && !['TEXTAREA','INPUT'].includes(document.activeElement?.tagName)) {
+    Array.from(lane.children).forEach(node => {
+      node.setAttribute('aria-current', activeId && node.dataset.cueId === activeId ? 'true' : 'false');
+    });
+    Array.from(el('rows').children).forEach(rowNode => {
+      const playing = Boolean(activeId && rowNode.dataset.cueId === activeId);
+      rowNode.classList.toggle('lr-current', playing);
+      if (playing && !['TEXTAREA','INPUT'].includes(document.activeElement?.tagName)) {
         rowNode.scrollIntoView({block:'nearest',behavior:'smooth'});
       }
     });
@@ -155,18 +164,36 @@ export function createTimeline(el, video, {read, commit, seek, play, limit, onSe
   function clipBounds(idx) {
     return [idx > 0 ? cues[idx - 1].end_ms : 0, idx < cues.length - 1 ? cues[idx + 1].start_ms : duration];
   }
+  function updateCueBounds(id, startMs, endMs) {
+    const curIdx = cues.findIndex(c => c.id === id);
+    if (curIdx < 0) return;
+    cues[curIdx].start_ms = startMs;
+    cues[curIdx].end_ms = endMs;
+    const node = clipNode(id);
+    if (node) {
+      node.style.left = percent(startMs);
+      node.style.width = percent(endMs - startMs);
+      node.title = `${clockMs(startMs)} – ${clockMs(endMs)} · ${cues[curIdx].text}`;
+    }
+    lastTime = null;
+    position();
+  }
   function rows(items, selId=selectedId) {
+    const focusedClipId = document.activeElement?.closest?.('#lip-clips .lr-clip')?.dataset?.cueId || null;
+    const prevScrollLeft = scrollWrap.scrollLeft;
     cues=items;
     selectedId=selId;
     lane.replaceChildren();
     active=null; lastTime=null;
     if (!duration) return;
-    cues.forEach((cue, idx) => {
+    cues.forEach(cue => {
+      const cueId = cue.id;
       const box = document.createElement('div');
       box.className = 'lr-clip';
+      box.dataset.cueId = cueId;
       box.tabIndex = 0;
       box.setAttribute('role', 'option');
-      box.setAttribute('aria-selected', cue.id === selectedId ? 'true' : 'false');
+      box.setAttribute('aria-selected', cueId === selectedId ? 'true' : 'false');
       box.title = `${clockMs(cue.start_ms)} – ${clockMs(cue.end_ms)} · ${cue.text}`;
       box.style.left = percent(cue.start_ms);
       box.style.width = percent(cue.end_ms - cue.start_ms);
@@ -184,23 +211,27 @@ export function createTimeline(el, video, {read, commit, seek, play, limit, onSe
 
       box.onpointerdown = e => {
         if (e.button !== 0 || el('timeline').disabled) return;
+        const curIdx = cues.findIndex(c => c.id === cueId);
+        const curCue = cues[curIdx];
+        if (!curCue) return;
         e.preventDefault();
         e.stopPropagation();
         video.pause();
-        onSelectCue?.(cue.id);
-        setSelected(cue.id);
+        onSelectCue?.(cueId);
+        setSelected(cueId);
         const edge = e.target === leftH ? 'start' : e.target === rightH ? 'end' : 'move';
-        const [minS, maxE] = clipBounds(idx);
+        const [minS, maxE] = clipBounds(curIdx);
         clipDrag = {
           id: e.pointerId,
           node: box,
-          cue,
+          cue: curCue,
+          cueId,
           edge,
           x: e.clientX,
-          origS: cue.start_ms,
-          origE: cue.end_ms,
-          curS: cue.start_ms,
-          curE: cue.end_ms,
+          origS: curCue.start_ms,
+          origE: curCue.end_ms,
+          curS: curCue.start_ms,
+          curE: curCue.end_ms,
           minS,
           maxE,
           moved: false,
@@ -231,53 +262,64 @@ export function createTimeline(el, video, {read, commit, seek, play, limit, onSe
         clipDrag.node.style.left = percent(ns);
         clipDrag.node.style.width = percent(ne - ns);
         clipDrag.node.title = `${clockMs(ns)} – ${clockMs(ne)} · ${clipDrag.cue.text}`;
-        onEditCue?.(clipDrag.cue.id, ns, ne);
+        onEditCue?.(clipDrag.cueId, ns, ne);
       };
       const finishClipDrag = () => {
         if (!clipDrag) return;
         const d = clipDrag;
         clipDrag = null;
         if (d.moved && (d.curS !== d.origS || d.curE !== d.origE)) {
-          onCommitCue?.(d.cue.id, d.origS, d.origE, d.curS, d.curE);
+          onCommitCue?.(d.cueId, d.origS, d.origE, d.curS, d.curE);
         } else if (!d.moved) {
-          seek(d.cue.start_ms);
+          seek(d.origS);
         }
       };
       box.onpointerup = finishClipDrag;
       box.onlostpointercapture = finishClipDrag;
-      box.ondblclick = () => play(cue.start_ms, cue.end_ms, cue);
+      box.ondblclick = () => {
+        const curCue = cues.find(c => c.id === cueId);
+        if (curCue) play(curCue.start_ms, curCue.end_ms, curCue);
+      };
       box.onkeydown = e => {
-        if (el('timeline').disabled) return;
+        if (el('timeline').disabled || e.ctrlKey || e.metaKey) return;
+        const curIdx = cues.findIndex(c => c.id === cueId);
+        const curCue = cues[curIdx];
+        if (!curCue) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          play(cue.start_ms, cue.end_ms, cue);
+          e.stopPropagation();
+          play(curCue.start_ms, curCue.end_ms, curCue);
           return;
         }
         if (e.key === 'Delete' || e.key === 'Backspace') {
           e.preventDefault();
-          onDeleteCue?.(cue.id);
+          e.stopPropagation();
+          onDeleteCue?.(cueId);
           return;
         }
         if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
           e.preventDefault();
-          const [minS, maxE] = clipBounds(idx);
+          e.stopPropagation();
+          const [minS, maxE] = clipBounds(curIdx);
           const step = (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 500 : 40);
-          const span = cue.end_ms - cue.start_ms;
-          let ns = cue.start_ms, ne = cue.end_ms;
+          const span = curCue.end_ms - curCue.start_ms;
+          let ns = curCue.start_ms, ne = curCue.end_ms;
           if (e.altKey) {
-            ne = clamp(cue.end_ms + step, cue.start_ms + 200, maxE);
+            ne = clamp(curCue.end_ms + step, curCue.start_ms + 200, maxE);
           } else {
-            ns = clamp(cue.start_ms + step, minS, maxE - span);
+            ns = clamp(curCue.start_ms + step, minS, maxE - span);
             ne = ns + span;
           }
-          if (ns !== cue.start_ms || ne !== cue.end_ms) {
-            onCommitCue?.(cue.id, cue.start_ms, cue.end_ms, ns, ne);
+          if (ns !== curCue.start_ms || ne !== curCue.end_ms) {
+            onCommitCue?.(cueId, curCue.start_ms, curCue.end_ms, ns, ne, {inPlace: true});
             seek(ns);
           }
         }
       };
       lane.append(box);
     });
+    if (prevScrollLeft) scrollWrap.scrollLeft = prevScrollLeft;
+    if (focusedClipId) focusCue(focusedClipId);
     position();
   }
   async function waveform(url,signal) {
@@ -324,12 +366,12 @@ export function createTimeline(el, video, {read, commit, seek, play, limit, onSe
     const idx = cues.findIndex(c => c.id === id);
     if (idx < 0) return;
     cues[idx].text = text;
-    const node = lane.children[idx];
+    const node = clipNode(id);
     if (!node) return;
     const body = node.querySelector('.lr-clip-body');
     if (body) body.textContent = text;
     node.title = `${clockMs(cues[idx].start_ms)} – ${clockMs(cues[idx].end_ms)} · ${text}`;
     if (cues[idx] === active) el('caption').textContent = text;
   }
-  return {update,position,rows,reset,setSelected,setZoom,updateCueText};
+  return {update,position,rows,reset,setSelected,setZoom,updateCueText,updateCueBounds,focusCue};
 }
