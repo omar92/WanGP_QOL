@@ -243,9 +243,9 @@ def mouth_frames(path, spec=None, require_motion=True):
     import numpy as np
     from preparation.detectors.mediapipe.video_process import VideoProcess
     try:
-        from .lipread_tracking import box_for, detect, selected_track, transform_box
+        from .lipread_tracking import InsufficientFaceCoverage, box_for, detect, selected_track, transform_box
     except ImportError:
-        from lipread_tracking import box_for, detect, selected_track, transform_box
+        from lipread_tracking import InsufficientFaceCoverage, box_for, detect, selected_track, transform_box
 
     frames = read_frames(path, spec)
     if not 13 <= len(frames) <= 400:
@@ -280,7 +280,7 @@ def mouth_frames(path, spec=None, require_motion=True):
                 raise
             spec["low_motion"] = True
         return VideoProcess()(frames, points)[:, 4:92, 4:92], coverage
-    raise ValueError("No consistent face. Use a clear frontal view of one speaker.")
+    raise InsufficientFaceCoverage("No consistent face. Use a clear frontal view of one speaker.")
 
 
 def load_model(torch, device):

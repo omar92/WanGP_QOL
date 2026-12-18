@@ -4,6 +4,18 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.60.1 (2026-12-18)
+
+- Cap timeline selections at the video track duration when audio extends beyond the final frame.
+- Keep readable sections in automatic multi-section lip reading. Report skipped times, isolate decoding across gaps and preserve cues outside returned intervals.
+- Added worker and browser regressions for partial coverage, selected speakers, duration mismatch and retained subtitles.
+
+## v0.60.0 (2026-12-18)
+
+- Added a Lip Reading timeline with a waveform when available, two draggable range handles, keyboard adjustments, exact time inputs, playhead marking, selection playback and reset. Range changes keep subtitle boundaries independent.
+- Placed video and recognition controls beside the transcript, with a stacked layout on small screens. Added caption playback, cue navigation, an SRT preview and grouped export actions.
+- Expanded Playwright coverage for reverse selection, dragging each handle, keyboard adjustments, playback, worker timestamps, busy controls, reset, preview and export.
+
 ## v0.59.1 (2026-12-18) [34f6770](https://github.com/omar92/WanGP_QOL/commit/34f67706acba3b20c84e49eb1f55a4992d2be3c4)
 
 - Dubs of uploaded videos now appear in History with source links. Recheck the source before publishing and clean only job-owned cue files. Bound each voice to its cue with a short fade and report overlong lines in the queue.

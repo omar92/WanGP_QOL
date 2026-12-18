@@ -410,6 +410,33 @@ class LipReadTests(TestCase):
         self.assertEqual(res["estimated_transcript"], "First part Second part Third part")
         self.assertEqual(len(res["cues"]), 3)
 
+    def test_lip_reading_partial_face_coverage(self):
+        import numpy as np
+        from plugins.studio.lipread_tracking import InsufficientFaceCoverage, run
+
+        def mouth(path, spec, require_motion):
+            if spec["start_ms"] == 0:
+                raise InsufficientFaceCoverage("No consistent face")
+            spec["track"] = [[.1, .2, .3, .4]] * 216
+            return np.zeros((216, 88, 88, 3), dtype=np.uint8), 1.
+
+        spec = dict(mode="lip", start_ms=0, end_ms=17263, display=[924, 720])
+        def analyze(**changes):
+            run(Path("clip.mp4"), {**spec, **changes}, None, mouth,
+                lambda *_: (), lambda *_: ["Second section"])
+
+        with patch("plugins.studio.lipread_tracking.emit") as events:
+            analyze()
+            result = events.call_args.kwargs["result"]
+            self.assertIn("Skipped 0.000–8.640", result["warnings"][0])
+            self.assertEqual([(c["start_ms"], c["end_ms"]) for c in result["cues"]], [(8640, 17263)])
+            self.assertEqual(len(result["cues"][0]["track"]), 216)
+            self.assertIsNone(result["face_coverage"])
+            with self.assertRaises(InsufficientFaceCoverage):
+                analyze(speaker={"at_ms": 0, "box": [.1, .2, .3, .4]})
+            with self.assertRaises(InsufficientFaceCoverage):
+                analyze(end_ms=8000)
+
     def test_lip_reading_dubbing_timeline_and_api(self):
         import shutil
         import wave

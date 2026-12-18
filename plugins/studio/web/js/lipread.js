@@ -1,3 +1,5 @@
+import {createTimeline} from './lipTimeline.js';
+
 // Session-scoped drafts and job IDs are kept separately for each source revision.
 const el = id => document.getElementById('lip-' + id);
 const base = 'api/video/lipread';
@@ -20,6 +22,41 @@ const chunkMs = () => statusInfo?.chunk_ms || 16000;
 const range = () => ({start_ms:ms(el('in').valueAsNumber), end_ms:ms(el('out').valueAsNumber)});
 const valid = (a,b) => a >= 0 && b <= current.duration && b-a >= 520 && b-a <= maxMs();
 const sortRows = rows => [...rows].sort((a,b) => a.start_ms-b.start_ms);
+const timeline = createTimeline(el,video,{read:range,commit:setRange,seek,play,limit:maxMs});
+const modeButtons = [...dialog.querySelectorAll('[data-lr-mode]')];
+for (const button of modeButtons) button.onclick=()=>{
+  el('mode').value=button.dataset.lrMode;
+  el('mode').onchange();
+};
+function seek(t) {
+  video.pause();
+  stopAt=null;
+  playback=null;
+  video.currentTime=t/1000;
+}
+function showPanel(preview) {
+  el('edit').setAttribute('aria-pressed',!preview);
+  el('preview').setAttribute('aria-pressed',preview);
+  el('rows').hidden=preview;
+  el('subtitles').hidden=!preview;
+  if (preview) el('subtitles').textContent=sortRows(current.rows).map((r,i)=>
+    (i+1)+'\n'+stamp(r.start_ms)+' --> '+stamp(r.end_ms)+'\n'+r.text.trim()).join('\n\n');
+}
+el('edit').onclick=()=>showPanel(false);
+el('preview').onclick=()=>showPanel(true);
+el('toggle').onclick=()=>video.paused ? video.play().catch(e=>message(e.message,true)) : video.pause();
+video.onclick=()=>el('toggle').click();
+el('mute').onclick=()=>{ video.muted=!video.muted; el('mute').textContent=video.muted?'Unmute':'Mute'; };
+for (const id of ['prev','forward']) el(id).onclick=()=>{
+  const rows=sortRows(current.rows);
+  const t=ms(video.currentTime);
+  const cue=id==='prev'?rows.reverse().find(c=>c.start_ms<t-50):rows.find(c=>c.start_ms>t+50);
+  if (cue) seek(cue.start_ms);
+  else seek(id==='prev'?0:current.duration);
+};
+dialog.addEventListener('click',e=>{
+  if (!e.target.closest('#lip-export summary')) el('export').open=false;
+});
 const stamp = time => [Math.floor(time/3600000), Math.floor(time/60000)%60, Math.floor(time/1000)%60]
   .map(n => String(n).padStart(2,'0')).join(':') + ',' + String(time%1000).padStart(3,'0');
 
@@ -75,6 +112,15 @@ function update() {
   const {start_ms:a,end_ms:b} = range();
   const playable = current && video.readyState >= 1 && current.duration;
   const ok = playable && valid(a,b);
+  timeline.update(playable && !busy,ok);
+  for (const button of modeButtons) {
+    button.disabled=button.dataset.lrMode!=='lip' && !current?.has_audio;
+    button.setAttribute('aria-pressed',button.dataset.lrMode===mode);
+  }
+  el('mute').hidden=!current?.has_audio;
+  el('toggle').disabled=!playable;
+  el('preview').disabled=!current?.rows.length;
+  el('prev').disabled=el('forward').disabled=!current?.rows.length;
   const chunks = ok && b - a > chunkMs() ? Math.ceil((b - a) / 15000) : 1;
   if (statusInfo) {
     const engine = mode === 'lip' ? 'Auto-AVSR' : 'Whisper';
@@ -89,7 +135,7 @@ function update() {
   el('cancel').disabled = !job?.id;
   el('files').disabled = busy || !drafts.length;
   el('import').disabled = busy;
-  el('play').disabled = !ok;
+  el('play').disabled = !ok || busy;
   el('next').disabled = !ok || current.duration-b < 520;
   el('length').textContent = !playable ? ''
     : ok ? (chunks > 1 ? seconds(b-a)+' s · '+chunks+' chunks' : seconds(b-a)+' s')
@@ -126,11 +172,14 @@ function clearChoice() {
   if (current) current.speaker = null;
   update();
 }
-function setRange(a,b) {
+function setRange(a,b,preview=false) {
   el('in').value = seconds(a);
   el('out').value = seconds(b);
   stopAt = null;
-  clearChoice();
+  if (preview) { clearBoxes(); update(); return; }
+  if (current?.speaker && a<=current.speaker.at_ms && current.speaker.at_ms<b) {
+    clearBoxes(); update();
+  } else clearChoice();
   if (current) { current.range = {start_ms:a,end_ms:b}; save(); }
 }
 async function probeSource(item) {
@@ -139,6 +188,7 @@ async function probeSource(item) {
     const info = await post(base + '/probe', item.source);
     if (token !== serial || current !== item) return;
     item.has_audio = !!info.has_audio;
+    item.videoDuration = info.duration_ms;
     update();
   } catch {}
 }
@@ -152,6 +202,12 @@ function select(item) {
   playback = null;
   stopAt = null;
   current = item;
+  if (item) item.duration = 0;
+  timeline.reset(null);
+  showPanel(false);
+  el('export').open=false;
+  video.muted=true;
+  el('mute').textContent='Unmute';
   el('files').replaceChildren(...drafts.map((d,i) => new Option(d.name, i, false, d===item)));
   el('picture').hidden = !item;
   el('empty').hidden = !!item;
@@ -161,7 +217,7 @@ function select(item) {
   if (item) {
     if (item.job && !item.job.id) delete item.job;
     video.src = 'api/file?' + new URLSearchParams(item.source);
-    probeSource(item);
+    sourceProbe = probeSource(item);
     if (item.job?.id) {
       if (item.job.setup) watchSetup(item);
       else poll(item);
@@ -181,14 +237,20 @@ function choose(item) {
 }
 function sizePicture() {
   if (!video.videoWidth) return;
-  const w = Math.min(el('stage').clientWidth, innerHeight*.42*video.videoWidth/video.videoHeight);
+  const w = Math.min(el('stage').clientWidth, innerHeight*.33*video.videoWidth/video.videoHeight);
   el('picture').style.width = w+'px';
   el('picture').style.height = (w*video.videoHeight/video.videoWidth)+'px';
 }
 new ResizeObserver(sizePicture).observe(el('stage'));
-video.onloadedmetadata = () => {
-  if (!current) return;
-  current.duration = ms(video.duration);
+let sourceProbe;
+video.onloadedmetadata = async () => {
+  const token = serial;
+  await sourceProbe;
+  if (!current || token !== serial) return;
+  // A longer audio track can extend the container past the final video frame.
+  current.duration = Math.min(ms(video.duration), current.videoDuration || Infinity);
+  timeline.reset(current);
+  timeline.rows(sortRows(current.rows));
   const r = current.range;
   if (r && valid(r.start_ms,r.end_ms)) {
     el('in').value = seconds(r.start_ms);
@@ -206,6 +268,7 @@ function play(a,b,row) {
   video.play().catch(e => message(e.message,true));
 }
 function tick() {
+  timeline.position();
   if (stopAt != null && ms(video.currentTime) >= stopAt) {
     video.pause(); stopAt = null; return;
   }
@@ -222,11 +285,16 @@ function tick() {
   }
   if (!video.paused) animation = requestAnimationFrame(tick);
 }
-video.onpause = () => { cancelAnimationFrame(animation); stopAt = null; };
-video.onplay = () => { clearBoxes(); update(); cancelAnimationFrame(animation); tick(); };
+function transport() {
+  el('toggle').textContent=video.paused?'▶':'Ⅱ';
+  el('toggle').setAttribute('aria-label',video.paused?'Play video':'Pause video');
+}
+video.ontimeupdate=video.onseeked=timeline.position;
+video.onpause = () => { transport(); cancelAnimationFrame(animation); stopAt = null; };
+video.onplay = () => { transport(); clearBoxes(); update(); cancelAnimationFrame(animation); tick(); };
 video.onseeking = () => { clearBoxes(); update(); };
 el('play').onclick = () => play(range().start_ms,range().end_ms);
-el('reset').onclick = () => setRange(0, Math.min(maxMs(),current.duration));
+el('reset').onclick = () => { clearChoice(); setRange(0, Math.min(maxMs(),current.duration)); seek(0); };
 el('next').onclick = () => {
   const t = range().end_ms;
   setRange(t, Math.min(current.duration,t+chunkMs()));
@@ -447,13 +515,15 @@ function renderRows() {
     }
     el('rows').append(node);
   }
+  timeline.rows(sortRows(current?.rows || []));
 }
-function changed() { current.dirty=true; save(); update(); }
+function changed() { current.dirty=true; timeline.rows(sortRows(current.rows)); save(); update(); }
 function finish(draft,record) {
   const {result:r} = record;
   if (record.status==='completed' && r) {
-    draft.rows = draft.rows.filter(row => row.end_ms<=r.start_ms || row.start_ms>=r.end_ms);
     const cues = r.cues?.length ? r.cues : [r];
+    draft.rows = draft.rows.filter(row => !cues.some(cue =>
+      row.end_ms > cue.start_ms && row.start_ms < cue.end_ms));
     for (const cue of cues) {
       draft.rows.push({
         start_ms: cue.start_ms,
@@ -466,6 +536,7 @@ function finish(draft,record) {
         track: cue.track || [],
       });
     }
+    showPanel(false);
     renderRows();
     const cov = r.face_coverage != null ? 'Face visible in '+(r.face_coverage*100).toFixed(1)+'% of frames · ' : '';
     const multi = cues.length > 1 ? cues.length + ' chunks merged · ' : '';
@@ -658,6 +729,7 @@ el('close').onclick = () => {
 };
 dialog.oncancel = e => { e.preventDefault(); el('close').click(); };
 dialog.onclose = () => {
+  timeline.reset(null);
   serial++;
   clearTimeout(polling);
   cancelAnimationFrame(animation);

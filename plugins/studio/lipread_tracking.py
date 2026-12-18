@@ -7,6 +7,10 @@ import cv2
 import numpy as np
 
 
+class InsufficientFaceCoverage(ValueError):
+    """Too few visible frames to decode a visual segment."""
+
+
 def emit(**data):
     print(json.dumps(data), flush=True)
 
@@ -197,6 +201,7 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
                 anchor_idx = idx
                 break
 
+    skipped = []
     tracked = [None] * total
     require_motion = mode == "lip" and total == 1
 
@@ -206,7 +211,13 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
         if "display" in chunk_spec:
             chunk_spec["track"] = []
         emit(stage=_chunk_label(idx, total, "Tracking face"))
-        crops, coverage = mouth_frames(path, chunk_spec, require_motion=require_motion)
+        try:
+            crops, coverage = mouth_frames(path, chunk_spec, require_motion=require_motion)
+        except InsufficientFaceCoverage:
+            if speaker or mode != "lip" or total == 1:
+                raise
+            skipped.append(f"Skipped {c_start/1000:.3f}–{c_end/1000:.3f} s (face visible in under 80% of frames).")
+            return
         preview = base64.b64encode(cv2.imencode(".png", crops[len(crops) // 2])[1]).decode()
         emit(stage=_chunk_label(idx, total, "Face tracked"), mouth=preview)
         tracked[idx] = (crops, coverage, chunk_spec)
@@ -224,7 +235,15 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
 
     first_ms = spec["start_ms"]
     track = []
-    if mode != "audio":
+    if skipped:
+        # A gap breaks context. Decode surviving chunks independently in source time.
+        partial = {a: entry for (a, _), entry in zip(chunks, tracked) if entry is not None}
+        if not partial:
+            raise InsufficientFaceCoverage("No consistent face in any section. Try a shorter frontal view.")
+        if all(entry[2].get("low_motion") for entry in partial.values()):
+            raise ValueError("Too little visible mouth movement to estimate speech.")
+        ranges = [(a,b,a,b) for a,b in chunks if a in partial]
+    elif mode != "audio":
         track = [box for _, _, chunk in tracked for box in chunk.get("track", [])]
         crops = np.concatenate([entry[0] for entry in tracked]) if total > 1 else tracked[0][0]
         if total > 1 and mode == "lip" and all(entry[2].get("low_motion") for entry in tracked):
@@ -240,10 +259,11 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
         del tracked
     if audio is not None:
         activity = audio_activity(audio)
-    ranges = speech_ranges(chunks, activity)
+    if not skipped:
+        ranges = speech_ranges(chunks, activity)
     total = len(ranges)
     cues = []
-    all_warnings = []
+    all_warnings = skipped.copy()
     loaded = None
     for idx, (a,b,left,right) in enumerate(ranges):
         warnings = []
@@ -267,6 +287,10 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
                 with torch.inference_mode():
                     loaded = load_model(torch, device)
             emit(stage=_chunk_label(idx,total,"Decoding speech"))
+            if skipped:
+                crops, _, chunk = partial[a]
+                track = chunk.get("track", [])
+                first_ms = a
             start_frame = round((left-first_ms)/40)
             end_frame = min(start_frame+400, round((right-first_ms)/40))
             with torch.inference_mode():
@@ -292,6 +316,8 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
         torch.cuda.synchronize()
     merged = " ".join(c["estimated_transcript"] for c in cues if c["estimated_transcript"] and c["estimated_transcript"] != "[unclear]")
     avg_cov = round(sum(box is not None for box in track)/len(track),3) if track else None
+    if skipped:
+        avg_cov = None  # Per-cue coverage excludes gaps. Do not claim full-video coverage.
     dedup_warnings = list(dict.fromkeys(all_warnings))
     emit(result=dict(
         estimated_transcript=merged or "[unclear]",
@@ -300,7 +326,7 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
         language=cues[0]["language"],
         start_ms=spec["start_ms"],
         end_ms=spec["end_ms"],
-        track=cues[0]["track"] if total == 1 else [],
+        track=cues[0]["track"] if total == 1 and not skipped else [],
         face_coverage=avg_cov,
         cues=cues,
         elapsed_s=round(perf_counter() - start, 3),

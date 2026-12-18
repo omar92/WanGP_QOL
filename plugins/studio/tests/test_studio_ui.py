@@ -626,9 +626,40 @@ class StudioBrowserTests(TestCase):
         page.click('#lb-video-tools-menu [data-video-action="lipread"]')
         page.locator("#lip-run:enabled").wait_for()
         # Cancel and retry flow.
+        track = page.locator("#lip-track")
+        track.scroll_into_view_if_needed()
+        rect = track.bounding_box()
+        y = rect["y"] + rect["height"] / 2
+        page.mouse.move(rect["x"] + rect["width"] * .8, y)
+        page.mouse.down()
+        page.mouse.move(rect["x"] + rect["width"] * .2, y, steps=4)
+        page.mouse.up()
+        self.assertAlmostEqual(float(page.input_value("#lip-in")), .6, delta=.01)
+        self.assertAlmostEqual(float(page.input_value("#lip-out")), 2.4, delta=.01)
+        for edge, factor in (("start", .1), ("end", -.1)):
+            grip = page.locator("#lip-" + edge)
+            grip.hover()
+            bounds = grip.bounding_box()
+            page.mouse.down()
+            page.mouse.move(bounds["x"] + bounds["width"]/2 + factor * rect["width"], y, steps=4)
+            page.mouse.up()
+        self.assertAlmostEqual(float(page.input_value("#lip-in")), .9, delta=.02)
+        self.assertAlmostEqual(float(page.input_value("#lip-out")), 2.1, delta=.02)
+        page.locator("#lip-start").press("ArrowRight")
+        start = round(float(page.input_value("#lip-in")) * 1000)
+        end = round(float(page.input_value("#lip-out")) * 1000)
+        self.assertAlmostEqual(start, 940, delta=20)
+        page.click("#lip-play")
+        page.wait_for_function("document.querySelector('#lip-video').paused && document.querySelector('#lip-video').currentTime >= 2")
         hold, entered = Event(), Event()
-        page.click("#lip-run")
+        with page.expect_request("**/api/video/lipread") as analysis:
+            page.click("#lip-run")
         self.assertTrue(entered.wait(5))
+        self.assertEqual(analysis.value.post_data_json["start_ms"], start)
+        self.assertEqual(analysis.value.post_data_json["end_ms"], end)
+        self.assertEqual(worker.call_args.args[0]["start_ms"], start)
+        self.assertEqual(worker.call_args.args[0]["end_ms"], end)
+        self.assertTrue(page.is_disabled("#lip-start"))
         page.locator("#lip-cancel:enabled").wait_for()
         page.click("#lip-cancel")
         hold.set()
@@ -636,6 +667,8 @@ class StudioBrowserTests(TestCase):
         self.assertIn("cancelled", page.inner_text("#lip-message").lower())
         hold = None
 
+        page.click("#lip-reset")
+        page.wait_for_function("document.querySelector('#lip-video').currentTime === 0")
         page.fill("#lip-out", "0.2")
         self.assertTrue(page.is_disabled("#lip-run"))
         page.fill("#lip-out", "1.25")
@@ -652,9 +685,16 @@ class StudioBrowserTests(TestCase):
         page.click("#lip-run")
         page.locator("#lip-rows textarea").nth(1).wait_for()
         self.assertIsNone(worker.call_args.args[0]["speaker"])
+        self.assertEqual(page.locator("#lip-clips button").count(), 2)
+        page.locator("#lip-end").press("ArrowLeft")
+        page.click("#lip-preview")
+        self.assertIn("00:00:03,000", page.inner_text("#lip-subtitles"))
+        page.click("#lip-edit")
+        page.click("#lip-export summary")
         page.click("#lip-copy")
         for kind, expected in (("txt", "Corrected\nEstimate\n"), ("srt",
                 "1\n00:00:00,000 --> 00:00:01,250\nCorrected\n\n2\n00:00:01,250 --> 00:00:03,000\nEstimate\n")):
+            page.click("#lip-export summary")
             with page.expect_download() as download:
                 page.click("#lip-" + kind)
             self.assertEqual(download.value.path().read_text(encoding="utf8"), expected)
@@ -778,7 +818,7 @@ class StudioBrowserTests(TestCase):
             page.click('#lb-video-tools-menu [data-video-action="lipread"]')
             page.locator("#lip-run:enabled").wait_for()
             page.wait_for_function("!document.querySelector('#lip-mode option[value=\"audio\"]').disabled")
-            page.select_option("#lip-mode", "audio")
+            page.click('[data-lr-mode="audio"]')
             page.select_option("#lip-lang", "ar")
             self.assertTrue(page.is_disabled("#lip-select"))
             page.click("#lip-run")
@@ -792,7 +832,7 @@ class StudioBrowserTests(TestCase):
             self.assertEqual(page.locator("#lip-rows textarea").input_value(), "Primary transcript")
             page.locator("#lip-rows .lr-alt", has_text="Second candidate").click()
             self.assertEqual(page.locator("#lip-rows textarea").input_value(), "Second candidate")
-            page.select_option("#lip-mode", "audiovisual")
+            page.click('[data-lr-mode="audiovisual"]')
             self.assertIn("whole soundtrack", page.inner_text("#lip-mode-note"))
             self.assertIn("cannot isolate", page.inner_text("#lip-mode-note"))
             self.assertIn("Whisper", page.inner_text("#lip-device"))
@@ -805,7 +845,7 @@ class StudioBrowserTests(TestCase):
             page.click("#lb-video-tools-menu .menu-trigger")
             page.click('#lb-video-tools-menu [data-video-action="lipread"]')
             page.locator("#lip-run:enabled").wait_for()
-            page.select_option("#lip-mode", "audio")
+            page.click('[data-lr-mode="audio"]')
             page.once("dialog", lambda dlg: dlg.accept())
             page.click("#lip-run")
             page.click("#lip-dl-confirm")
@@ -848,7 +888,7 @@ class StudioBrowserTests(TestCase):
                     "estimated_transcript": "Part one. Part two.",
                     "cues": [
                         {"start_ms": 0, "end_ms": 12500, "estimated_transcript": "Part one.", "alternatives": [], "track": [], "face_coverage": 1.0},
-                        {"start_ms": 12500, "end_ms": 25000, "estimated_transcript": "Part two.", "alternatives": [], "track": [], "face_coverage": 1.0},
+                        {"start_ms": 12500, "end_ms": spec["end_ms"], "estimated_transcript": "Part two.", "alternatives": [], "track": [], "face_coverage": 1.0},
                     ],
                     "face_coverage": 1.0,
                     "elapsed_s": 1.2,
@@ -857,15 +897,31 @@ class StudioBrowserTests(TestCase):
 
         worker.side_effect = simulate
         page.goto(page.url + "studio-dev/")
+        # Simulate a container with 9 ms of audio after the last video frame.
+        page.route("**/api/video/lipread/probe", lambda route: route.fulfill(
+            json={"duration_ms": 24991, "has_audio": False, "display_size": [64, 48]}))
         page.locator(".media-card", has_text=long_path.name).press("Enter")
         page.click("#lb-video-tools-menu .menu-trigger")
         page.click('#lb-video-tools-menu [data-video-action="lipread"]')
         page.locator("#lip-run:enabled").wait_for()
-        self.assertEqual(page.input_value("#lip-out"), "25.000")
+        self.assertEqual(page.input_value("#lip-out"), "24.991")
         self.assertIn("2 chunks", page.inner_text("#lip-length"))
         page.click("#lip-run")
         page.locator("#lip-rows textarea").nth(1).wait_for()
         self.assertIn("2 chunks merged", page.inner_text("#lip-message"))
+        self.assertEqual(worker.call_args.args[0]["end_ms"], 24991)
+
+        # Reanalysis cannot erase the first cue when only the second was readable.
+        partial = simulate(worker.call_args.args[0], None, None)["result"]
+        partial["cues"] = partial["cues"][1:]
+        partial["warnings"] = ["Skipped 0.000–12.500 s"]
+        worker.side_effect = None
+        worker.return_value = {"result": partial}
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.click("#lip-run")
+        page.locator("#lip-message", has_text="Skipped").wait_for()
+        self.assertEqual(page.locator("#lip-rows textarea").count(), 2)
+        self.assertEqual(page.locator("#lip-rows textarea").first.input_value(), "Part one.")
 
         # Test Dub video... dialog submission.
         page.click("#lip-dub-open")
@@ -887,6 +943,7 @@ class StudioBrowserTests(TestCase):
         page.locator(".media-card", has_text=long_path.name).click(button="right")
         self.history_action("Lip Reading")
         page.locator("#lip-rows textarea").nth(1).wait_for()
+        page.click("#lip-export summary")
         page.click("#lip-to-speech")
         page.wait_for_function("!document.querySelector('#lip-dialog').open")
         self.assertEqual(page.evaluate("state.mode"), "speech")

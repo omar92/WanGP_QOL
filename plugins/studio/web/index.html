@@ -903,44 +903,48 @@
 
   <dialog id="lip-dialog" class="studio-dialog" aria-labelledby="lip-title">
     <header class="lr-bar">
-      <h2 id="lip-title">Lip Reading</h2>
-      <span id="lip-badge" class="lr-note">English · Lip motion only</span>
+      <h2 id="lip-title"><span aria-hidden="true">▥</span> Studio　/　Lip Reading</h2>
+      <button id="lip-import" class="small-btn">Open video…</button>
+      <input type="file" id="lip-file" accept="video/*,.mkv" hidden>
+      <select id="lip-files" aria-label="Recent videos"></select>
+      <details id="lip-export"><summary>Export ▾</summary>
+        <div><button id="lip-copy" class="small-btn">Copy text</button>
+        <button id="lip-txt" class="small-btn">Export TXT</button>
+        <button id="lip-srt" class="small-btn">Export SRT</button>
+        <button id="lip-to-speech" class="small-btn">Send to Speech</button></div>
+      </details>
       <button id="lip-close" aria-label="Close lip reading" class="small-btn">Close</button>
     </header>
     <section class="lr-body">
-      <div class="lr-bar">
-        <button id="lip-import" class="small-btn">Open video…</button>
-        <input type="file" id="lip-file" accept="video/*,.mkv" hidden>
-        <select id="lip-files" aria-label="Recent videos"></select>
-        <span id="lip-device" class="lr-note"></span>
-      </div>
       <div class="lr-grid">
         <div class="lr-left">
           <div id="lip-stage">
-            <div id="lip-picture"><video id="lip-video" muted controls playsinline></video><div id="lip-boxes"></div></div>
+            <div id="lip-picture"><video id="lip-video" muted playsinline></video><div id="lip-boxes"></div><span id="lip-caption" hidden></span></div>
             <span id="lip-empty">Open a local video or choose a video from History.</span>
           </div>
+          <div class="lr-bar lr-transport">
+            <button id="lip-prev" class="small-btn" aria-label="Previous cue">⏮</button>
+            <button id="lip-toggle" class="small-btn" aria-label="Play video">▶</button>
+            <button id="lip-forward" class="small-btn" aria-label="Next cue">⏭</button>
+            <output id="lip-clock"></output>
+            <button id="lip-mute" class="small-btn">Unmute</button>
+            <button id="lip-cc" class="small-btn" aria-label="Show subtitles" aria-pressed="true">CC</button>
+          </div>
           <fieldset id="lip-controls" disabled>
-            <div class="lr-bar lr-times">
-              <label>In (s)<input id="lip-in" type="number" min="0" step=".001" value="0"></label>
-              <button id="lip-set-in" class="small-btn" title="Use current time as start">Set in</button>
-              <label>Out (s)<input id="lip-out" type="number" min="0" step=".001" value="0"></label>
-              <button id="lip-set-out" class="small-btn" title="Use current time as end">Set out</button>
-              <button id="lip-reset" class="small-btn">Reset</button>
+            <div class="lr-bar"><strong>Recognition</strong><span id="lip-device" class="lr-note"></span></div>
+            <div class="lr-picks">
+              <button data-lr-mode="lip"><svg viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5M8 10h1m6 0h1m-7 4q3 3 6 0"/></svg>Lip motion</button>
+              <button data-lr-mode="audio"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v4"/></svg>Audio only</button>
+              <button data-lr-mode="audiovisual"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 2v5m0 10v5M2 12h5m10 0h5"/></svg>Audio + tracking</button>
             </div>
             <div class="lr-bar">
-              <button id="lip-play" class="small-btn">Play range</button>
-              <button id="lip-next" class="small-btn">+ Add range</button>
-              <span id="lip-length" class="lr-note"></span>
-            </div>
-            <div class="lr-bar">
-              <select id="lip-mode" aria-label="Recognition mode">
+              <select id="lip-mode" hidden aria-label="Recognition mode">
                 <option value="lip">Lip motion only</option>
                 <option value="audiovisual">Audio with face tracking</option>
                 <option value="audio">Audio only (Whisper)</option>
               </select>
               <select id="lip-lang" aria-label="Speech language" hidden></select>
-              <span id="lip-mode-note" class="lr-note"></span>
+              <span id="lip-badge" class="lr-note"></span><span id="lip-mode-note" class="lr-note"></span>
             </div>
             <div class="lr-bar">
               <button id="lip-select" class="small-btn">Select face</button>
@@ -949,25 +953,48 @@
             </div>
           </fieldset>
           <div class="lr-bar">
-            <button id="lip-run" disabled>Analyze speech</button>
+            <button id="lip-run" disabled>Analyze range</button>
             <button id="lip-cancel" class="small-btn" hidden>Cancel analysis</button>
             <button id="lip-retry" class="small-btn" hidden>Reconnect</button>
           </div>
           <div id="lip-message" role="status" aria-live="polite"></div>
         </div>
         <div class="lr-right">
-          <div class="lr-bar"><h3>Estimated transcript</h3><img id="lip-mouth" hidden alt="Aligned mouth at range midpoint" title="Aligned mouth at range midpoint"></div>
-          <span class="lr-note">Review the words before using them. Each range creates one subtitle.</span>
-          <div id="lip-rows"></div>
-          <div class="lr-bar">
-            <button id="lip-copy" class="small-btn">Copy</button>
-            <button id="lip-txt" class="small-btn">Export TXT</button>
-            <button id="lip-srt" class="small-btn">Export SRT</button>
-            <button id="lip-to-speech" class="small-btn">Send to Speech</button>
-            <button id="lip-dub-open" class="small-btn">Dub video&hellip;</button>
+          <div class="lr-bar lr-tabs">
+            <button id="lip-edit" aria-pressed="true">Transcript</button>
+            <button id="lip-dub-open">Dubbing</button>
+            <button id="lip-preview" aria-pressed="false">Preview</button>
+            <img id="lip-mouth" hidden alt="Aligned mouth at range midpoint">
           </div>
+          <div id="lip-rows"></div>
+          <pre id="lip-subtitles" hidden></pre>
+          <span class="lr-note">Estimated speech · Review before exporting</span>
         </div>
       </div>
+      <fieldset id="lip-timeline" disabled>
+        <div class="lr-bar lr-times">
+          <strong>Timeline</strong>
+          <div class="lr-bound"><label>Start (s)<input id="lip-in" type="number" min="0" step=".001" value="0"></label>
+          <button id="lip-set-in" class="small-btn" title="Set start at playhead">Set in</button></div>
+          <div class="lr-bound"><label>End (s)<input id="lip-out" type="number" min="0" step=".001" value="0"></label>
+          <button id="lip-set-out" class="small-btn" title="Set end at playhead">Set out</button></div>
+          <span id="lip-length" class="lr-note"></span>
+          <button id="lip-reset" class="small-btn">Reset</button>
+          <button id="lip-next" class="small-btn">+ Add range</button>
+          <button id="lip-play" class="small-btn">▶ Play range</button>
+        </div>
+        <div class="lr-lanes">
+          <div id="lip-ruler"></div>
+          <div id="lip-track" title="Click to seek or drag to select a range">
+            <canvas id="lip-wave" width="1600" height="90"></canvas>
+            <div id="lip-selection"></div>
+            <button id="lip-start" role="slider" aria-label="Range start" class="lr-grip"></button>
+            <button id="lip-end" role="slider" aria-label="Range end" class="lr-grip"></button>
+            <span id="lip-head"></span>
+          </div>
+          <div id="lip-clips"></div>
+        </div>
+      </fieldset>
     </section>
   </dialog>
   <dialog id="lip-download-dialog" class="studio-dialog" aria-labelledby="lip-dl-title">
