@@ -4,6 +4,15 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.61.3 (2026-12-18)
+
+### Face Tracking Deduplication for Selected-Speaker Lip Reading
+
+- **Suppress MediaPipe same-face duplicate detections (`lipread_tracking.py`)**: Added `dedupe_faces(faces)` inside `detect()` (sorting by face-box area ascending and suppressing inflated ghost boxes with `IoU >= 0.35` or `containment >= 0.75` against a tighter tracked face). Prevents MediaPipe's spurious video-tracking double detections from falsely triggering `"Faces overlap"` when a single speaker is selected on multi-face clips, while keeping genuine overlapping-person guards intact.
+- **Verification & Regressions (`tests/test_studio.py`)**: Added `test_lip_reading_dedupes_mediapipe_same_face_ghosts`, and verified selected-speaker lip reading (`0–10 s`) end-to-end both in the CLI worker (`9.82 s`, `99.2%` face coverage, `1475 MiB`) and in the Studio Dev Playwright UI (`9.399 s`, 4 segmented cues) on `outputs/_____________-________________________________________________________________________9xF35z.mp4`.
+
+---
+
 ## v0.61.2 (2026-12-18)
 
 ### Phase 5 — UI Selection & Keyboard Focus Fixes

@@ -85,6 +85,32 @@ def selected_track(frames, detections, spec):
     return track
 
 
+def dedupe_faces(faces):
+    """Drop MediaPipe ghost duplicates enclosing the same tighter tracked face."""
+    if len(faces) <= 1:
+        return faces
+    items = sorted(((box_for(f), f) for f in faces), key=lambda pair: float(pair[0][2] * pair[0][3]))
+    kept = []
+    for box, face in items:
+        a1 = float(box[2] * box[3])
+        is_dup = False
+        for kbox, _ in kept:
+            x1 = max(float(box[0]), float(kbox[0]))
+            y1 = max(float(box[1]), float(kbox[1]))
+            x2 = min(float(box[0] + box[2]), float(kbox[0] + kbox[2]))
+            y2 = min(float(box[1] + box[3]), float(kbox[1] + kbox[3]))
+            inter = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+            a2 = float(kbox[2] * kbox[3])
+            iou = inter / max(1.0, a1 + a2 - inter)
+            contain = inter / max(1.0, min(a1, a2))
+            if iou >= 0.35 or contain >= 0.75:
+                is_dup = True
+                break
+        if not is_dup:
+            kept.append((box, face))
+    return [face for _, face in kept]
+
+
 def detect(frames, spec):
     import mediapipe as mp
     results = []
@@ -92,7 +118,8 @@ def detect(frames, spec):
     with mp.solutions.face_mesh.FaceMesh(max_num_faces=limit, static_image_mode=len(frames)==1) as tracker:
         for frame in frames:
             faces = tracker.process(frame).multi_face_landmarks or []
-            results.append([np.array([(p.x, p.y) for p in face.landmark]) * 640 for face in faces])
+            pts = [np.array([(p.x, p.y) for p in face.landmark]) * 640 for face in faces]
+            results.append(dedupe_faces(pts))
     return results
 
 

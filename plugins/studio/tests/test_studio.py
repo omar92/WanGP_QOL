@@ -41,6 +41,32 @@ class LipReadTests(TestCase):
         with self.assertRaisesRegex(ValueError, "overlap"):
             selected_track(frames, faces[:4]+[[left, left+1]]*3, spec)
 
+    def test_lip_reading_dedupes_mediapipe_same_face_ghosts(self):
+        import numpy as np
+        from plugins.studio.lipread_tracking import dedupe_faces, selected_track
+
+        tight = np.array([[403.0, 230.0], [464.0, 302.0]])
+        ghost = np.array([[382.0, 210.0], [473.0, 305.0]])  # Larger enclosing ghost around tight (IoU ~0.51, contain=1.0)
+        other = np.array([[130.0, 238.0], [191.0, 306.0]])
+        overlap_a = np.array([[380.0, 230.0], [441.0, 302.0]])  # Equidistant -23px from tight (IoU with overlap_b ~0.14 < 0.35)
+        overlap_b = np.array([[426.0, 230.0], [487.0, 302.0]])  # Equidistant +23px from tight
+
+        deduped = dedupe_faces([ghost, tight, other])
+        self.assertEqual({id(f) for f in deduped}, {id(tight), id(other)})
+
+        kept_overlap = dedupe_faces([overlap_a, overlap_b])
+        self.assertEqual(len(kept_overlap), 2)
+
+        frames = np.zeros((4, 64, 64, 3), dtype=np.uint8)
+        spec = dict(display=[640, 640], start_ms=0, speaker=dict(at_ms=0, box=[403/640, 230/640, 61/640, 72/640]))
+        per_frame = [dedupe_faces([tight, other]), dedupe_faces([ghost, tight, other]), dedupe_faces([tight]), dedupe_faces([tight, other])]
+        track = selected_track(frames, per_frame, spec)
+        self.assertTrue(all(f is tight for f in track))
+
+        # Genuine distinct overlapping speakers still raise Faces overlap.
+        with self.assertRaisesRegex(ValueError, "Faces overlap"):
+            selected_track(frames, [[tight], dedupe_faces([overlap_a, overlap_b]), [tight], [tight]], spec)
+
     @patch("plugins.studio.lipread_jobs.readiness", return_value={"ready": True})
     @patch("plugins.studio.lipread_jobs.worker")
     def test_lip_reading_api(self, worker, status):
