@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
+from .lipread_dub import MAX_DUB_CUES
 from .service import SessionUnavailable
 
 WEB = Path(__file__).with_name("web")
@@ -45,7 +46,7 @@ class LipDubCue(BaseModel, extra="forbid", strict=True, allow_inf_nan=False):
 
 
 class LipDubRequest(LipSource):
-    cues: list[LipDubCue] = Field(min_length=1, max_length=200)
+    cues: list[LipDubCue] = Field(min_length=1, max_length=MAX_DUB_CUES)
     model_type: str = Field(min_length=1, max_length=200)
     audio_guide: str | None = Field(default=None, max_length=512)
     mix_mode: Literal["replace", "mix"] = "replace"

@@ -4,6 +4,21 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.61.1 (2026-12-18)
+
+### Phase 5 Review Fixes — Subtitle Intelligence, Dubbing Scale & Test Stability
+
+- **Unique draft-restored cue IDs (`web/js/lipread.js`)**: Seed `cueSeq` from all restored drafts on load and inside `ensureRowIds(rows)`, enforce collision-free generation in `nextId(extraUsed)`, and repair duplicate row IDs when reopening drafts so `splitSelected()`, `mergeSelected()`, deletion, and undo/redo target only the intended subtitle after browser refresh.
+- **Chunk-level overlap deduplication & skipped-section visual activity (`lipread_tracking.py`)**: Track raw recognition-level overlap (`prev_chunk_text`, `prev_chunk_end`) prior to phrase segmentation, trim `words` timestamps in lockstep after `remove_overlap`, and reset overlap context across silent or skipped gaps. Extracted shared `visual_activity(crops, track, openings_seq)` helper and wired it for surviving chunks in `if skipped:` aligned to `first_ms = a`.
+- **Word-timestamp invalidation & timing badges (`lipread.js`, `lipTimeline.js`)**: Clear stale `row.words`, reset `timing_source` to `"manual"`, and update the `.lr-timing` badge immediately on inline text edits, time edits, alternative chip picks, and merges; clamp split `row.words` within `[start_ms, end_ms]`; keep `words` and `timing_source` snapshots intact across undo/redo; update timeline cue labels in place via `lipTimeline.updateCueText()`.
+- **Natural clause & phrase segmentation (`lipread_segment.py`)**: Tightened `_TIGHT_PRE`, `_CLAUSE_STARTERS`, `_TAG_AUXILIARIES`, `_SUBJECT_PRONOUNS`, and `_boundary_bonus` / `has_clause_break` scoring so unpunctuated transcripts split along clauses and tag questions (`AND THEN ONE BOY DIED` / `YOU FEEL LIKE THAT` / `DON'T YOU`) while preserving word order and Arabic/RTL preposition attachments.
+- **Dubbing 600-cue support & live FFmpeg fix (`lipread_dub.py`, `api.py`, `service.py`, `lipread_jobs.py`, `web/index.html`, `web/js/lipread.js`)**: Raised `MAX_DUB_CUES = 600` (`api.LipDubRequest`, `service.dub_video`, `lipread_jobs.readiness().max_dub_cues`), added `#lip-dub-count` readout and over-limit validation in `#lip-dub-dialog`, and switched `build_dub_timeline` to hierarchical 24-cue batches (`DUB_BATCH_SIZE = 24`) using inline `-filter_complex` after live `zonos3_mini` dubbing revealed that WanGP's bundled runtime/FFmpeg 8.1.1 rejected `-filter_complex_script`.
+- **Interaction guards & storage fallback (`web/js/lipread.js`, `web/js/lipTimeline.js`)**: Guard `dialog.onkeydown` shortcuts while jobs are active, guard `box.onkeydown` when `#lip-timeline` is disabled, and retry `sessionStorage` draft persistence without `track` curves on `QuotaExceededError`.
+- **Failing browser test fix (`tests/test_studio_ui.py`)**: Fixed `test_upstream_vidu_s3_wearact_and_fsrcnn` clicking an already-selected `first.png` `.media-card` (which intentionally opened `#lightbox` per `app.js` and intercepted `#image-enhance-menu .menu-trigger`).
+- **Verification & Real GPU Checks**: Added regressions in `tests/test_studio.py` (`test_multi_subtitle_chunk_overlap_and_skipped_visual_activity`, `test_natural_sentence_boundaries_and_dub_limit_boundaries`) and `tests/test_studio_ui.py` (`test_lip_reading_refresh_id_collision_stale_words_and_dub_limits`), verified real GPU recognition (`tvdl-x-media-720p.mp4` and `2026-11-08-16h33m50s_seed735285245_generate a video.mp4`, full + ranged, lip + audio-only, zero words lost/invented) and real GPU dubbing with `zonos3_mini` (`Dubbed-clip-0803d75d.mp4`, 6.08s), and passed full `test_studio` and `test_studio_ui` suites on the final tree.
+
+---
+
 ## v0.61.0 (2026-12-18)
 
 - **Lip Reading Phase 5 — Subtitle Intelligence & Interactive Timeline Editing** (`lipread_segment.py`, `lipread.py`, `lipread_tracking.py`, `web/js/lipTimeline.js`, `web/js/lipread.js`, `web/index.html`, `web/css/studio.css`, `tests/test_studio.py`, `tests/test_studio_ui.py`):

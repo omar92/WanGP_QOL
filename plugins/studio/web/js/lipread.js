@@ -14,7 +14,17 @@ const historyMap = new WeakMap();
 try { drafts = JSON.parse(sessionStorage.getItem(storageKey) || '[]'); } catch {}
 const save = () => {
   try { sessionStorage.setItem(storageKey, JSON.stringify(drafts)); }
-  catch { message('Draft storage full. Export before leaving.', true); }
+  catch {
+    try {
+      const slim = drafts.map(d => ({
+        ...d,
+        rows: (d.rows || []).map(({track, ...rest}) => rest),
+      }));
+      sessionStorage.setItem(storageKey, JSON.stringify(slim));
+    } catch {
+      message('Draft storage full. Export before leaving.', true);
+    }
+  }
 };
 const post = (url, data) => api(url, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
 const ms = seconds => Math.round(seconds * 1000);
@@ -22,14 +32,45 @@ const seconds = time => (time / 1000).toFixed(3);
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
 const maxMs = () => statusInfo?.max_ms || 600000;
 const chunkMs = () => statusInfo?.chunk_ms || 16000;
+const maxDubCues = () => statusInfo?.max_dub_cues || 600;
 const range = () => ({start_ms:ms(el('in').valueAsNumber), end_ms:ms(el('out').valueAsNumber)});
 const valid = (a,b) => a >= 0 && b <= current.duration && b-a >= 520 && b-a <= maxMs();
 const sortRows = rows => [...rows].sort((a,b) => a.start_ms-b.start_ms);
 
-function nextId() { return 'c' + (++cueSeq); }
-function ensureRowIds(rows) {
+function syncCueSeq(rows) {
   for (const r of rows || []) {
-    if (!r.id) r.id = nextId();
+    const m = typeof r?.id === 'string' && /^c(\d+)$/.exec(r.id);
+    if (m) cueSeq = Math.max(cueSeq, Number(m[1]));
+  }
+}
+for (const d of drafts) syncCueSeq(d?.rows);
+
+function usedIds() {
+  const seen = new Set();
+  for (const d of drafts) {
+    for (const r of d?.rows || []) if (r?.id) seen.add(r.id);
+  }
+  for (const r of current?.rows || []) if (r?.id) seen.add(r.id);
+  return seen;
+}
+function nextId(extraUsed = null) {
+  const seen = usedIds();
+  let id;
+  do {
+    id = 'c' + (++cueSeq);
+  } while (seen.has(id) || extraUsed?.has(id));
+  if (extraUsed) extraUsed.add(id);
+  return id;
+}
+function ensureRowIds(rows) {
+  syncCueSeq(rows);
+  const seen = new Set();
+  for (const r of rows || []) {
+    if (!r.id || seen.has(r.id)) {
+      r.id = nextId(seen);
+    } else {
+      seen.add(r.id);
+    }
     if (!Array.isArray(r.alternatives)) r.alternatives = [];
   }
 }
@@ -618,6 +659,21 @@ function timingBadgeText(source) {
   return ['', false, ''];
 }
 
+function applyTimingBadge(badge, source) {
+  const [badgeLabel, isTimed, badgeTitle] = timingBadgeText(source);
+  if (badgeLabel) {
+    badge.hidden = false;
+    badge.textContent = badgeLabel;
+    badge.classList.toggle('timed', isTimed);
+    badge.title = badgeTitle;
+  } else {
+    badge.hidden = true;
+    badge.textContent = '';
+    badge.classList.remove('timed');
+    badge.title = '';
+  }
+}
+
 function renderRows() {
   el('rows').replaceChildren();
   const sorted = sortRows(current?.rows || []);
@@ -631,13 +687,7 @@ function renderRows() {
     node.innerHTML = '<div class="lr-bar"><button class="small-btn" aria-label="Play cue">▶</button><input type="number" min="0" step=".001" aria-label="Cue start seconds">–<input type="number" min="0" step=".001" aria-label="Cue end seconds"><span class="lr-timing" hidden></span><button class="small-btn" aria-label="Remove cue">×</button></div><textarea aria-label="Estimated speech"></textarea>';
     const [listen, remove] = node.querySelectorAll('button');
     const badge = node.querySelector('.lr-timing');
-    const [badgeLabel, isTimed, badgeTitle] = timingBadgeText(row.timing_source);
-    if (badgeLabel) {
-      badge.hidden = false;
-      badge.textContent = badgeLabel;
-      badge.classList.toggle('timed', isTimed);
-      badge.title = badgeTitle;
-    }
+    applyTimingBadge(badge, row.timing_source);
     node.onfocusin = () => {
       if (selectedId !== row.id) {
         selectedId = row.id;
@@ -670,7 +720,10 @@ function renderRows() {
       input.oninput = () => {
         inputDirty = true;
         row[key] = input.value ? ms(input.valueAsNumber) : -1;
-        if (row.timing_source === 'whisper_word') row.timing_source = 'manual';
+        if (row.timing_source === 'whisper_word') {
+          row.timing_source = 'manual';
+          applyTimingBadge(badge, row.timing_source);
+        }
         delete row.words;
         changed();
       };
@@ -692,7 +745,18 @@ function renderRows() {
       textDirty = true;
       row.text = text.value;
       row._cursor = text.selectionStart;
-      changed();
+      if (row.words || row.timing_source === 'whisper_word') {
+        delete row.words;
+        row.timing_source = 'manual';
+        applyTimingBadge(badge, row.timing_source);
+      }
+      current.dirty = true;
+      timeline.updateCueText(row.id, row.text);
+      refreshPreview();
+      save();
+      updateEditButtons();
+      for (const id of ['copy','txt','srt','to-speech','dub-open']) el(id).disabled = !current?.rows.length;
+      el('preview').disabled = !current?.rows.length;
     };
     text.onblur = () => {
       if (textDirty && beforeText) pushUndo(beforeText);
@@ -716,6 +780,10 @@ function renderRows() {
           row.text = alt;
           text.value = alt;
           delete row.words;
+          if (row.timing_source === 'whisper_word') {
+            row.timing_source = row.mode === 'lip' ? 'visual_estimated' : 'audio_estimated';
+            applyTimingBadge(badge, row.timing_source);
+          }
           pushUndo(before);
           changed();
         };
@@ -838,27 +906,47 @@ function splitSelected() {
   if (!leftWords || !rightWords || splitMs <= row.start_ms || splitMs >= row.end_ms) return;
 
   const before = cloneRows(current.rows);
+  const origEnd = row.end_ms;
   const fullTrack = row.track || [];
   const anchor = row.anchor ?? row.start_ms;
   const splitFrame = Math.max(0, Math.round((splitMs - anchor) / 40));
   const leftTrack = fullTrack.slice(0, splitFrame);
   const rightTrack = fullTrack.slice(splitFrame);
 
+  const clampSliceWords = (slice, lo, hi) => {
+    if (!slice?.length) return null;
+    const out = [];
+    for (const w of slice) {
+      const ws = clamp(w.start_ms, lo, hi);
+      const we = clamp(w.end_ms, ws, hi);
+      if (we <= ws) return null;
+      out.push({...w, start_ms: ws, end_ms: we});
+    }
+    return out;
+  };
+  const hasWords = row.words?.length === wordsText.length;
+  const leftWordsMeta = hasWords ? clampSliceWords(row.words.slice(0, splitIdx), row.start_ms, splitMs) : null;
+  const rightWordsMeta = hasWords ? clampSliceWords(row.words.slice(splitIdx), splitMs, origEnd) : null;
+
   const rightRow = {
     ...row,
     id: nextId(),
     start_ms: splitMs,
-    end_ms: row.end_ms,
+    end_ms: origEnd,
     text: rightWords,
     alternatives: [],
     anchor: splitMs,
     track: rightTrack,
-    ...(row.words?.length === wordsText.length ? {words: row.words.slice(splitIdx).map(w => ({...w}))} : {}),
+    timing_source: rightWordsMeta ? row.timing_source : (row.timing_source === 'whisper_word' ? 'manual' : row.timing_source),
+    ...(rightWordsMeta ? {words: rightWordsMeta} : {}),
   };
-  if (row.words?.length === wordsText.length) {
-    row.words = row.words.slice(0, splitIdx).map(w => ({...w}));
+  if (!rightWordsMeta) delete rightRow.words;
+
+  if (leftWordsMeta) {
+    row.words = leftWordsMeta;
   } else {
     delete row.words;
+    if (row.timing_source === 'whisper_word') row.timing_source = 'manual';
   }
   row.end_ms = splitMs;
   row.text = leftWords;
@@ -901,6 +989,7 @@ function mergeSelected(dir) {
     first.words = [...first.words.map(w => ({...w})), ...second.words.map(w => ({...w}))];
   } else {
     delete first.words;
+    if (first.timing_source === 'whisper_word') first.timing_source = 'manual';
   }
   if (gap >= 0 && gap <= 40 && first.track?.length && second.track?.length) {
     first.track = [...first.track, ...second.track];
@@ -1165,6 +1254,14 @@ el('dub-open').onclick = async () => {
     if (mixOpt) mixOpt.disabled = current?.has_audio !== true;
     if (current?.has_audio !== true) el('dub-mix').value = 'replace';
     syncDubMix();
+    const limit = maxDubCues();
+    el('dub-count').textContent = rows.length + ' / ' + limit + ' subtitles';
+    if (rows.length > limit) {
+      el('dub-msg').textContent = 'Dubbing supports at most ' + limit + ' subtitles. Merge or shorten cues first.';
+      el('dub-run').disabled = true;
+    } else {
+      el('dub-run').disabled = false;
+    }
     dubDialog.showModal();
   } catch (err) {
     message(err.message, true);
@@ -1217,6 +1314,7 @@ dialog.onclose = () => {
 };
 dialog.onkeydown = e => {
   e.stopPropagation();
+  if (loading || current?.job) return;
   const activeTag = document.activeElement?.tagName;
   const inText = ['TEXTAREA', 'INPUT', 'SELECT'].includes(activeTag);
   const mod = e.ctrlKey || e.metaKey;

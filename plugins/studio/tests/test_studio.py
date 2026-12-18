@@ -652,6 +652,166 @@ class SubtitleSegmentationTests(TestCase):
         self.assertEqual(res["cues"][0]["timing_source"], "whisper_word")
         self.assertEqual(res["estimated_transcript"], "First sentence here. Second sentence now.")
 
+    def test_multi_subtitle_chunk_overlap_and_skipped_visual_activity(self):
+        import numpy as np
+        from plugins.studio.lipread_tracking import InsufficientFaceCoverage, run as run_worker
+
+        # Finding 2: Chunk 1 has 2 sentences; Chunk 2 overlaps across both sentences ("left. Go home.").
+        # Also verify a third non-overlapping chunk keeps legitimate repeated dialogue.
+        chunk_outputs = iter([
+            (
+                "We left. Go home.",
+                [],
+                [
+                    {"text": "We", "start_ms": 200, "end_ms": 800},
+                    {"text": "left.", "start_ms": 850, "end_ms": 1400},
+                    {"text": "Go", "start_ms": 2400, "end_ms": 2900},
+                    {"text": "home.", "start_ms": 2950, "end_ms": 3600},
+                ],
+            ),
+            (
+                "left. Go home. Next we sing.",
+                [],
+                [
+                    {"text": "left.", "start_ms": 0, "end_ms": 100},
+                    {"text": "Go", "start_ms": 120, "end_ms": 200},
+                    {"text": "home.", "start_ms": 220, "end_ms": 320},
+                    {"text": "Next", "start_ms": 500, "end_ms": 900},
+                    {"text": "we", "start_ms": 920, "end_ms": 1200},
+                    {"text": "sing.", "start_ms": 1220, "end_ms": 1800},
+                ],
+            ),
+            (
+                "Next we sing.",
+                [],
+                [
+                    {"text": "Next", "start_ms": 100, "end_ms": 500},
+                    {"text": "we", "start_ms": 520, "end_ms": 800},
+                    {"text": "sing.", "start_ms": 820, "end_ms": 1400},
+                ],
+            ),
+        ])
+        events = []
+        # Create continuous audio with zero pauses at chunk 1/2 cut (15s) so pad=240 triggers,
+        # and a genuine pause at chunk 2/3 cut (30s) so pad=0 preserves non-overlapping repeat.
+        audio = np.ones(16000 * 40, dtype=np.float32) * 0.2
+        audio[16000 * 26 : 16000 * 28] = 0.0  # pause near 27s (chunk 2/3 ideal ~26.6s)
+        with patch("plugins.studio.lipread_tracking.emit", side_effect=lambda **kw: events.append(kw)):
+            run_worker(
+                Path("long_av.mp4"),
+                {"mode": "audio", "language": "en", "start_ms": 0, "end_ms": 40000},
+                read_frames=lambda *_: None,
+                mouth_frames=lambda *_, **__: None,
+                load_model=lambda *_: None,
+                decode_candidates=lambda *_: ["X"],
+                read_audio=lambda *_: audio,
+                load_whisper=lambda *_: ("m", "p", None, None),
+                decode_whisper=lambda *_, **__: next(chunk_outputs),
+            )
+        res = events[-1]["result"]
+        self.assertEqual(res["estimated_transcript"], "We left. Go home. Next we sing. Next we sing.")
+        self.assertEqual([c["estimated_transcript"] for c in res["cues"]],
+                         ["We left.", "Go home.", "Next we sing.", "Next we sing."])
+
+        # Finding 3: skipped first section -> surviving second section still uses visual_activity & visual pauses.
+        surv_crops = np.full((250, 88, 88, 3), 120, dtype=np.uint8)
+        # Active motion everywhere except frames 100..120 (800 ms visual pause at 4.0..4.8 s into surviving chunk).
+        for f in range(250):
+            if not 100 <= f < 120:
+                surv_crops[f, 30:58, 20:68] = (f * 37) % 255
+        call_idx = [0]
+
+        def fake_mouth(path, s, require_motion=True):
+            call_idx[0] += 1
+            if call_idx[0] == 1:
+                raise InsufficientFaceCoverage("No consistent face.")
+            s["track"] = [[0.1, 0.1, 0.2, 0.2]] * 250
+            s["openings"] = [0.1 if 100 <= i < 120 else (0.1 + 0.1 * (i % 3)) for i in range(250)]
+            return surv_crops, 1.0
+
+        events2 = []
+        with patch("plugins.studio.lipread_tracking.emit", side_effect=lambda **kw: events2.append(kw)):
+            run_worker(
+                Path("skip.mp4"),
+                {"mode": "lip", "start_ms": 0, "end_ms": 20000, "display": [640, 480]},
+                read_frames=lambda *_: None,
+                mouth_frames=fake_mouth,
+                load_model=lambda *_: ("m", "t"),
+                decode_candidates=lambda *_: ["HELLO THERE FRIEND WE ARE TESTING THIS NOW"],
+            )
+        res2 = events2[-1]["result"]
+        self.assertGreaterEqual(len(res2["cues"]), 2)
+        self.assertEqual(res2["cues"][0]["timing_source"], "visual_estimated")
+        self.assertTrue(any(res2["cues"][i + 1]["start_ms"] - res2["cues"][i]["end_ms"] >= 400
+                            for i in range(len(res2["cues"]) - 1)))
+        self.assertEqual(res2["estimated_transcript"], "HELLO THERE FRIEND WE ARE TESTING THIS NOW")
+
+    def test_natural_sentence_boundaries_and_dub_limit_boundaries(self):
+        import shutil
+        import wave
+        import numpy as np
+        from threading import Event
+        from pydantic import ValidationError
+        from plugins.studio.api import LipDubRequest
+        from plugins.studio.lipread_dub import MAX_DUB_CUES, build_dub_timeline
+        from plugins.studio.lipread_segment import segment_from_activity
+
+        text = "AND THEN ONE BOY DIED YOU FEEL LIKE THAT DON'T YOU"
+        segs = segment_from_activity(text, 8640, 17263, activity=None, source="visual_estimated")
+        self.assertEqual([s["text"] for s in segs], [
+            "AND THEN ONE BOY DIED",
+            "YOU FEEL LIKE THAT",
+            "DON'T YOU",
+        ])
+        self.assertEqual(" ".join(s["text"] for s in segs).split(), text.split())
+
+        ar_text = "مرحبا بكم في الاستوديو الآن نحن نختبر تقسيم الجمل بشكل طبيعي ومرتب جدا"
+        ar_segs = segment_from_activity(ar_text, 0, 9000, activity=None, source="visual_estimated")
+        self.assertEqual(" ".join(s["text"] for s in ar_segs).split(), ar_text.split())
+        self.assertFalse(any(s["text"].endswith(("في", "من", "على")) for s in ar_segs))
+
+        # Finding 5: boundary tests at 199, 200, 201 and MAX_DUB_CUES + 1.
+        for count in (199, 200, 201, MAX_DUB_CUES):
+            req = LipDubRequest(
+                path="clip.mp4",
+                revision="123",
+                model_type="tts_demo",
+                cues=[{"start_ms": i * 500, "end_ms": i * 500 + 400, "text": f"Line {i}"} for i in range(count)],
+            )
+            self.assertEqual(len(req.cues), count)
+        with self.assertRaises(ValidationError):
+            LipDubRequest(
+                path="clip.mp4",
+                revision="123",
+                model_type="tts_demo",
+                cues=[{"start_ms": i * 500, "end_ms": i * 500 + 400, "text": f"Line {i}"} for i in range(MAX_DUB_CUES + 1)],
+            )
+
+        # Verify batched build_dub_timeline works cleanly across >24 (e.g. 36) cues using inline -filter_complex.
+        ffmpeg = shutil.which("ffmpeg")
+        self.assertIsNotNone(ffmpeg)
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            wav_path = root / "tone.wav"
+            with wave.open(str(wav_path), "wb") as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(16000)
+                wav.writeframes((np.ones(4000, dtype=np.int16) * 500).tobytes())
+            cue_files = [({"start_ms": i * 300, "end_ms": i * 300 + 250, "text": "Hi"}, wav_path) for i in range(36)]
+            out_wav = root / "batched_dub.wav"
+            from plugins.studio import lipread_dub
+            seen_args = []
+            orig_render = lipread_dub.render_copy
+            def spy_render(cmd_ffmpeg, args, *a, **kw):
+                seen_args.append(list(args))
+                return orig_render(cmd_ffmpeg, args, *a, **kw)
+            with patch("plugins.studio.lipread_dub.render_copy", side_effect=spy_render):
+                build_dub_timeline(ffmpeg, cue_files, 12000, out_wav, Event())
+            self.assertTrue(out_wav.is_file())
+            self.assertEqual(len(seen_args), 3)  # 24 + 12 cues + final 2-batch merge
+            self.assertTrue(all("-filter_complex" in a and "-filter_complex_script" not in a for a in seen_args))
+
 
 class DownloadSizeTests(TestCase):
     def test_remaining_download(self):

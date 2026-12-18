@@ -22,7 +22,7 @@ from typing import Any, Callable
 from zipfile import BadZipFile
 
 from .soundtrack import SoundtrackJob
-from .lipread_dub import build_dub_timeline, format_srt, mux_dubbed_video
+from .lipread_dub import MAX_DUB_CUES, build_dub_timeline, format_srt, mux_dubbed_video
 from .video import LocalRender, crop_args, frame_times, inspect_video, publish_file, render_copy, supports_encoder
 from .outpaint import EditorOutpaintJob, placement
 from .upscale import TileJob, positions
@@ -1569,6 +1569,8 @@ class StudioService:
         cues = sorted(spec.get("cues") or [], key=lambda c: c["start_ms"])
         if not cues:
             raise ValueError("Provide at least one subtitle cue to dub.")
+        if len(cues) > MAX_DUB_CUES:
+            raise ValueError(f"Dubbing supports at most {MAX_DUB_CUES} subtitles (received {len(cues)}).")
         prev_end = 0
         for cue in cues:
             start_ms, end_ms = int(cue["start_ms"]), int(cue["end_ms"])

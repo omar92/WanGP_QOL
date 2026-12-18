@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Event
 import wave
 
 from .video import render_copy, supports_encoder
+
+MAX_DUB_CUES = 600
+DUB_BATCH_SIZE = 24
 
 
 def atempo_chain(factor: float) -> str:
@@ -49,6 +53,44 @@ def probe_audio_duration(path: Path) -> float:
     raise ValueError(f"Could not read audio duration for {path.name}.")
 
 
+def _run_mix_batch(
+    ffmpeg: str,
+    inputs: list[Path],
+    chains: list[str],
+    labels: list[str],
+    duration_s: float,
+    out_wav: Path,
+    stop: Event,
+) -> None:
+    args: list[str] = []
+    for path in inputs:
+        args.extend(["-protocol_whitelist", "file", "-i", str(path)])
+    mix_inputs = "".join(labels)
+    filter_graph = ";".join([
+        *chains,
+        f"{mix_inputs}amix=inputs={len(inputs)}:duration=longest:normalize=0,apad[out]",
+    ])
+    # Inline -filter_complex with bounded 24-cue batches works across older and
+    # newer ffmpeg builds (unlike -filter_complex_script / -/filter_complex)
+    # while staying well under Windows CreateProcess command-line limits.
+    render_copy(
+        ffmpeg,
+        [
+            *args,
+            "-filter_complex", filter_graph,
+            "-map", "[out]",
+            "-vn",
+            "-t", f"{duration_s:.3f}",
+            "-ac", "2",
+            "-ar", "48000",
+            "-c:a", "pcm_s16le",
+        ],
+        out_wav,
+        stop,
+        audio_only=True,
+    )
+
+
 def build_dub_timeline(
     ffmpeg: str,
     cue_files: list[tuple[dict, Path]],
@@ -58,14 +100,14 @@ def build_dub_timeline(
 ) -> list[str]:
     if not cue_files:
         raise ValueError("Provide at least one dubbed cue.")
+    if len(cue_files) > MAX_DUB_CUES:
+        raise ValueError(f"Dubbing supports at most {MAX_DUB_CUES} subtitles.")
     if duration_ms <= 0:
         raise ValueError("Invalid video duration.")
     warnings: list[str] = []
-    args: list[str] = []
-    chains: list[str] = []
-    labels: list[str] = []
+    duration_s = duration_ms / 1000.0
+    prepared: list[tuple[Path, str]] = []
     for idx, (cue, audio_path) in enumerate(cue_files):
-        args.extend(["-protocol_whitelist", "file", "-i", str(audio_path)])
         actual_s = probe_audio_duration(audio_path)
         slot_s = (int(cue["end_ms"]) - int(cue["start_ms"])) / 1000.0
         if slot_s <= 0:
@@ -78,26 +120,42 @@ def build_dub_timeline(
             if ratio > applied:
                 warnings.append(f"Cue {idx + 1} exceeded its slot and was trimmed.")
         delay = max(0, int(cue["start_ms"]))
-        label = f"[a{idx}]"
-        chains.append(
-            f"[{idx}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+        filter_spec = (
+            f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
             f"{tempo_filter},asetpts=PTS-STARTPTS,atrim=duration={slot_s:.3f},"
-            f"afade=t=out:st={max(0, slot_s-.012):.3f}:d=0.012,adelay={delay}|{delay}{label}"
+            f"afade=t=out:st={max(0, slot_s - .012):.3f}:d=0.012,adelay={delay}|{delay}"
         )
-        labels.append(label)
-    mix_inputs = "".join(labels)
-    chains.append(f"{mix_inputs}amix=inputs={len(cue_files)}:duration=longest:normalize=0,apad[out]")
-    duration_s = duration_ms / 1000.0
-    args.extend([
-        "-filter_complex", ";".join(chains),
-        "-map", "[out]",
-        "-vn",
-        "-t", f"{duration_s:.3f}",
-        "-ac", "2",
-        "-ar", "48000",
-        "-c:a", "pcm_s16le",
-    ])
-    render_copy(ffmpeg, args, out_wav, stop, audio_only=True)
+        prepared.append((audio_path, filter_spec))
+
+    if len(prepared) <= DUB_BATCH_SIZE:
+        chains = [f"[{i}:a]{spec}[a{i}]" for i, (_, spec) in enumerate(prepared)]
+        labels = [f"[a{i}]" for i in range(len(prepared))]
+        _run_mix_batch(ffmpeg, [p for p, _ in prepared], chains, labels, duration_s, out_wav, stop)
+        return warnings
+
+    with TemporaryDirectory(dir=out_wav.parent, prefix=".studio-dub-batch-") as batch_dir:
+        batch_root = Path(batch_dir)
+        stage_files: list[Path] = []
+        for b_idx in range(0, len(prepared), DUB_BATCH_SIZE):
+            group = prepared[b_idx:b_idx + DUB_BATCH_SIZE]
+            chains = [f"[{i}:a]{spec}[a{i}]" for i, (_, spec) in enumerate(group)]
+            labels = [f"[a{i}]" for i in range(len(group))]
+            b_wav = batch_root / f"batch_{b_idx // DUB_BATCH_SIZE}.wav"
+            _run_mix_batch(ffmpeg, [p for p, _ in group], chains, labels, duration_s, b_wav, stop)
+            stage_files.append(b_wav)
+        while len(stage_files) > DUB_BATCH_SIZE:
+            next_stage: list[Path] = []
+            for b_idx in range(0, len(stage_files), DUB_BATCH_SIZE):
+                group = stage_files[b_idx:b_idx + DUB_BATCH_SIZE]
+                chains = [f"[{i}:a]anull[a{i}]" for i in range(len(group))]
+                labels = [f"[a{i}]" for i in range(len(group))]
+                b_wav = batch_root / f"merge_{len(next_stage)}_{b_idx}.wav"
+                _run_mix_batch(ffmpeg, group, chains, labels, duration_s, b_wav, stop)
+                next_stage.append(b_wav)
+            stage_files = next_stage
+        chains = [f"[{i}:a]anull[a{i}]" for i in range(len(stage_files))]
+        labels = [f"[a{i}]" for i in range(len(stage_files))]
+        _run_mix_batch(ffmpeg, stage_files, chains, labels, duration_s, out_wav, stop)
     return warnings
 
 

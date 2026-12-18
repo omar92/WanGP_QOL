@@ -247,6 +247,7 @@ export function createTimeline(el, video, {read, commit, seek, play, limit, onSe
       box.onlostpointercapture = finishClipDrag;
       box.ondblclick = () => play(cue.start_ms, cue.end_ms, cue);
       box.onkeydown = e => {
+        if (el('timeline').disabled) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           play(cue.start_ms, cue.end_ms, cue);
@@ -319,5 +320,16 @@ export function createTimeline(el, video, {read, commit, seek, play, limit, onSe
     el('cc').setAttribute('aria-pressed',show);
     el('caption').hidden=!show || !active;
   };
-  return {update,position,rows,reset,setSelected,setZoom};
+  function updateCueText(id, text) {
+    const idx = cues.findIndex(c => c.id === id);
+    if (idx < 0) return;
+    cues[idx].text = text;
+    const node = lane.children[idx];
+    if (!node) return;
+    const body = node.querySelector('.lr-clip-body');
+    if (body) body.textContent = text;
+    node.title = `${clockMs(cues[idx].start_ms)} – ${clockMs(cues[idx].end_ms)} · ${text}`;
+    if (cues[idx] === active) el('caption').textContent = text;
+  }
+  return {update,position,rows,reset,setSelected,setZoom,updateCueText};
 }

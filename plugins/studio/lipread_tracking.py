@@ -176,6 +176,30 @@ def audio_activity(audio):
     return rms / max(.0001, float(np.percentile(rms, 80))*.12)
 
 
+def visual_activity(crops, track, openings_seq):
+    """Compute per-frame (40 ms) mouth pixel + landmark velocity; mask missing faces."""
+    if len(crops) < 2:
+        return np.array([])
+    center_crop = crops[:, 30:58, 20:68]
+    activity = np.mean(np.abs(np.diff(center_crop.astype(np.int16), axis=0)), axis=tuple(range(1, center_crop.ndim)))
+    if not len(activity):
+        return activity
+    activity = activity / max(1.0, float(np.percentile(activity, 75)) * 0.45)
+    if len(openings_seq) == len(crops):
+        diffs = np.array([
+            0.0 if (openings_seq[i] is None or openings_seq[i + 1] is None)
+            else abs(openings_seq[i + 1] - openings_seq[i])
+            for i in range(len(openings_seq) - 1)
+        ], dtype=float)
+        valid_diffs = diffs[diffs > 0]
+        if len(valid_diffs):
+            open_act = diffs / max(0.004, float(np.percentile(valid_diffs, 75)) * 0.45)
+            activity = np.maximum(activity, open_act)
+    if len(track) == len(crops):
+        activity[[box is None for box in track[1:]]] = np.inf
+    return activity
+
+
 def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
         read_audio=None, decode_whisper=None, load_whisper=None):
     start = perf_counter()
@@ -259,23 +283,7 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
         crops = np.concatenate([entry[0] for entry in tracked]) if total > 1 else tracked[0][0]
         if total > 1 and mode == "lip" and all(entry[2].get("low_motion") for entry in tracked):
             raise ValueError("Too little visible mouth movement to estimate speech.")
-        # Frame-to-frame changes in the aligned central mouth region. Ignore gaps.
-        center = crops[:, 30:58, 20:68]
-        activity = np.mean(np.abs(np.diff(center.astype(np.int16),axis=0)), axis=tuple(range(1,center.ndim)))
-        if len(activity):
-            activity = activity / max(1., float(np.percentile(activity,75))*.45)
-            if len(openings_seq) == len(crops):
-                diffs = np.array([
-                    0.0 if (openings_seq[i] is None or openings_seq[i + 1] is None)
-                    else abs(openings_seq[i + 1] - openings_seq[i])
-                    for i in range(len(openings_seq) - 1)
-                ], dtype=float)
-                valid_diffs = diffs[diffs > 0]
-                if len(valid_diffs):
-                    open_act = diffs / max(0.004, float(np.percentile(valid_diffs, 75)) * 0.45)
-                    activity = np.maximum(activity, open_act)
-            if len(track) == len(crops):
-                activity[[box is None for box in track[1:]]] = np.inf
+        activity = visual_activity(crops, track, openings_seq)
         low_motion = any(entry[2].get("low_motion") for entry in tracked)
         del tracked
     if audio is not None:
@@ -287,13 +295,19 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
     cues = []
     all_warnings = skipped.copy()
     loaded = None
+    prev_chunk_text = ""
+    prev_chunk_end = None
     for idx, (a,b,left,right) in enumerate(ranges):
+        if prev_chunk_end is not None and a > prev_chunk_end:
+            prev_chunk_text = ""
         warnings = []
         words = None
         if audio is not None:
             segment = audio[(left-first_ms)*16:(right-first_ms)*16]
             if not len(segment) or (total > 1 and np.max(np.abs(segment)) < 1e-5):
                 all_warnings.append("Skipped a silent or empty audio range.")
+                prev_chunk_text = ""
+                prev_chunk_end = None
                 continue
             if loaded is None and load_whisper is not None:
                 emit(stage=_chunk_label(idx,total,"Loading Whisper"))
@@ -319,18 +333,21 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
                 track = chunk.get("track", [])
                 openings_seq = chunk.get("openings", [])
                 first_ms = a
+                activity = visual_activity(crops, track, openings_seq)
             start_frame = round((left-first_ms)/40)
             end_frame = min(start_frame+400, round((right-first_ms)/40))
             with torch.inference_mode():
                 text, *alternatives = decode_candidates(torch, *loaded, crops[start_frame:end_frame], device)
-        if left < a:
-            previous = cues[-1]["estimated_transcript"]
+        raw_chunk_text = text
+        if left < a and prev_chunk_text:
             before_count = len(text.split())
-            text = remove_overlap(previous, text)
+            text = remove_overlap(prev_chunk_text, text)
             removed = before_count - len(text.split())
-            alternatives = [remove_overlap(previous, alt) for alt in alternatives]
+            alternatives = [remove_overlap(prev_chunk_text, alt) for alt in alternatives]
             if words is not None and removed > 0:
                 words = words[removed:]
+        prev_chunk_text = raw_chunk_text
+        prev_chunk_end = b
         if words is not None:
             shifted_words = [
                 {"text": w["text"], "start_ms": left + int(w["start_ms"]), "end_ms": left + int(w["end_ms"])}

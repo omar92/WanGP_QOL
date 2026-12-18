@@ -22,6 +22,32 @@ _PHRASE_STARTERS = {
     "please", "well", "now", "however", "therefore",
     "و", "لكن", "ثم", "أو", "أم", "إذا", "عندما", "لأن", "حيث", "بينما", "حتى",
 }
+_CLAUSE_STARTERS = _PHRASE_STARTERS | {
+    "i", "you", "he", "she", "it", "we", "they", "there", "here",
+    "what", "why", "how",
+    "i'm", "you're", "he's", "she's", "it's", "we're", "they're",
+    "i'll", "you'll", "we'll", "they'll", "i've", "you've", "we've", "they've",
+    "أنا", "أنت", "هو", "هي", "نحن", "هم", "ماذا", "لماذا", "كيف", "أين", "متى", "هل",
+}
+_SUBJECT_PRONOUNS = {"i", "you", "he", "she", "it", "we", "they", "there", "here", "what", "who"}
+_TAG_AUXILIARIES = {
+    "don't", "doesn't", "didn't", "won't", "wouldn't", "can't", "couldn't", "shouldn't",
+    "isn't", "aren't", "wasn't", "weren't", "haven't", "hasn't", "hadn't",
+}
+_TIGHT_PRE = {
+    "a", "an", "the", "my", "your", "his", "her", "its", "our", "their",
+    "some", "any", "no", "every", "each", "one", "two", "three", "another", "such",
+    "in", "on", "at", "to", "for", "of", "with", "from", "by", "about",
+    "into", "onto", "upon", "over", "under", "through", "between", "against",
+    "without", "during", "before", "after", "like", "around", "near",
+    "is", "are", "was", "were", "be", "been", "being", "am",
+    "do", "does", "did", "have", "has", "had",
+    "will", "would", "can", "could", "shall", "should", "may", "might", "must",
+    "i'm", "you're", "he's", "she's", "it's", "we're", "they're",
+    "gonna", "wanna", "gotta", "not",
+    "في", "من", "إلى", "على", "عن", "مع", "أن", "إن", "لا", "لم", "لن", "قد", "سوف",
+    "هذا", "هذه", "ذلك", "تلك", "كل", "بعض", "أي",
+} | _TAG_AUXILIARIES | _SUBJECT_PRONOUNS
 
 
 def _cfg(config: dict | None) -> dict:
@@ -33,16 +59,26 @@ def _cfg(config: dict | None) -> dict:
 
 
 def _strip_punct(word: str) -> str:
-    return re.sub(r"^[^\w\u0600-\u06FF]+|[^\w\u0600-\u06FF]+$", "", word).casefold()
+    return re.sub(r"^[^\w\u0600-\u06FF']+|[^\w\u0600-\u06FF']+$", "", word).casefold()
 
 
 def _boundary_bonus(prev_word: str, next_word: str) -> float:
     if _SENTENCE_END.search(prev_word):
-        return 3.0
+        return 3.5
     if _CLAUSE_END.search(prev_word):
+        return 2.0
+    p = _strip_punct(prev_word)
+    n = _strip_punct(next_word)
+    if n in _TAG_AUXILIARIES and p not in _SUBJECT_PRONOUNS:
         return 1.6
-    if _strip_punct(next_word) in _PHRASE_STARTERS:
-        return 0.8
+    if p in _TIGHT_PRE:
+        # Don't split determiners, prepositions, or auxiliaries from their following word,
+        # unless a conjunction starts a new phrase after a pronoun/aux.
+        if n in _PHRASE_STARTERS and p in _SUBJECT_PRONOUNS:
+            return 0.4
+        return -2.4
+    if n in _CLAUSE_STARTERS:
+        return 1.8
     return 0.0
 
 
@@ -383,16 +419,22 @@ def segment_from_activity(
 
     splits.sort(key=lambda item: item[0])
 
-    # Recursively subdivide any remaining overlong segment (> max_ms or > max_chars or sentence boundary).
+    # Recursively subdivide any remaining overlong segment (> max_ms, > max_chars,
+    # sentence boundary, or > pref_max_ms with a strong clause boundary).
     def build_segments(w_lo: int, w_hi: int, t_lo: int, t_hi: int, t_source: str) -> list[dict]:
         seg_words = words[w_lo:w_hi]
         seg_text = " ".join(seg_words)
         seg_dur = t_hi - t_lo
+        has_sentence_break = any(_SENTENCE_END.search(seg_words[k]) for k in range(len(seg_words) - 1))
+        has_clause_break = seg_dur > cfg["pref_max_ms"] and any(
+            _boundary_bonus(seg_words[k], seg_words[k + 1]) >= 1.5
+            for k in range(len(seg_words) - 1)
+        )
         if (
             len(seg_words) <= 3
             or seg_dur < cfg["min_ms"] * 2
             or (seg_dur <= cfg["max_ms"] and len(seg_text) <= cfg["max_chars"]
-                and not any(_SENTENCE_END.search(seg_words[k]) for k in range(len(seg_words) - 1)))
+                and not has_sentence_break and not has_clause_break)
         ):
             return [{"start_ms": t_lo, "end_ms": t_hi, "text": seg_text, "timing_source": t_source}]
 
@@ -407,7 +449,9 @@ def segment_from_activity(
             if d1 < cfg["min_ms"] or d2 < cfg["min_ms"]:
                 continue
             bonus = _boundary_bonus(words[wi - 1], words[wi])
-            balance = 1.0 - abs(frac - 0.5) * 1.4
+            if has_clause_break and seg_dur <= cfg["max_ms"] and len(seg_text) <= cfg["max_chars"] and bonus < 1.5:
+                continue
+            balance = 1.0 - abs(frac - 0.5) * 1.2
             score = bonus + balance
             if score > best_score:
                 best_score = score

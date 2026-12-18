@@ -13,6 +13,7 @@ import threading
 import uuid
 
 from . import lipread
+from .lipread_dub import MAX_DUB_CUES
 
 WORKER = str(Path(lipread.__file__).resolve())
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -63,6 +64,7 @@ def readiness():
         min_ms=lipread.MIN_MS,
         max_ms=lipread.RANGE_MAX_MS,
         chunk_ms=lipread.CHUNK_MAX_MS,
+        max_dub_cues=MAX_DUB_CUES,
         modes={
             "lip": {
                 "label": "Lip motion only",
