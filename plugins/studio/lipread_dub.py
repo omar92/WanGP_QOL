@@ -25,10 +25,13 @@ def _format_srt_ts(ms: int) -> str:
     return f"{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}"
 
 
-def format_srt(cues: list[dict]) -> str:
+def format_srt(cues: list[dict], speaker_names: dict[str, str] | None = None) -> str:
     blocks = []
     for idx, cue in enumerate(cues, 1):
         text = str(cue["text"]).strip().replace("\r\n", "\n")
+        sid = cue.get("speaker_id")
+        if speaker_names and sid and sid in speaker_names:
+            text = f"{speaker_names[sid]}: {text}"
         blocks.append(f"{idx}\n{_format_srt_ts(cue['start_ms'])} --> {_format_srt_ts(cue['end_ms'])}\n{text}")
     return "\n\n".join(blocks) + "\n"
 
@@ -68,7 +71,7 @@ def _run_mix_batch(
     mix_inputs = "".join(labels)
     filter_graph = ";".join([
         *chains,
-        f"{mix_inputs}amix=inputs={len(inputs)}:duration=longest:normalize=0,apad[out]",
+        f"{mix_inputs}amix=inputs={len(inputs)}:duration=longest:normalize=0,apad,alimiter=limit=0.97:level=0:latency=1[out]",
     ])
     # Inline -filter_complex with bounded 24-cue batches works across older and
     # newer ffmpeg builds (unlike -filter_complex_script / -/filter_complex)

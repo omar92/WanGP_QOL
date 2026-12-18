@@ -1566,24 +1566,54 @@ class StudioService:
         details = inspect_video(source, spec["revision"], source.stat().st_size)
         codec = details["video"].get("codec_name")
 
-        cues = sorted(spec.get("cues") or [], key=lambda c: c["start_ms"])
+        cues = sorted(spec.get("cues") or [], key=lambda c: (int(c["start_ms"]), int(c["end_ms"])))
         if not cues:
             raise ValueError("Provide at least one subtitle cue to dub.")
         if len(cues) > MAX_DUB_CUES:
             raise ValueError(f"Dubbing supports at most {MAX_DUB_CUES} subtitles (received {len(cues)}).")
-        prev_end = 0
+
+        raw_speakers = spec.get("speakers") or []
+        speaker_map: dict[str, dict[str, Any]] = {}
+        for spk in raw_speakers:
+            sid = str(spk.get("id") or "").strip()
+            sname = str(spk.get("name") or "").strip()
+            if not sid or not sname:
+                raise ValueError("Each speaker needs a valid ID and name.")
+            if sid in speaker_map:
+                raise ValueError(f"Duplicate speaker ID '{sid}'.")
+            spk_guide = spk.get("audio_guide")
+            if spk_guide:
+                try:
+                    guide_path = self.resolve_safe_file(spk_guide)
+                except Exception:
+                    raise ValueError(f"Voice reference for {sname} is missing or invalid. Re-upload or clear it.") from None
+                if _kind_from_suffix(guide_path) != "audio":
+                    raise ValueError(f"Voice reference for {sname} must be an audio file.")
+            speaker_map[sid] = {
+                "id": sid,
+                "name": sname,
+                "audio_guide": spk_guide or None,
+                "muted": bool(spk.get("muted", False)),
+            }
+
+        prev_end_by_speaker: dict[str | None, int] = {}
         for cue in cues:
             start_ms, end_ms = int(cue["start_ms"]), int(cue["end_ms"])
             text = str(cue.get("text") or "").strip()
+            sid = cue.get("speaker_id")
+            if sid is not None and sid not in speaker_map:
+                raise ValueError(f"Unknown speaker ID '{sid}'.")
+            prev_end = prev_end_by_speaker.get(sid, 0)
             if start_ms < prev_end or end_ms <= start_ms or end_ms > duration_ms or not text:
-                raise ValueError("Check cue timestamps, overlaps, and empty text before dubbing.")
-            prev_end = end_ms
+                raise ValueError("Check cue timestamps, same-speaker overlaps, and empty text before dubbing.")
+            prev_end_by_speaker[sid] = end_ms
 
         mix_mode = spec.get("mix_mode", "replace")
         if mix_mode == "mix" and not has_audio:
             raise ValueError("Mixing requires an original audio track.")
         original_volume = int(spec.get("original_volume", 20))
         attach_subtitles = bool(spec.get("attach_subtitles", True))
+        include_speaker_labels = bool(spec.get("include_speaker_labels", False))
         model_type = str(spec["model_type"])
         model_def = session.get_model_def(model_type)
         if model_def is None or _classify_media_type(model_def, model_def.get("metadata") or {}) != "speech":
@@ -1591,22 +1621,46 @@ class StudioService:
 
         audio_guide = spec.get("audio_guide")
         if audio_guide:
-            guide_path = self.resolve_safe_file(audio_guide)
+            try:
+                guide_path = self.resolve_safe_file(audio_guide)
+            except Exception:
+                raise ValueError("Voice reference is missing or invalid. Re-upload or clear it.") from None
             if _kind_from_suffix(guide_path) != "audio":
                 raise ValueError("Voice reference must be an audio file.")
-        task_name = "Voice reference" if audio_guide else "Text to speech"
+
+        active_cues = [
+            cue for cue in cues
+            if not (cue.get("speaker_id") and speaker_map[cue["speaker_id"]]["muted"])
+        ]
+        if not active_cues:
+            raise ValueError("All subtitles are muted. Unmute at least one speaker to dub.")
+
+        def cue_voice_for(cue: dict[str, Any]) -> str | None:
+            sid = cue.get("speaker_id")
+            if sid and sid in speaker_map:
+                return speaker_map[sid]["audio_guide"]
+            return audio_guide or None
+
         seed_val = spec.get("seed")
         seed = int(seed_val if seed_val is not None else -1)
 
-        # Validate Speech settings upfront before queueing.
-        base_payload = {
-            "model_type": model_type,
-            "task_name": task_name,
-            "prompt": cues[0]["text"].strip(),
-            "seed": seed,
-            "attachments": {"audio_guide": audio_guide} if audio_guide else {},
-        }
-        self._prepare_settings(session, base_payload, write_temp_media=False)
+        # Validate Speech settings upfront for every distinct voice configuration before queueing.
+        checked_guides: set[str | None] = set()
+        for cue in active_cues:
+            cue_guide = cue_voice_for(cue)
+            if cue_guide in checked_guides:
+                continue
+            checked_guides.add(cue_guide)
+            probe_payload = {
+                "model_type": model_type,
+                "task_name": "Voice reference" if cue_guide else "Text to speech",
+                "prompt": cue["text"].strip(),
+                "seed": seed,
+                "attachments": {"audio_guide": cue_guide} if cue_guide else {},
+            }
+            self._prepare_settings(session, probe_payload, write_temp_media=False)
+
+        speaker_names = {sid: info_s["name"] for sid, info_s in speaker_map.items()}
         ffmpeg = self._ffmpeg_bin()
         job_holder: list[str] = []
 
@@ -1629,15 +1683,20 @@ class StudioService:
             with TemporaryDirectory(dir=work_root, prefix="dub-") as tmp_dir:
                 tmp_path = Path(tmp_dir)
                 cue_files: list[tuple[dict, Path]] = []
-                for idx, cue in enumerate(cues):
+                for idx, cue in enumerate(active_cues):
                     if stop.is_set():
                         raise InterruptedError("Cancelled")
-                    set_status(int((idx / max(1, len(cues))) * 75), f"Synthesizing cue {idx + 1}/{len(cues)}")
+                    set_status(int((idx / max(1, len(active_cues))) * 75), f"Synthesizing cue {idx + 1}/{len(active_cues)}")
                     prefix = f"studioDub_{job_id}_{idx:03d}"
                     cue_artifacts: list[Path] = []
-                    cue_payload = {**base_payload, "prompt": cue["text"].strip()}
-                    if seed >= 0:
-                        cue_payload["seed"] = seed + idx
+                    cue_guide = cue_voice_for(cue)
+                    cue_payload = {
+                        "model_type": model_type,
+                        "task_name": "Voice reference" if cue_guide else "Text to speech",
+                        "prompt": cue["text"].strip(),
+                        "seed": seed + idx if seed >= 0 else seed,
+                        "attachments": {"audio_guide": cue_guide} if cue_guide else {},
+                    }
                     try:
                         settings, _, _ = self._prepare_settings(
                             session, cue_payload, write_temp_media=True, temp_artifacts=cue_artifacts,
@@ -1693,7 +1752,10 @@ class StudioService:
                 srt_path = None
                 if attach_subtitles:
                     srt_path = tmp_path / "subtitles.srt"
-                    srt_path.write_text(format_srt(cues), encoding="utf-8")
+                    srt_path.write_text(
+                        format_srt(active_cues, speaker_names if include_speaker_labels else None),
+                        encoding="utf-8",
+                    )
 
                 set_status(90, "Muxing dubbed video")
                 staged_mp4 = tmp_path / f"Dubbed-{source.stem[:60]}-{uuid.uuid4().hex[:8]}.mp4"
@@ -1708,11 +1770,12 @@ class StudioService:
                 publish_file(staged_mp4, destination)
                 return destination
 
+        first_guide = cue_voice_for(active_cues[0]) or audio_guide
         links = {
             "video_source": spec["path"],
             "task": "Lip dubbing",
             "dub_model": model_type,
-            **({"audio_guide": audio_guide} if audio_guide else {}),
+            **({"audio_guide": first_guide} if first_guide else {}),
         }
         job_id = uuid.uuid4().hex
         job_holder.append(job_id)
@@ -1722,7 +1785,7 @@ class StudioService:
             model_type=model_type,
             model_name=str(model_def.get("name") or model_type),
             task_name="Dub video",
-            prompt=cues[0]["text"].strip()[:200],
+            prompt=active_cues[0]["text"].strip()[:200],
             edit_source=spec["path"],
             status="running",
             phase="render",

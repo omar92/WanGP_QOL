@@ -463,6 +463,129 @@ class LipReadTests(TestCase):
             with self.assertRaises(InsufficientFaceCoverage):
                 analyze(end_ms=8000)
 
+    def test_lip_reading_auto_splits_and_pauses_on_multi_face_shots(self):
+        import types
+        import numpy as np
+        from plugins.studio import lipread
+        from plugins.studio.lipread_tracking import (
+            MultipleFacesDetected,
+            run as run_worker,
+            usable_single_face_spans,
+        )
+
+        fake_lm = np.zeros((478, 2), dtype=float)
+        fake_lm[61] = [200.0, 220.0]
+        fake_lm[291] = [260.0, 220.0]
+        fake_lm[13] = [230.0, 215.0]
+        fake_lm[14] = [230.0, 230.0]
+        fake_lm[33] = [210.0, 190.0]
+        fake_lm[133] = [220.0, 190.0]
+        fake_lm[362] = [245.0, 190.0]
+        fake_lm[263] = [255.0, 190.0]
+        fake_lm[98] = [225.0, 205.0]
+        fake_lm[2] = [230.0, 205.0]
+        fake_lm[327] = [235.0, 205.0]
+        f1 = fake_lm
+        f2 = fake_lm + 200.0
+        # Timeline (100 frames = 4.000s starting at 1000ms):
+        # 0..29 (30f): 1 face
+        # 30..32 (3f = 0.12s): 2 faces -> must split!
+        # 33..69 (37f): 1 face (with 1-frame glitch at 50)
+        # 70..75 (6f): 0 faces -> must split!
+        # 76..99 (24f): 1 face
+        detections = (
+            [[f1]] * 30
+            + [[f1, f2]] * 3
+            + [[f1]] * 17 + [[]] + [[f1]] * 19
+            + [[]] * 6
+            + [[f1]] * 24
+        )
+        spans, skipped = usable_single_face_spans(detections, 1000)
+        self.assertEqual(spans, [(0, 30), (33, 70), (76, 100)])
+        self.assertEqual(skipped, [
+            (1000 + 30 * 40, 1000 + 33 * 40, "multiple faces"),
+            (1000 + 70 * 40, 1000 + 76 * 40, "no clear face"),
+        ])
+
+        # Case 1: Audio + tracking (audiovisual) handles multi-face cut without failing; pauses tracking over bad frames.
+        with patch("plugins.studio.lipread.read_frames", return_value=np.zeros((100, 640, 640, 3), dtype=np.uint8)), \
+             patch("plugins.studio.lipread_tracking.detect", return_value=detections), \
+             patch("plugins.studio.lipread.check_motion"), \
+             patch("plugins.studio.lipread_tracking.emit") as events:
+            run_worker(
+                Path("podcast.mp4"),
+                {"mode": "audiovisual", "start_ms": 1000, "end_ms": 5000, "display": [640, 640], "language": "en"},
+                lipread.read_frames,
+                lipread.mouth_frames,
+                lambda *_: (),
+                lambda *_: ["unused"],
+                read_audio=lambda *_: np.ones(16000 * 4, dtype=np.float32) * 0.2,
+                decode_whisper=lambda *args, **kw: ("Speaker one then two.", ["Alt"], None),
+                load_whisper=lambda *_: "wh",
+            )
+            av_res = events.call_args.kwargs["result"]
+            self.assertIn("Speaker one then two.", av_res["estimated_transcript"])
+            self.assertTrue(any("Face tracking paused during 2.200–2.320 s (multiple faces)" in w for w in av_res["warnings"]))
+            self.assertEqual(len(av_res["cues"][0]["track"]), 100)
+            self.assertIsNotNone(av_res["cues"][0]["track"][10])
+            self.assertIsNone(av_res["cues"][0]["track"][31])
+
+        # Case 2: Lip motion (lip) splits around the multi-face and no-face gaps and decodes all clean segments!
+        seen_crop_lens = []
+
+        def fake_decode(_torch, _model, _tokens, crops, _dev):
+            seen_crop_lens.append(len(crops))
+            return [f"Seg {len(seen_crop_lens)}"]
+
+        vp_mod = types.ModuleType("preparation.detectors.mediapipe.video_process")
+        vp_mod.VideoProcess = lambda: (lambda fr, _pts: np.zeros((len(fr), 96, 96, 3), dtype=np.uint8))
+        prep_mod = types.ModuleType("preparation")
+        det_mod = types.ModuleType("preparation.detectors")
+        mp_mod = types.ModuleType("preparation.detectors.mediapipe")
+        fake_pkgs = {
+            "preparation": prep_mod,
+            "preparation.detectors": det_mod,
+            "preparation.detectors.mediapipe": mp_mod,
+            "preparation.detectors.mediapipe.video_process": vp_mod,
+        }
+
+        with patch.dict("sys.modules", fake_pkgs), \
+             patch("plugins.studio.lipread.read_frames", return_value=np.zeros((100, 640, 640, 3), dtype=np.uint8)), \
+             patch("plugins.studio.lipread_tracking.detect", return_value=detections), \
+             patch("plugins.studio.lipread.check_motion"), \
+             patch("plugins.studio.lipread_tracking.emit") as events:
+            run_worker(
+                Path("podcast.mp4"),
+                {"mode": "lip", "start_ms": 1000, "end_ms": 5000, "display": [640, 640]},
+                lipread.read_frames,
+                lipread.mouth_frames,
+                lambda *_: ("m", "t"),
+                fake_decode,
+            )
+            lip_res = events.call_args.kwargs["result"]
+            self.assertEqual(seen_crop_lens, [30, 37, 24])
+            self.assertEqual([(c["start_ms"], c["end_ms"]) for c in lip_res["cues"]], [
+                (1000, 2200),
+                (2320, 3800),
+                (4040, 5000),
+            ])
+            self.assertTrue(any("Skipped 2.200–2.320 s (multiple faces)" in w for w in lip_res["warnings"]))
+
+        # Case 3: Pure multi-face range with no usable >=520ms single-face span still raises MultipleFacesDetected.
+        all_multi = [[f1, f2]] * 40
+        with patch.dict("sys.modules", fake_pkgs), \
+             patch("plugins.studio.lipread.read_frames", return_value=np.zeros((40, 640, 640, 3), dtype=np.uint8)), \
+             patch("plugins.studio.lipread_tracking.detect", return_value=all_multi):
+            with self.assertRaises(MultipleFacesDetected):
+                run_worker(
+                    Path("two.mp4"),
+                    {"mode": "lip", "start_ms": 0, "end_ms": 1600, "display": [640, 640]},
+                    lipread.read_frames,
+                    lipread.mouth_frames,
+                    lambda *_: ("m", "t"),
+                    fake_decode,
+                )
+
     def test_lip_reading_dubbing_timeline_and_api(self):
         import shutil
         import wave
@@ -567,6 +690,200 @@ class LipReadTests(TestCase):
             self.assertEqual(result.parent, root)
             self.assertIn(result.name, [item["path"] for item in service.list_gallery()])
             self.assertEqual(service._read_sources(result)["video_source"], upload["path"])
+
+    def test_lip_reading_multi_speaker_dubbing_and_validation(self):
+        import shutil
+        import time
+        import wave
+        import numpy as np
+        from threading import Event
+        from types import SimpleNamespace
+        from PIL import Image
+        from plugins.studio.lipread_dub import build_dub_timeline, format_srt
+        from plugins.studio.tests.test_studio_ui import encode_video
+
+        ffmpeg = shutil.which("ffmpeg")
+        self.assertIsNotNone(ffmpeg)
+        srt_labeled = format_srt(
+            [
+                {"start_ms": 0, "end_ms": 1000, "text": "Hello", "speaker_id": "spk-1"},
+                {"start_ms": 500, "end_ms": 1500, "text": "Hi there", "speaker_id": None},
+            ],
+            speaker_names={"spk-1": "Alice"},
+        )
+        self.assertIn("Alice: Hello", srt_labeled)
+        self.assertIn("\nHi there\n", srt_labeled)
+        self.assertNotIn("Unassigned:", srt_labeled)
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            src = root / "scene.mp4"
+            src.write_bytes(encode_video([Image.new("RGB", (128, 96), "teal") for _ in range(24)], 6, lambda: False).video)
+
+            def write_wav(path, sec, freq=220):
+                with wave.open(str(path), "wb") as wav:
+                    wav.setnchannels(1)
+                    wav.setsampwidth(2)
+                    wav.setframerate(16000)
+                    t = np.linspace(0, sec, int(16000 * sec), endpoint=False)
+                    samples = (np.sin(2 * np.pi * freq * t) * 14000).astype(np.int16)
+                    wav.writeframes(samples.tobytes())
+
+            # Test overlapping multi-speaker mix limits peak cleanly (no hard int16 overflow clipping).
+            w1 = root / "s1.wav"
+            w2 = root / "s2.wav"
+            write_wav(w1, 1.0, 220)
+            write_wav(w2, 1.0, 330)
+            mixed_wav = root / "mixed.wav"
+            build_dub_timeline(
+                ffmpeg,
+                [
+                    ({"start_ms": 0, "end_ms": 1000, "text": "A"}, w1),
+                    ({"start_ms": 100, "end_ms": 1100, "text": "B"}, w2),
+                ],
+                2000,
+                mixed_wav,
+                Event(),
+            )
+            self.assertTrue(mixed_wav.is_file())
+            with wave.open(str(mixed_wav), "rb") as wav:
+                pcm = np.frombuffer(wav.readframes(wav.getnframes()), dtype=np.int16)
+                self.assertTrue(np.abs(pcm).max() > 1000)
+
+            upload_vid = service_vid = None
+            session = Mock()
+            speech_meta = dict(
+                model_type="tts_multi",
+                name="Multi Speech",
+                main_output=["audio"],
+                availability={"status": "available"},
+                capabilities={"audio_drive": True},
+            )
+            session.list_model_metadata.return_value = [speech_meta]
+            session.get_model_def.return_value = dict(
+                metadata=speech_meta,
+                no_lora=True,
+                audio_prompt_type_sources={"selection": ["", "A"]},
+            )
+            session.get_default_settings.return_value = {"audio_prompt_type": "", "seed": 5}
+            session.get_model_settings.return_value = {"settings": []}
+            session.merge_settings_with_defaults.side_effect = lambda s: dict(s)
+
+            submitted = []
+
+            def fake_submit(settings):
+                submitted.append(dict(settings))
+                out_w = root / f"{settings['output_filename'].rstrip('_')}.wav"
+                write_wav(out_w, 0.8, 260)
+                h = Mock()
+                h.result.return_value = SimpleNamespace(success=True, generated_files=[str(out_w)], errors=[])
+                return h
+
+            session.submit_task.side_effect = fake_submit
+            service = StudioService(session_override=session, outputs_dir_override=folder)
+            client = TestClient(create_app(service))
+
+            upload_vid = service.upload_attachment("scene.mp4", src.read_bytes())
+            v_alice = root / "alice.wav"
+            v_bob = root / "bob.wav"
+            write_wav(v_alice, 0.5, 180)
+            write_wav(v_bob, 0.5, 440)
+            up_alice = service.upload_attachment("alice.wav", v_alice.read_bytes())
+            up_bob = service.upload_attachment("bob.wav", v_bob.read_bytes())
+
+            # Duplicate speaker IDs -> 400
+            dup = client.post("/api/video/lipread/dub", json={
+                "path": upload_vid["path"], "revision": upload_vid["revision"],
+                "cues": [{"start_ms": 0, "end_ms": 800, "text": "Hi", "speaker_id": "spk-1"}],
+                "speakers": [{"id": "spk-1", "name": "A"}, {"id": "spk-1", "name": "B"}],
+                "model_type": "tts_multi",
+            })
+            self.assertEqual(dup.status_code, 400)
+
+            # Unknown speaker_id -> 400
+            unk = client.post("/api/video/lipread/dub", json={
+                "path": upload_vid["path"], "revision": upload_vid["revision"],
+                "cues": [{"start_ms": 0, "end_ms": 800, "text": "Hi", "speaker_id": "spk-99"}],
+                "speakers": [{"id": "spk-1", "name": "Alice"}],
+                "model_type": "tts_multi",
+            })
+            self.assertEqual(unk.status_code, 400)
+
+            # Same-speaker overlap -> 400
+            same_ov = client.post("/api/video/lipread/dub", json={
+                "path": upload_vid["path"], "revision": upload_vid["revision"],
+                "cues": [
+                    {"start_ms": 0, "end_ms": 1200, "text": "One", "speaker_id": "spk-1"},
+                    {"start_ms": 900, "end_ms": 1800, "text": "Two", "speaker_id": "spk-1"},
+                ],
+                "speakers": [{"id": "spk-1", "name": "Alice"}],
+                "model_type": "tts_multi",
+            })
+            self.assertEqual(same_ov.status_code, 400)
+
+            # Missing/expired speaker voice reference -> 400
+            missing_ref = client.post("/api/video/lipread/dub", json={
+                "path": upload_vid["path"], "revision": upload_vid["revision"],
+                "cues": [{"start_ms": 0, "end_ms": 800, "text": "Hi", "speaker_id": "spk-1"}],
+                "speakers": [{"id": "spk-1", "name": "Alice", "audio_guide": "studio_uploads/deleted.wav"}],
+                "model_type": "tts_multi",
+            })
+            self.assertEqual(missing_ref.status_code, 400)
+            self.assertIn("Alice", missing_ref.text)
+
+            # All speakers muted -> 400
+            all_muted = client.post("/api/video/lipread/dub", json={
+                "path": upload_vid["path"], "revision": upload_vid["revision"],
+                "cues": [{"start_ms": 0, "end_ms": 800, "text": "Hi", "speaker_id": "spk-1"}],
+                "speakers": [{"id": "spk-1", "name": "Alice", "muted": True}],
+                "model_type": "tts_multi",
+            })
+            self.assertEqual(all_muted.status_code, 400)
+
+            # Valid multi-speaker request: Alice + Bob overlapping, Charlie default voice, Dave muted excluded!
+            res = client.post("/api/video/lipread/dub", json={
+                "path": upload_vid["path"], "revision": upload_vid["revision"],
+                "cues": [
+                    {"start_ms": 0, "end_ms": 1200, "text": "Hello from Alice", "speaker_id": "spk-1"},
+                    {"start_ms": 400, "end_ms": 1600, "text": "Bob replies", "speaker_id": "spk-2"},
+                    {"start_ms": 1800, "end_ms": 2600, "text": "Default voice cue", "speaker_id": "spk-3"},
+                    {"start_ms": 2700, "end_ms": 3400, "text": "Muted skipped", "speaker_id": "spk-4"},
+                ],
+                "speakers": [
+                    {"id": "spk-1", "name": "Alice", "audio_guide": up_alice["path"], "muted": False},
+                    {"id": "spk-2", "name": "Bob", "audio_guide": up_bob["path"], "muted": False},
+                    {"id": "spk-3", "name": "Charlie", "audio_guide": None, "muted": False},
+                    {"id": "spk-4", "name": "Dave", "audio_guide": up_bob["path"], "muted": True},
+                ],
+                "model_type": "tts_multi",
+                "mix_mode": "replace",
+                "attach_subtitles": True,
+                "include_speaker_labels": True,
+            })
+            self.assertEqual(res.status_code, 200, res.text)
+            job_id = res.json()["jobs"][0]["id"]
+            for _ in range(100):
+                j = next(item for item in service.list_jobs() if item["id"] == job_id)
+                if j["status"] not in ("queued", "running", "cancelling"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(j["status"], "done", j)
+            self.assertEqual(len(submitted), 3)
+            self.assertEqual([s["prompt"] for s in submitted], ["Hello from Alice", "Bob replies", "Default voice cue"])
+            self.assertEqual(submitted[0].get("audio_guide"), str((root / up_alice["path"]).resolve()))
+            self.assertEqual(submitted[1].get("audio_guide"), str((root / up_bob["path"]).resolve()))
+            self.assertFalse(submitted[2].get("audio_guide"))  # No leakage from Alice/Bob!
+            self.assertTrue(any(f.endswith(".mp4") and "Dubbed-" in f for f in j["outputs"]))
+            self.assertFalse(list(root.glob("studioDub_*")))
+
+            # 600-cue limit still rejects 601 combined cues
+            too_many = client.post("/api/video/lipread/dub", json={
+                "path": upload_vid["path"], "revision": upload_vid["revision"],
+                "cues": [{"start_ms": i * 5, "end_ms": i * 5 + 4, "text": "x", "speaker_id": f"spk-{(i % 2) + 1}"} for i in range(601)],
+                "speakers": [{"id": "spk-1", "name": "Alice"}, {"id": "spk-2", "name": "Bob"}],
+                "model_type": "tts_multi",
+            })
+            self.assertEqual(too_many.status_code, 422)
 
 
 class SubtitleSegmentationTests(TestCase):

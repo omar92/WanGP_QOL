@@ -219,12 +219,19 @@ def check_motion(openings):
 
 
 def single_faces(detections, start_ms=0):
+    try:
+        from .lipread_tracking import MultipleFacesDetected
+    except ImportError:
+        from lipread_tracking import MultipleFacesDetected
+
     # Leave isolated tracker glitches for Auto-AVSR's landmark interpolation.
     streak = 0
     for index, faces in enumerate(detections):
         streak = streak + 1 if len(faces) > 1 else 0
         if streak >= 3:
-            raise ValueError(f"Multiple faces detected near {start_ms/1000 + (index - 2)/25:.2f}s. Crop to one speaker.")
+            raise MultipleFacesDetected(
+                f"Multiple faces detected near {start_ms/1000 + (index - 2)/25:.2f}s. Crop to one speaker."
+            )
         yield faces[0] if len(faces) == 1 else None
 
 
@@ -239,21 +246,13 @@ def read_frames(path, spec=None):
     return frames
 
 
-def mouth_frames(path, spec=None, require_motion=True):
+def _collect_track_metrics(track, spec):
     import numpy as np
-    from preparation.detectors.mediapipe.video_process import VideoProcess
     try:
-        from .lipread_tracking import InsufficientFaceCoverage, box_for, detect, selected_track, transform_box
+        from .lipread_tracking import box_for, transform_box
     except ImportError:
-        from lipread_tracking import InsufficientFaceCoverage, box_for, detect, selected_track, transform_box
+        from lipread_tracking import box_for, transform_box
 
-    frames = read_frames(path, spec)
-    if not 13 <= len(frames) <= 400:
-        raise ValueError("Choose a clip between 0.52 and 16 seconds.")
-    spec = spec or {}
-    detections = detect(frames, spec)
-    track = (selected_track(frames, detections, spec) if spec.get("speaker")
-             else single_faces(detections, spec.get("start_ms", 0)))
     points, openings = [], []
     if "display" in spec:
         spec["track"] = []
@@ -277,7 +276,18 @@ def mouth_frames(path, spec=None, require_motion=True):
                                 landmarks[[362, 263]].mean(0),
                                 landmarks[[98, 2, 327]].mean(0),
                                 landmarks[[61, 291, 13, 14]].mean(0)]))
-    coverage = sum(p is not None for p in points) / len(frames)
+    return points, openings
+
+
+def _build_mouth_crops(frames, track, spec, require_motion=True, run_process=True):
+    import numpy as np
+    try:
+        from .lipread_tracking import InsufficientFaceCoverage
+    except ImportError:
+        from lipread_tracking import InsufficientFaceCoverage
+
+    points, openings = _collect_track_metrics(track, spec)
+    coverage = sum(p is not None for p in points) / max(1, len(frames))
     if coverage >= 0.8:
         try:
             check_motion(openings)
@@ -285,8 +295,85 @@ def mouth_frames(path, spec=None, require_motion=True):
             if require_motion:
                 raise
             spec["low_motion"] = True
-        return VideoProcess()(frames, points)[:, 4:92, 4:92], coverage
+        if run_process:
+            from preparation.detectors.mediapipe.video_process import VideoProcess
+            crops = VideoProcess()(frames, points)[:, 4:92, 4:92]
+        else:
+            crops = np.empty((0, 88, 88, 3), dtype=np.uint8)
+        return crops, coverage
     raise InsufficientFaceCoverage("No consistent face. Use a clear frontal view of one speaker.")
+
+
+def mouth_frames(path, spec=None, require_motion=True):
+    import numpy as np
+    try:
+        from .lipread_tracking import (
+            InsufficientFaceCoverage,
+            MultipleFacesDetected,
+            detect,
+            selected_track,
+            usable_single_face_spans,
+        )
+    except ImportError:
+        from lipread_tracking import (
+            InsufficientFaceCoverage,
+            MultipleFacesDetected,
+            detect,
+            selected_track,
+            usable_single_face_spans,
+        )
+
+    frames = read_frames(path, spec)
+    if not 13 <= len(frames) <= 400:
+        raise ValueError("Choose a clip between 0.52 and 16 seconds.")
+    spec = spec or {}
+    detections = detect(frames, spec)
+    mode = spec.get("mode", "lip")
+    if spec.get("speaker"):
+        track = list(selected_track(frames, detections, spec))
+        return _build_mouth_crops(frames, track, spec, require_motion=require_motion, run_process=(mode == "lip"))
+
+    try:
+        track = list(single_faces(detections, spec.get("start_ms", 0)))
+        return _build_mouth_crops(frames, track, spec, require_motion=require_motion, run_process=(mode == "lip"))
+    except (MultipleFacesDetected, InsufficientFaceCoverage) as exc:
+        if not spec.get("allow_split"):
+            raise
+        start_ms = spec.get("start_ms", 0)
+        end_ms = spec.get("end_ms", start_ms + len(frames) * 40)
+        good_spans, skipped_intervals = usable_single_face_spans(detections, start_ms)
+        spec["skipped_intervals"] = skipped_intervals
+
+        if mode == "audiovisual":
+            # Whisper transcribes the whole soundtrack; pause face tracking during bad shots.
+            track = [faces[0] if len(faces) == 1 else None for faces in detections]
+            points, openings = _collect_track_metrics(track, spec)
+            if len(openings) >= 13:
+                try:
+                    check_motion(openings)
+                except ValueError:
+                    spec["low_motion"] = True
+            return np.empty((0, 88, 88, 3), dtype=np.uint8), sum(p is not None for p in points) / max(1, len(frames))
+
+        if not good_spans:
+            raise exc
+        split_segments = []
+        for f0, f1 in good_spans:
+            sub_start = start_ms + f0 * 40
+            sub_end = min(end_ms, start_ms + f1 * 40)
+            sub_spec = {k: v for k, v in spec.items() if k not in ("track", "openings", "split_segments", "skipped_intervals")}
+            sub_spec.update(start_ms=sub_start, end_ms=sub_end)
+            sub_track = [detections[k][0] if len(detections[k]) == 1 else None for k in range(f0, f1)]
+            try:
+                sub_crops, sub_cov = _build_mouth_crops(frames[f0:f1], sub_track, sub_spec, require_motion=False, run_process=True)
+            except InsufficientFaceCoverage:
+                spec["skipped_intervals"].append((sub_start, sub_end, "no clear face"))
+                continue
+            split_segments.append((sub_start, sub_end, sub_crops, sub_cov, sub_spec))
+        if not split_segments:
+            raise exc
+        spec["split_segments"] = split_segments
+        return np.empty((0, 88, 88, 3), dtype=np.uint8), 0.0
 
 
 def load_model(torch, device):

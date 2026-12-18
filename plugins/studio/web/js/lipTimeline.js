@@ -4,7 +4,8 @@ export function createTimeline(el, video, {read, commit, seek, play, limit, onSe
   const track = el('track'), lane = el('clips'), wave = el('wave');
   const scrollWrap = el('lanes-scroll'), lanesInner = el('lanes-inner');
   const ctx = wave.getContext('2d');
-  let duration = 0, drag, clipDrag, request, cues = [], active, lastTime, selectedId = null, zoom = 1;
+  let duration = 0, drag, clipDrag, request, cues = [], speakers = [], timelineOpts = {}, activeKey = '', lastTime, selectedId = null, zoom = 1;
+  const collapsed = new Set();
   const clamp = (n,min,max) => Math.max(min,Math.min(max,n));
   const percent = t => clamp(t / duration,0,1)*100 + '%';
   const clock = t => Math.floor(t/60000)+':'+String(Math.floor(t/1000)%60).padStart(2,'0');
@@ -123,19 +124,61 @@ export function createTimeline(el, video, {read, commit, seek, play, limit, onSe
       el('selection').style.width=percent(b-a);
     }
   }
+  function clipNodes() {
+    return Array.from(lane.querySelectorAll('.lr-clip'));
+  }
   function clipNode(id) {
-    return Array.from(lane.children).find(n => n.dataset.cueId === id) || null;
+    return clipNodes().find(n => n.dataset.cueId === id) || null;
   }
   function focusCue(id) {
-    const node = clipNode(id) || clipNode(selectedId) || lane.firstElementChild;
+    const nodes = clipNodes();
+    const node = nodes.find(n => n.dataset.cueId === id)
+      || nodes.find(n => n.dataset.cueId === selectedId)
+      || nodes[0]
+      || null;
     if (node) node.focus({preventScroll: true});
   }
   function setSelected(id) {
     selectedId = id;
-    Array.from(lane.children).forEach(node => {
+    clipNodes().forEach(node => {
       const sel = node.dataset.cueId === selectedId;
       node.setAttribute('aria-selected', sel ? 'true' : 'false');
     });
+  }
+  function speakerInfoFor(cue) {
+    if (!cue?.speaker_id) return {id: null, name: 'Unassigned', color: '#94a3b8'};
+    return speakers.find(s => s.id === cue.speaker_id) || {id: cue.speaker_id, name: 'Unassigned', color: '#94a3b8'};
+  }
+  function renderCaption(activeRows) {
+    const cap = el('caption');
+    const show = el('cc').getAttribute('aria-pressed') === 'true';
+    cap.replaceChildren();
+    if (!activeRows.length) {
+      cap.hidden = true;
+      return;
+    }
+    const useNames = !!timelineOpts.showCaptionNames && (speakers.length > 1 || cues.some(c => !c.speaker_id));
+    if (activeRows.length === 1 && !useNames) {
+      cap.textContent = activeRows[0].text || '';
+    } else {
+      for (const row of activeRows) {
+        const line = document.createElement('div');
+        line.className = 'lr-cap-line';
+        if (useNames) {
+          const spk = speakerInfoFor(row);
+          const tag = document.createElement('strong');
+          tag.className = 'lr-cap-name';
+          tag.style.color = spk.color;
+          tag.textContent = spk.name + ': ';
+          line.append(tag);
+        }
+        const span = document.createElement('span');
+        span.textContent = row.text || '';
+        line.append(span);
+        cap.append(line);
+      }
+    }
+    cap.hidden = !show;
   }
   function position() {
     if (!duration) return;
@@ -144,25 +187,32 @@ export function createTimeline(el, video, {read, commit, seek, play, limit, onSe
     lastTime=t;
     el('head').style.left=percent(t);
     el('clock').textContent=clock(t)+'.'+String(t%1000).padStart(3,'0')+' / '+clock(duration)+'.'+String(duration%1000).padStart(3,'0');
-    const row=cues.find(c=>c.start_ms<=t && t<c.end_ms);
-    if (row===active) return;
-    active=row;
-    const activeId = row?.id || null;
-    el('caption').textContent=row?.text || '';
-    el('caption').hidden=!row || el('cc').getAttribute('aria-pressed')!=='true';
-    Array.from(lane.children).forEach(node => {
-      node.setAttribute('aria-current', activeId && node.dataset.cueId === activeId ? 'true' : 'false');
+    const activeRows = cues.filter(c => c.start_ms <= t && t < c.end_ms);
+    const nextKey = activeRows.map(r => r.id).join(',');
+    if (nextKey === activeKey) return;
+    activeKey = nextKey;
+    const activeIds = new Set(activeRows.map(r => r.id));
+    renderCaption(activeRows);
+    clipNodes().forEach(node => {
+      node.setAttribute('aria-current', activeIds.has(node.dataset.cueId) ? 'true' : 'false');
     });
+    let scrolled = false;
     Array.from(el('rows').children).forEach(rowNode => {
-      const playing = Boolean(activeId && rowNode.dataset.cueId === activeId);
+      const playing = activeIds.has(rowNode.dataset.cueId);
       rowNode.classList.toggle('lr-current', playing);
-      if (playing && !['TEXTAREA','INPUT'].includes(document.activeElement?.tagName)) {
+      if (playing && !scrolled && !['TEXTAREA','INPUT'].includes(document.activeElement?.tagName)) {
+        scrolled = true;
         rowNode.scrollIntoView({block:'nearest',behavior:'smooth'});
       }
     });
   }
-  function clipBounds(idx) {
-    return [idx > 0 ? cues[idx - 1].end_ms : 0, idx < cues.length - 1 ? cues[idx + 1].start_ms : duration];
+  function clipBounds(cueId) {
+    const target = cues.find(c => c.id === cueId);
+    const sid = target?.speaker_id || null;
+    const sameLane = cues.filter(c => (c.speaker_id || null) === sid).sort((a, b) => a.start_ms - b.start_ms);
+    const idx = sameLane.findIndex(c => c.id === cueId);
+    if (idx < 0) return [0, duration];
+    return [idx > 0 ? sameLane[idx - 1].end_ms : 0, idx < sameLane.length - 1 ? sameLane[idx + 1].start_ms : duration];
   }
   function updateCueBounds(id, startMs, endMs) {
     const curIdx = cues.findIndex(c => c.id === id);
@@ -173,151 +223,224 @@ export function createTimeline(el, video, {read, commit, seek, play, limit, onSe
     if (node) {
       node.style.left = percent(startMs);
       node.style.width = percent(endMs - startMs);
-      node.title = `${clockMs(startMs)} – ${clockMs(endMs)} · ${cues[curIdx].text}`;
+      const spk = speakerInfoFor(cues[curIdx]);
+      const prefix = speakers.length > 1 || !cues[curIdx].speaker_id ? `${spk.name} · ` : '';
+      node.title = `${prefix}${clockMs(startMs)} – ${clockMs(endMs)} · ${cues[curIdx].text}`;
     }
     lastTime = null;
+    activeKey = '';
     position();
   }
-  function rows(items, selId=selectedId) {
-    const focusedClipId = document.activeElement?.closest?.('#lip-clips .lr-clip')?.dataset?.cueId || null;
-    const prevScrollLeft = scrollWrap.scrollLeft;
-    cues=items;
-    selectedId=selId;
-    lane.replaceChildren();
-    active=null; lastTime=null;
-    if (!duration) return;
-    cues.forEach(cue => {
-      const cueId = cue.id;
-      const box = document.createElement('div');
-      box.className = 'lr-clip';
-      box.dataset.cueId = cueId;
-      box.tabIndex = 0;
-      box.setAttribute('role', 'option');
-      box.setAttribute('aria-selected', cueId === selectedId ? 'true' : 'false');
-      box.title = `${clockMs(cue.start_ms)} – ${clockMs(cue.end_ms)} · ${cue.text}`;
-      box.style.left = percent(cue.start_ms);
-      box.style.width = percent(cue.end_ms - cue.start_ms);
+  function buildClipBox(cue, useMultiColor) {
+    const cueId = cue.id;
+    const box = document.createElement('div');
+    box.className = 'lr-clip';
+    box.dataset.cueId = cueId;
+    box.tabIndex = 0;
+    box.setAttribute('role', 'option');
+    box.setAttribute('aria-selected', cueId === selectedId ? 'true' : 'false');
+    const spk = speakerInfoFor(cue);
+    if (useMultiColor) box.style.setProperty('--cue', spk.color);
+    const prefix = useMultiColor ? `${spk.name} · ` : '';
+    box.title = `${prefix}${clockMs(cue.start_ms)} – ${clockMs(cue.end_ms)} · ${cue.text}`;
+    box.style.left = percent(cue.start_ms);
+    box.style.width = percent(cue.end_ms - cue.start_ms);
 
-      const leftH = document.createElement('span');
-      leftH.className = 'lr-clip-l';
-      leftH.title = 'Drag left edge to trim start';
-      const body = document.createElement('span');
-      body.className = 'lr-clip-body';
-      body.textContent = cue.text;
-      const rightH = document.createElement('span');
-      rightH.className = 'lr-clip-r';
-      rightH.title = 'Drag right edge to trim end';
-      box.append(leftH, body, rightH);
+    const leftH = document.createElement('span');
+    leftH.className = 'lr-clip-l';
+    leftH.title = 'Drag left edge to trim start';
+    const body = document.createElement('span');
+    body.className = 'lr-clip-body';
+    body.textContent = cue.text;
+    const rightH = document.createElement('span');
+    rightH.className = 'lr-clip-r';
+    rightH.title = 'Drag right edge to trim end';
+    box.append(leftH, body, rightH);
 
-      box.onpointerdown = e => {
-        if (e.button !== 0 || el('timeline').disabled) return;
-        const curIdx = cues.findIndex(c => c.id === cueId);
-        const curCue = cues[curIdx];
-        if (!curCue) return;
+    box.onpointerdown = e => {
+      if (e.button !== 0 || el('timeline').disabled) return;
+      const curCue = cues.find(c => c.id === cueId);
+      if (!curCue) return;
+      e.preventDefault();
+      e.stopPropagation();
+      video.pause();
+      onSelectCue?.(cueId);
+      setSelected(cueId);
+      const edge = e.target === leftH ? 'start' : e.target === rightH ? 'end' : 'move';
+      const [minS, maxE] = clipBounds(cueId);
+      clipDrag = {
+        id: e.pointerId,
+        node: box,
+        cue: curCue,
+        cueId,
+        edge,
+        x: e.clientX,
+        origS: curCue.start_ms,
+        origE: curCue.end_ms,
+        curS: curCue.start_ms,
+        curE: curCue.end_ms,
+        minS,
+        maxE,
+        moved: false,
+      };
+      box.setPointerCapture(e.pointerId);
+      box.focus({preventScroll:true});
+    };
+    box.onpointermove = e => {
+      if (!clipDrag || clipDrag.id !== e.pointerId) return;
+      const dx = e.clientX - clipDrag.x;
+      if (!clipDrag.moved && Math.abs(dx) < 3) return;
+      clipDrag.moved = true;
+      const pxW = Math.max(1, lanesInner.getBoundingClientRect().width);
+      const dt = Math.round(dx * duration / pxW);
+      const minDur = 200;
+      let ns = clipDrag.origS, ne = clipDrag.origE;
+      if (clipDrag.edge === 'move') {
+        const span = clipDrag.origE - clipDrag.origS;
+        ns = clamp(clipDrag.origS + dt, clipDrag.minS, clipDrag.maxE - span);
+        ne = ns + span;
+      } else if (clipDrag.edge === 'start') {
+        ns = clamp(clipDrag.origS + dt, clipDrag.minS, clipDrag.origE - minDur);
+      } else {
+        ne = clamp(clipDrag.origE + dt, clipDrag.origS + minDur, clipDrag.maxE);
+      }
+      clipDrag.curS = ns;
+      clipDrag.curE = ne;
+      clipDrag.node.style.left = percent(ns);
+      clipDrag.node.style.width = percent(ne - ns);
+      const curSpk = speakerInfoFor(clipDrag.cue);
+      const pfx = speakers.length > 1 || !clipDrag.cue.speaker_id ? `${curSpk.name} · ` : '';
+      clipDrag.node.title = `${pfx}${clockMs(ns)} – ${clockMs(ne)} · ${clipDrag.cue.text}`;
+      onEditCue?.(clipDrag.cueId, ns, ne);
+    };
+    const finishClipDrag = () => {
+      if (!clipDrag) return;
+      const d = clipDrag;
+      clipDrag = null;
+      if (d.moved && (d.curS !== d.origS || d.curE !== d.origE)) {
+        onCommitCue?.(d.cueId, d.origS, d.origE, d.curS, d.curE);
+      } else if (!d.moved) {
+        seek(d.origS);
+      }
+    };
+    box.onpointerup = finishClipDrag;
+    box.onlostpointercapture = finishClipDrag;
+    box.ondblclick = () => {
+      const curCue = cues.find(c => c.id === cueId);
+      if (curCue) play(curCue.start_ms, curCue.end_ms, curCue);
+    };
+    box.onkeydown = e => {
+      if (el('timeline').disabled || e.ctrlKey || e.metaKey) return;
+      const curCue = cues.find(c => c.id === cueId);
+      if (!curCue) return;
+      if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         e.stopPropagation();
-        video.pause();
-        onSelectCue?.(cueId);
-        setSelected(cueId);
-        const edge = e.target === leftH ? 'start' : e.target === rightH ? 'end' : 'move';
-        const [minS, maxE] = clipBounds(curIdx);
-        clipDrag = {
-          id: e.pointerId,
-          node: box,
-          cue: curCue,
-          cueId,
-          edge,
-          x: e.clientX,
-          origS: curCue.start_ms,
-          origE: curCue.end_ms,
-          curS: curCue.start_ms,
-          curE: curCue.end_ms,
-          minS,
-          maxE,
-          moved: false,
-        };
-        box.setPointerCapture(e.pointerId);
-        box.focus({preventScroll:true});
-      };
-      box.onpointermove = e => {
-        if (!clipDrag || clipDrag.id !== e.pointerId) return;
-        const dx = e.clientX - clipDrag.x;
-        if (!clipDrag.moved && Math.abs(dx) < 3) return;
-        clipDrag.moved = true;
-        const pxW = Math.max(1, lanesInner.getBoundingClientRect().width);
-        const dt = Math.round(dx * duration / pxW);
-        const minDur = 200;
-        let ns = clipDrag.origS, ne = clipDrag.origE;
-        if (clipDrag.edge === 'move') {
-          const span = clipDrag.origE - clipDrag.origS;
-          ns = clamp(clipDrag.origS + dt, clipDrag.minS, clipDrag.maxE - span);
-          ne = ns + span;
-        } else if (clipDrag.edge === 'start') {
-          ns = clamp(clipDrag.origS + dt, clipDrag.minS, clipDrag.origE - minDur);
+        play(curCue.start_ms, curCue.end_ms, curCue);
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        e.stopPropagation();
+        onDeleteCue?.(cueId);
+        return;
+      }
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        e.stopPropagation();
+        const [minS, maxE] = clipBounds(cueId);
+        const step = (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 500 : 40);
+        const span = curCue.end_ms - curCue.start_ms;
+        let ns = curCue.start_ms, ne = curCue.end_ms;
+        if (e.altKey) {
+          ne = clamp(curCue.end_ms + step, curCue.start_ms + 200, maxE);
         } else {
-          ne = clamp(clipDrag.origE + dt, clipDrag.origS + minDur, clipDrag.maxE);
+          ns = clamp(curCue.start_ms + step, minS, maxE - span);
+          ne = ns + span;
         }
-        clipDrag.curS = ns;
-        clipDrag.curE = ne;
-        clipDrag.node.style.left = percent(ns);
-        clipDrag.node.style.width = percent(ne - ns);
-        clipDrag.node.title = `${clockMs(ns)} – ${clockMs(ne)} · ${clipDrag.cue.text}`;
-        onEditCue?.(clipDrag.cueId, ns, ne);
-      };
-      const finishClipDrag = () => {
-        if (!clipDrag) return;
-        const d = clipDrag;
-        clipDrag = null;
-        if (d.moved && (d.curS !== d.origS || d.curE !== d.origE)) {
-          onCommitCue?.(d.cueId, d.origS, d.origE, d.curS, d.curE);
-        } else if (!d.moved) {
-          seek(d.origS);
+        if (ns !== curCue.start_ms || ne !== curCue.end_ms) {
+          onCommitCue?.(cueId, curCue.start_ms, curCue.end_ms, ns, ne, {inPlace: true});
+          seek(ns);
         }
-      };
-      box.onpointerup = finishClipDrag;
-      box.onlostpointercapture = finishClipDrag;
-      box.ondblclick = () => {
-        const curCue = cues.find(c => c.id === cueId);
-        if (curCue) play(curCue.start_ms, curCue.end_ms, curCue);
-      };
-      box.onkeydown = e => {
-        if (el('timeline').disabled || e.ctrlKey || e.metaKey) return;
-        const curIdx = cues.findIndex(c => c.id === cueId);
-        const curCue = cues[curIdx];
-        if (!curCue) return;
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          e.stopPropagation();
-          play(curCue.start_ms, curCue.end_ms, curCue);
-          return;
-        }
-        if (e.key === 'Delete' || e.key === 'Backspace') {
-          e.preventDefault();
-          e.stopPropagation();
-          onDeleteCue?.(cueId);
-          return;
-        }
-        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-          e.preventDefault();
-          e.stopPropagation();
-          const [minS, maxE] = clipBounds(curIdx);
-          const step = (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 500 : 40);
-          const span = curCue.end_ms - curCue.start_ms;
-          let ns = curCue.start_ms, ne = curCue.end_ms;
-          if (e.altKey) {
-            ne = clamp(curCue.end_ms + step, curCue.start_ms + 200, maxE);
-          } else {
-            ns = clamp(curCue.start_ms + step, minS, maxE - span);
-            ne = ns + span;
-          }
-          if (ns !== curCue.start_ms || ne !== curCue.end_ms) {
-            onCommitCue?.(cueId, curCue.start_ms, curCue.end_ms, ns, ne, {inPlace: true});
-            seek(ns);
-          }
-        }
-      };
-      lane.append(box);
-    });
+      }
+    };
+    return box;
+  }
+  function rows(items, selId=selectedId, spkList=speakers, opts=timelineOpts) {
+    const focusedClipId = document.activeElement?.closest?.('#lip-clips .lr-clip')?.dataset?.cueId || null;
+    const prevScrollLeft = scrollWrap.scrollLeft;
+    cues = items || [];
+    if (Array.isArray(spkList)) speakers = spkList;
+    if (opts) timelineOpts = opts;
+    selectedId = selId;
+    lane.replaceChildren();
+    activeKey = ''; lastTime = null;
+    if (!duration) {
+      lane.classList.remove('lr-multilane');
+      return;
+    }
+    const visibleSpeakers = speakers.filter(s => s.visible !== false);
+    const hasUnassigned = cues.some(c => !c.speaker_id);
+    const multiLane = speakers.length > 1 || hasUnassigned;
+    lane.classList.toggle('lr-multilane', multiLane);
+    if (!multiLane) {
+      cues.forEach(cue => lane.append(buildClipBox(cue, false)));
+    } else {
+      const lanesToRender = visibleSpeakers.map(s => ({
+        key: s.id,
+        name: s.name,
+        color: s.color,
+        muted: !!s.muted,
+        cues: cues.filter(c => c.speaker_id === s.id),
+      }));
+      if (hasUnassigned) {
+        lanesToRender.push({
+          key: '__unassigned__',
+          name: 'Unassigned',
+          color: '#94a3b8',
+          muted: false,
+          cues: cues.filter(c => !c.speaker_id),
+        });
+      }
+      for (const spec of lanesToRender) {
+        const laneEl = document.createElement('div');
+        laneEl.className = 'lr-lane';
+        laneEl.dataset.speakerId = spec.key;
+        const isCollapsed = collapsed.has(spec.key);
+        laneEl.classList.toggle('collapsed', isCollapsed);
+
+        const header = document.createElement('div');
+        header.className = 'lr-lane-label';
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'small-btn lr-lane-toggle';
+        toggle.title = isCollapsed ? `Expand ${spec.name} lane` : `Collapse ${spec.name} lane`;
+        toggle.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
+        toggle.textContent = isCollapsed ? '▸' : '▾';
+        toggle.onclick = () => {
+          if (collapsed.has(spec.key)) collapsed.delete(spec.key);
+          else collapsed.add(spec.key);
+          const nowCollapsed = collapsed.has(spec.key);
+          laneEl.classList.toggle('collapsed', nowCollapsed);
+          toggle.setAttribute('aria-expanded', nowCollapsed ? 'false' : 'true');
+          toggle.title = nowCollapsed ? `Expand ${spec.name} lane` : `Collapse ${spec.name} lane`;
+          toggle.textContent = nowCollapsed ? '▸' : '▾';
+        };
+        const swatch = document.createElement('span');
+        swatch.className = 'lr-swatch';
+        swatch.style.background = spec.color;
+        const nameEl = document.createElement('span');
+        nameEl.className = 'lr-lane-name';
+        nameEl.textContent = spec.name + (spec.muted ? ' (muted)' : '') + ' · ' + spec.cues.length;
+        header.append(toggle, swatch, nameEl);
+
+        const trackEl = document.createElement('div');
+        trackEl.className = 'lr-lane-track';
+        for (const cue of spec.cues) trackEl.append(buildClipBox(cue, true));
+        laneEl.append(header, trackEl);
+        lane.append(laneEl);
+      }
+    }
     if (prevScrollLeft) scrollWrap.scrollLeft = prevScrollLeft;
     if (focusedClipId) focusCue(focusedClipId);
     position();
@@ -360,8 +483,13 @@ export function createTimeline(el, video, {read, commit, seek, play, limit, onSe
   el('cc').onclick=()=>{
     const show=el('cc').getAttribute('aria-pressed')!=='true';
     el('cc').setAttribute('aria-pressed',show);
-    el('caption').hidden=!show || !active;
+    el('caption').hidden=!show || !activeKey;
   };
+  function refreshCaption() {
+    lastTime = null;
+    activeKey = '';
+    position();
+  }
   function updateCueText(id, text) {
     const idx = cues.findIndex(c => c.id === id);
     if (idx < 0) return;
@@ -370,8 +498,10 @@ export function createTimeline(el, video, {read, commit, seek, play, limit, onSe
     if (!node) return;
     const body = node.querySelector('.lr-clip-body');
     if (body) body.textContent = text;
-    node.title = `${clockMs(cues[idx].start_ms)} – ${clockMs(cues[idx].end_ms)} · ${text}`;
-    if (cues[idx] === active) el('caption').textContent = text;
+    const spk = speakerInfoFor(cues[idx]);
+    const prefix = speakers.length > 1 || !cues[idx].speaker_id ? `${spk.name} · ` : '';
+    node.title = `${prefix}${clockMs(cues[idx].start_ms)} – ${clockMs(cues[idx].end_ms)} · ${text}`;
+    if (activeKey && activeKey.split(',').includes(id)) refreshCaption();
   }
-  return {update,position,rows,reset,setSelected,setZoom,updateCueText,updateCueBounds,focusCue};
+  return {update,position,rows,reset,setSelected,setZoom,updateCueText,updateCueBounds,focusCue,refreshCaption};
 }

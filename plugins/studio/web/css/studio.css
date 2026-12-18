@@ -2573,8 +2573,38 @@ dialog#lip-dub-dialog { width:min(480px,92vw); }
 #lip-end { border-radius:0 6px 6px 0; }
 #lip-head { position:absolute; top:0; bottom:0; pointer-events:none; width:2px; background:var(--text); }
 #lip-head::before { content:''; position:absolute; top:-3px; left:-4px; border-top:8px solid var(--text); border-inline:5px solid transparent; }
-#lip-clips { position:relative; margin-top:6px; height:34px; }
+#lip-clips { position:relative; margin-top:6px; min-height:34px; }
+#lip-clips:not(.lr-multilane) { height:34px; }
+#lip-clips.lr-multilane { display:flex; flex-direction:column; gap:6px; height:auto; }
 #lip-clips:empty { display:none; }
+.lr-speakers { gap:6px; padding-bottom:4px; }
+.lr-speaker-pills { display:flex; flex-wrap:wrap; gap:5px; flex:1; min-width:0; }
+.lr-speaker-pill { display:inline-flex; align-items:center; gap:5px; padding:3px 8px; border-radius:999px; border:1px solid var(--border); background:var(--elev); color:var(--text); font:inherit; font-size:12px; cursor:pointer; max-width:165px; }
+.lr-speaker-pill[aria-pressed=true] { border-color:var(--spk,var(--accent)); box-shadow:0 0 0 1px color-mix(in srgb,var(--spk,var(--accent)) 45%,transparent); background:color-mix(in srgb,var(--spk,var(--accent)) 12%,var(--panel)); }
+.lr-speaker-pill .lr-spk-text { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.lr-swatch { width:9px; height:9px; border-radius:999px; flex:0 0 9px; display:inline-block; border:1px solid #0003; }
+.lr-speaker-panel { padding:6px 8px; border-radius:8px; background:var(--elev); border:1px solid var(--border); gap:8px; }
+#lip-speaker-name { width:130px; min-width:80px; flex:1; }
+#lip-speaker-color { width:32px!important; height:28px; padding:2px!important; cursor:pointer; }
+.lr-lane { display:flex; flex-direction:column; gap:3px; width:100%; }
+.lr-lane-label { position:sticky; left:0; width:max-content; max-width:95vw; z-index:3; display:inline-flex; align-items:center; gap:6px; padding:1px 6px; border-radius:6px; background:color-mix(in srgb,var(--panel) 92%,transparent); font-size:11px; color:var(--text); }
+.lr-lane-toggle { padding:0 4px; min-width:18px; line-height:1.2; font-size:11px; }
+.lr-lane-track { position:relative; height:34px; width:100%; background:color-mix(in srgb,var(--elev) 55%,transparent); border-radius:6px; }
+.lr-lane.collapsed .lr-lane-track { display:none; }
+.lr-cap-line { line-height:1.35; }
+.lr-cap-line + .lr-cap-line { margin-top:2px; border-top:1px solid #fff2; padding-top:2px; }
+.lr-cap-name { font-weight:700; }
+.lr-cue-speaker { max-width:118px; padding:3px 6px!important; font-size:12px!important; }
+#lip-rows article { border-left:3px solid var(--cue,var(--border)); }
+#lip-filter { margin-left:auto; max-width:140px; padding:4px 6px!important; font-size:12px!important; }
+.lr-export-opt { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--text); padding:2px 4px; }
+.lr-export-opt input { width:auto!important; }
+#lip-export > div { width:195px; }
+#lip-dub-speakers { display:flex; flex-direction:column; gap:8px; max-height:36vh; overflow:auto; }
+.lr-dub-spk-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:8px; border:1px solid var(--border); border-radius:8px; background:var(--elev); }
+.lr-dub-spk-head { display:flex; align-items:center; gap:6px; min-width:120px; font-size:13px; font-weight:600; flex:1; }
+dialog#lip-speaker-remove-dialog { width:min(460px,92vw); }
+dialog#lip-speaker-remove-dialog .lr-body { display:flex; flex-direction:column; gap:12px; }
 .lr-clip { position:absolute; top:0; height:34px; display:flex; align-items:stretch; overflow:hidden; color:var(--cue); background:color-mix(in srgb,var(--cue) 16%,var(--panel)); border:1px solid color-mix(in srgb,var(--cue) 45%,var(--panel)); border-radius:6px; font-size:12px; user-select:none; touch-action:none; }
 .lr-clip:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
 .lr-clip[aria-selected=true] { border-color:var(--cue); box-shadow:0 0 0 2px color-mix(in srgb,var(--cue) 40%,transparent); }

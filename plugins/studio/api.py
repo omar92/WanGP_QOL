@@ -43,15 +43,25 @@ class LipDubCue(BaseModel, extra="forbid", strict=True, allow_inf_nan=False):
     start_ms: int = Field(ge=0)
     end_ms: int = Field(gt=0)
     text: str = Field(min_length=1, max_length=20000)
+    speaker_id: str | None = Field(default=None, max_length=64)
+
+
+class LipDubSpeaker(BaseModel, extra="forbid", strict=True, allow_inf_nan=False):
+    id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=80)
+    audio_guide: str | None = Field(default=None, max_length=512)
+    muted: bool = False
 
 
 class LipDubRequest(LipSource):
     cues: list[LipDubCue] = Field(min_length=1, max_length=MAX_DUB_CUES)
+    speakers: list[LipDubSpeaker] = Field(default_factory=list, max_length=32)
     model_type: str = Field(min_length=1, max_length=200)
     audio_guide: str | None = Field(default=None, max_length=512)
     mix_mode: Literal["replace", "mix"] = "replace"
     original_volume: int = Field(default=20, ge=0, le=100)
     attach_subtitles: bool = True
+    include_speaker_labels: bool = False
     seed: int | None = None
 
 

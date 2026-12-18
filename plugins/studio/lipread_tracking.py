@@ -11,6 +11,73 @@ class InsufficientFaceCoverage(ValueError):
     """Too few visible frames to decode a visual segment."""
 
 
+class MultipleFacesDetected(ValueError):
+    """Multiple simultaneous faces prevent automatic single-speaker lip reading."""
+
+
+def usable_single_face_spans(detections, start_ms, min_frames=13, max_bad_streak=2):
+    """Split detections into >=min_frames single-face spans and skipped gap intervals.
+
+    Isolated 1-2 frame detection glitches stay inside surrounding spans for landmark
+    interpolation; runs of >=3 missing or multi-face frames split the timeline cleanly.
+    """
+    n = len(detections)
+    good_spans = []
+    raw_gaps = []
+    seg_start = 0
+    i = 0
+    while i < n:
+        if len(detections[i]) == 1:
+            i += 1
+            continue
+        j = i
+        multi = 0
+        while j < n and len(detections[j]) != 1:
+            if len(detections[j]) > 1:
+                multi += 1
+            j += 1
+        if j - i > max_bad_streak:
+            if i > seg_start:
+                good_spans.append((seg_start, i))
+            reason = "multiple faces" if multi >= (max_bad_streak + 1) or multi >= (j - i - multi) else "no clear face"
+            raw_gaps.append((i, j, reason))
+            seg_start = j
+        i = j
+    if seg_start < n:
+        good_spans.append((seg_start, n))
+
+    kept = []
+    for a, b in good_spans:
+        while a < b and len(detections[a]) != 1:
+            a += 1
+        while b > a and len(detections[b - 1]) != 1:
+            b -= 1
+        if b - a >= min_frames:
+            single = sum(len(detections[k]) == 1 for k in range(a, b))
+            if single / (b - a) >= 0.8:
+                kept.append((a, b))
+                continue
+        if b > a:
+            raw_gaps.append((a, b, "no clear face"))
+
+    raw_gaps.sort(key=lambda g: g[0])
+    merged_gaps = []
+    for ga, gb, reason in raw_gaps:
+        if merged_gaps and ga <= merged_gaps[-1][1]:
+            pa, pb, preason = merged_gaps[-1]
+            combined = "multiple faces" if ("multiple faces" in (preason, reason)) else reason
+            merged_gaps[-1] = (pa, max(pb, gb), combined)
+        else:
+            merged_gaps.append((ga, gb, reason))
+
+    skipped_intervals = [
+        (start_ms + ga * 40, start_ms + gb * 40, reason)
+        for ga, gb, reason in merged_gaps
+        if gb > ga
+    ]
+    return kept, skipped_intervals
+
+
 def emit(**data):
     print(json.dumps(data), flush=True)
 
@@ -261,34 +328,59 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
                 break
 
     skipped = []
+    split_parts = {}
+    all_warnings = []
     tracked = [None] * total
     require_motion = mode == "lip" and total == 1
 
     def track_one(idx, chunk_speaker):
         c_start, c_end = chunks[idx]
-        chunk_spec = dict(spec, start_ms=c_start, end_ms=c_end, speaker=chunk_speaker)
+        chunk_spec = dict(spec, start_ms=c_start, end_ms=c_end, speaker=chunk_speaker,
+                          allow_split=(not chunk_speaker))
         if "display" in chunk_spec:
             chunk_spec["track"] = []
         emit(stage=_chunk_label(idx, total, "Tracking face"))
         try:
             crops, coverage = mouth_frames(path, chunk_spec, require_motion=require_motion)
-        except InsufficientFaceCoverage:
+        except (InsufficientFaceCoverage, MultipleFacesDetected) as exc:
             if speaker or mode != "lip" or total == 1:
                 raise
-            skipped.append(f"Skipped {c_start/1000:.3f}–{c_end/1000:.3f} s (face visible in under 80% of frames).")
+            reason = "multiple faces detected" if isinstance(exc, MultipleFacesDetected) else "face visible in under 80% of frames"
+            skipped.append(f"Skipped {c_start/1000:.3f}–{c_end/1000:.3f} s ({reason}).")
             return
-        preview = base64.b64encode(cv2.imencode(".png", crops[len(crops) // 2])[1]).decode()
-        emit(stage=_chunk_label(idx, total, "Face tracked"), mouth=preview)
+        if chunk_spec.get("split_segments"):
+            for gs, ge, reason in chunk_spec.get("skipped_intervals") or []:
+                skipped.append(f"Skipped {gs/1000:.3f}–{ge/1000:.3f} s ({reason}).")
+            preview_crops = None
+            for sa, sb, sub_crops, sub_cov, sub_spec in chunk_spec["split_segments"]:
+                split_parts[sa] = (sb, sub_crops, sub_cov, sub_spec)
+                if preview_crops is None and len(sub_crops):
+                    preview_crops = sub_crops
+            if preview_crops is not None:
+                preview = base64.b64encode(cv2.imencode(".png", preview_crops[len(preview_crops) // 2])[1]).decode()
+                emit(stage=_chunk_label(idx, total, "Face tracked"), mouth=preview)
+            return
+        if mode == "audiovisual" and chunk_spec.get("skipped_intervals"):
+            for gs, ge, reason in chunk_spec["skipped_intervals"]:
+                all_warnings.append(
+                    f"Face tracking paused during {gs/1000:.3f}–{ge/1000:.3f} s ({reason}). "
+                    "Transcript came from the full soundtrack."
+                )
+        if len(crops):
+            preview = base64.b64encode(cv2.imencode(".png", crops[len(crops) // 2])[1]).decode()
+            emit(stage=_chunk_label(idx, total, "Face tracked"), mouth=preview)
         tracked[idx] = (crops, coverage, chunk_spec)
 
     if mode != "audio":
         track_one(anchor_idx, speaker)
         for idx in range(anchor_idx + 1, total):
-            prev_box = _edge_box(tracked[idx - 1][2].get("track") or [], from_end=True) if speaker else None
+            prev_box = (_edge_box(tracked[idx - 1][2].get("track") or [], from_end=True)
+                        if speaker and tracked[idx - 1] is not None else None)
             seed = {"at_ms": chunks[idx][0], "box": prev_box} if prev_box else None
             track_one(idx, seed)
         for idx in range(anchor_idx - 1, -1, -1):
-            next_box = _edge_box(tracked[idx + 1][2].get("track") or [], from_end=False) if speaker else None
+            next_box = (_edge_box(tracked[idx + 1][2].get("track") or [], from_end=False)
+                        if speaker and tracked[idx + 1] is not None else None)
             seed = {"at_ms": max(chunks[idx][0], chunks[idx][1] - 40), "box": next_box} if next_box else None
             track_one(idx, seed)
 
@@ -296,31 +388,39 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
     track = []
     openings_seq = []
     activity = np.array([])
-    if skipped:
-        # A gap breaks context. Decode surviving chunks independently in source time.
-        partial = {a: entry for (a, _), entry in zip(chunks, tracked) if entry is not None}
+    has_gaps = bool(skipped or split_parts)
+    partial = {}
+    low_motion = False
+    if has_gaps:
+        # A gap breaks context. Decode surviving continuous segments independently in source time.
+        for (a, b), entry in zip(chunks, tracked):
+            if entry is not None:
+                partial[a] = (b, entry[0], entry[2])
+        for sa, (sb, sub_crops, _cov, sub_spec) in split_parts.items():
+            partial[sa] = (sb, sub_crops, sub_spec)
         if not partial:
             raise InsufficientFaceCoverage("No consistent face in any section. Try a shorter frontal view.")
         if all(entry[2].get("low_motion") for entry in partial.values()):
             raise ValueError("Too little visible mouth movement to estimate speech.")
-        ranges = [(a,b,a,b) for a,b in chunks if a in partial]
+        ranges = [(a, partial[a][0], a, partial[a][0]) for a in sorted(partial)]
     elif mode != "audio":
         track = [box for _, _, chunk in tracked for box in chunk.get("track", [])]
         openings_seq = [val for _, _, chunk in tracked for val in chunk.get("openings", [])]
-        crops = np.concatenate([entry[0] for entry in tracked]) if total > 1 else tracked[0][0]
-        if total > 1 and mode == "lip" and all(entry[2].get("low_motion") for entry in tracked):
-            raise ValueError("Too little visible mouth movement to estimate speech.")
-        activity = visual_activity(crops, track, openings_seq)
         low_motion = any(entry[2].get("low_motion") for entry in tracked)
+        if mode == "lip":
+            crops = np.concatenate([entry[0] for entry in tracked]) if total > 1 else tracked[0][0]
+            if total > 1 and low_motion:
+                raise ValueError("Too little visible mouth movement to estimate speech.")
+            activity = visual_activity(crops, track, openings_seq)
         del tracked
     if audio is not None:
         activity = audio_activity(audio)
-    if not skipped:
+    if not has_gaps:
         ranges = speech_ranges(chunks, activity)
     seg_mod = _segment_mod()
     total = len(ranges)
     cues = []
-    all_warnings = skipped.copy()
+    all_warnings = skipped + all_warnings
     loaded = None
     prev_chunk_text = ""
     prev_chunk_end = None
@@ -355,8 +455,8 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
                 with torch.inference_mode():
                     loaded = load_model(torch, device)
             emit(stage=_chunk_label(idx,total,"Decoding speech"))
-            if skipped:
-                crops, _, chunk = partial[a]
+            if has_gaps:
+                _, crops, chunk = partial[a]
                 track = chunk.get("track", [])
                 openings_seq = chunk.get("openings", [])
                 first_ms = a
@@ -435,7 +535,7 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
         torch.cuda.synchronize()
     merged = " ".join(c["estimated_transcript"] for c in cues if c["estimated_transcript"] and c["estimated_transcript"] != "[unclear]")
     avg_cov = round(sum(box is not None for box in track)/len(track),3) if track else None
-    if skipped:
+    if has_gaps:
         avg_cov = None  # Per-cue coverage excludes gaps. Do not claim full-video coverage.
     dedup_warnings = list(dict.fromkeys(all_warnings))
     emit(result=dict(
@@ -445,7 +545,7 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
         language=cues[0]["language"],
         start_ms=spec["start_ms"],
         end_ms=spec["end_ms"],
-        track=cues[0]["track"] if total == 1 and not skipped else [],
+        track=cues[0]["track"] if total == 1 and not has_gaps else [],
         face_coverage=avg_cov,
         cues=cues,
         elapsed_s=round(perf_counter() - start, 3),
