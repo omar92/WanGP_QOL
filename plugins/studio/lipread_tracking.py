@@ -122,33 +122,55 @@ def match(box, candidates, initial=False):
     return scores[0][1] if scores else None
 
 
-def selected_track(frames, detections, spec):
+def selected_track(frames, detections, spec, stop_on_loss=True):
     choice = spec["speaker"]
     anchor = max(0, min(len(frames)-1, round((choice["at_ms"] - spec["start_ms"]) / 40)))
     box = transform_box(choice["box"], spec["display"])
     track = [None] * len(frames)
-    first = track[anchor] = match(box, detections[anchor], True)
+    first = match(box, detections[anchor], True)
+    if first is None and not stop_on_loss:
+        for off in (1, -1, 2, -2):
+            cand = anchor + off
+            if 0 <= cand < len(frames):
+                m = match(box, detections[cand], True)
+                if m is not None:
+                    anchor, first = cand, m
+                    break
     if first is None:
         raise ValueError("No face in the selected area. Pause on a clearer frame and select again.")
+    track[anchor] = first
     # Check adjacent scene changes in both directions from the chosen frame.
     thumbs = [cv2.resize(frame, (32, 32), interpolation=cv2.INTER_AREA) for frame in frames]
+    stops = {}
     for step in (-1, 1):
-        previous, gap = box_for(first), 0
+        direction = "backward" if step < 0 else "forward"
+        previous, gap, last_good = box_for(first), 0, anchor
         for i in range(anchor + step, len(frames) if step > 0 else -1, step):
             stamp = (spec["start_ms"] + i*40) / 1000
             if cv2.absdiff(thumbs[i], thumbs[i-step]).mean() > 38:
-                raise ValueError(f"Scene change near {stamp:.2f}s. Shorten the range.")
+                if stop_on_loss:
+                    raise ValueError(f"Scene change near {stamp:.2f}s. Shorten the range.")
+                stops[direction] = (last_good, "scene change")
+                break
             try:
                 current = match(previous, detections[i])
             except ValueError as exc:
-                raise ValueError(f"At {stamp:.2f}s: {exc}") from None
+                if stop_on_loss:
+                    raise ValueError(f"At {stamp:.2f}s: {exc}") from None
+                stops[direction] = (last_good, "faces overlapped")
+                break
             if current is None:
                 gap += 1
                 if gap > 2:
-                    raise ValueError(f"Speaker lost near {stamp:.2f}s. Shorten the range or reselect.")
+                    if stop_on_loss:
+                        raise ValueError(f"Speaker lost near {stamp:.2f}s. Shorten the range or reselect.")
+                    stops[direction] = (last_good, "speaker left view")
+                    break
                 continue
-            previous, gap = box_for(current), 0
+            previous, gap, last_good = box_for(current), 0, i
             track[i] = current
+    if stops:
+        spec["track_stops"] = stops
     return track
 
 
@@ -327,30 +349,49 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
                 anchor_idx = idx
                 break
 
-    skipped = []
+    skip_ranges = []
+    pause_ranges = []
     split_parts = {}
     all_warnings = []
     tracked = [None] * total
     require_motion = mode == "lip" and total == 1
 
-    def track_one(idx, chunk_speaker):
+    def _format_gap_warnings(items, fmt):
+        if not items:
+            return []
+        ordered = sorted(items, key=lambda x: x[0])
+        merged = []
+        for s_ms, e_ms, reason in ordered:
+            if merged and s_ms <= merged[-1][1] and reason == merged[-1][2]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], e_ms), reason)
+            else:
+                merged.append((s_ms, e_ms, reason))
+        return [fmt(s_ms, e_ms, reason) for s_ms, e_ms, reason in merged]
+
+    def track_one(idx, chunk_speaker, is_seam=False):
         c_start, c_end = chunks[idx]
         chunk_spec = dict(spec, start_ms=c_start, end_ms=c_end, speaker=chunk_speaker,
-                          allow_split=(not chunk_speaker))
+                          allow_split=(not chunk_speaker), allow_partial_track=bool(chunk_speaker))
         if "display" in chunk_spec:
             chunk_spec["track"] = []
         emit(stage=_chunk_label(idx, total, "Tracking face"))
         try:
             crops, coverage = mouth_frames(path, chunk_spec, require_motion=require_motion)
         except (InsufficientFaceCoverage, MultipleFacesDetected) as exc:
+            if is_seam and chunk_speaker:
+                return _handle_untracked_chunk(idx, c_start, c_end, "selected speaker not visible")
             if speaker or mode != "lip" or total == 1:
                 raise
             reason = "multiple faces detected" if isinstance(exc, MultipleFacesDetected) else "face visible in under 80% of frames"
-            skipped.append(f"Skipped {c_start/1000:.3f}–{c_end/1000:.3f} s ({reason}).")
-            return
+            skip_ranges.append((c_start, c_end, reason))
+            return None
+        except ValueError:
+            if is_seam and chunk_speaker:
+                return _handle_untracked_chunk(idx, c_start, c_end, "selected speaker not visible")
+            raise
         if chunk_spec.get("split_segments"):
             for gs, ge, reason in chunk_spec.get("skipped_intervals") or []:
-                skipped.append(f"Skipped {gs/1000:.3f}–{ge/1000:.3f} s ({reason}).")
+                skip_ranges.append((gs, ge, reason))
             preview_crops = None
             for sa, sb, sub_crops, sub_cov, sub_spec in chunk_spec["split_segments"]:
                 split_parts[sa] = (sb, sub_crops, sub_cov, sub_spec)
@@ -359,36 +400,61 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
             if preview_crops is not None:
                 preview = base64.b64encode(cv2.imencode(".png", preview_crops[len(preview_crops) // 2])[1]).decode()
                 emit(stage=_chunk_label(idx, total, "Face tracked"), mouth=preview)
-            return
+            return chunk_spec
         if mode == "audiovisual" and chunk_spec.get("skipped_intervals"):
-            for gs, ge, reason in chunk_spec["skipped_intervals"]:
-                all_warnings.append(
-                    f"Face tracking paused during {gs/1000:.3f}–{ge/1000:.3f} s ({reason}). "
-                    "Transcript came from the full soundtrack."
-                )
+            pause_ranges.extend(chunk_spec["skipped_intervals"])
         if len(crops):
             preview = base64.b64encode(cv2.imencode(".png", crops[len(crops) // 2])[1]).decode()
             emit(stage=_chunk_label(idx, total, "Face tracked"), mouth=preview)
         tracked[idx] = (crops, coverage, chunk_spec)
+        return chunk_spec
+
+    def _handle_untracked_chunk(idx, c_start, c_end, reason):
+        if mode == "audiovisual":
+            pause_ranges.append((c_start, c_end, reason))
+            n_frames = max(1, round((c_end - c_start) / 40))
+            tracked[idx] = (np.empty((0, 88, 88, 3), dtype=np.uint8), 0.0, {"track": [None] * n_frames, "track_stops": {"forward": (0, reason), "backward": (0, reason)}})
+        else:
+            skip_ranges.append((c_start, c_end, reason))
+        return None
 
     if mode != "audio":
-        track_one(anchor_idx, speaker)
+        anchor_spec = track_one(anchor_idx, speaker)
+        fwd_stops = set((anchor_spec or {}).get("track_stops", {}).keys())
+        fwd_active = speaker is None or "forward" not in fwd_stops
         for idx in range(anchor_idx + 1, total):
-            prev_box = (_edge_box(tracked[idx - 1][2].get("track") or [], from_end=True)
-                        if speaker and tracked[idx - 1] is not None else None)
-            seed = {"at_ms": chunks[idx][0], "box": prev_box} if prev_box else None
-            track_one(idx, seed)
+            if speaker:
+                prev_spec = tracked[idx - 1][2] if tracked[idx - 1] is not None else None
+                prev_box = _edge_box(prev_spec.get("track") or [], from_end=True) if (fwd_active and prev_spec) else None
+                if not prev_box or "forward" in (prev_spec or {}).get("track_stops", {}):
+                    fwd_active = False
+                    _handle_untracked_chunk(idx, chunks[idx][0], chunks[idx][1], "selected speaker not visible")
+                    continue
+                res_spec = track_one(idx, {"at_ms": chunks[idx][0], "box": prev_box}, is_seam=True)
+                if res_spec is None or "forward" in res_spec.get("track_stops", {}):
+                    fwd_active = False
+            else:
+                track_one(idx, None)
+        bwd_active = speaker is None or "backward" not in fwd_stops
         for idx in range(anchor_idx - 1, -1, -1):
-            next_box = (_edge_box(tracked[idx + 1][2].get("track") or [], from_end=False)
-                        if speaker and tracked[idx + 1] is not None else None)
-            seed = {"at_ms": max(chunks[idx][0], chunks[idx][1] - 40), "box": next_box} if next_box else None
-            track_one(idx, seed)
+            if speaker:
+                next_spec = tracked[idx + 1][2] if tracked[idx + 1] is not None else None
+                next_box = _edge_box(next_spec.get("track") or [], from_end=False) if (bwd_active and next_spec) else None
+                if not next_box or "backward" in (next_spec or {}).get("track_stops", {}):
+                    bwd_active = False
+                    _handle_untracked_chunk(idx, chunks[idx][0], chunks[idx][1], "selected speaker not visible")
+                    continue
+                res_spec = track_one(idx, {"at_ms": max(chunks[idx][0], chunks[idx][1] - 40), "box": next_box}, is_seam=True)
+                if res_spec is None or "backward" in res_spec.get("track_stops", {}):
+                    bwd_active = False
+            else:
+                track_one(idx, None)
 
     first_ms = spec["start_ms"]
     track = []
     openings_seq = []
     activity = np.array([])
-    has_gaps = bool(skipped or split_parts)
+    has_gaps = bool(skip_ranges or split_parts)
     partial = {}
     low_motion = False
     if has_gaps:
@@ -420,7 +486,17 @@ def run(path, spec, read_frames, mouth_frames, load_model, decode_candidates,
     seg_mod = _segment_mod()
     total = len(ranges)
     cues = []
-    all_warnings = skipped + all_warnings
+    skipped_warnings = _format_gap_warnings(
+        skip_ranges, lambda gs, ge, reason: f"Skipped {gs/1000:.3f}–{ge/1000:.3f} s ({reason}).",
+    )
+    paused_warnings = _format_gap_warnings(
+        pause_ranges,
+        lambda gs, ge, reason: (
+            f"Face tracking paused during {gs/1000:.3f}–{ge/1000:.3f} s ({reason}). "
+            "Transcript came from the full soundtrack."
+        ),
+    )
+    all_warnings = skipped_warnings + paused_warnings + all_warnings
     loaded = None
     prev_chunk_text = ""
     prev_chunk_end = None

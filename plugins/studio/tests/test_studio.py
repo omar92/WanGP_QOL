@@ -473,7 +473,7 @@ class LipReadTests(TestCase):
             usable_single_face_spans,
         )
 
-        fake_lm = np.zeros((478, 2), dtype=float)
+        fake_lm = np.tile([230.0, 210.0], (478, 1))
         fake_lm[61] = [200.0, 220.0]
         fake_lm[291] = [260.0, 220.0]
         fake_lm[13] = [230.0, 215.0]
@@ -585,6 +585,106 @@ class LipReadTests(TestCase):
                     lambda *_: ("m", "t"),
                     fake_decode,
                 )
+
+    def test_lip_reading_selected_speaker_graceful_face_loss(self):
+        import types
+        import numpy as np
+        from plugins.studio import lipread
+        from plugins.studio.lipread_tracking import run as run_worker, selected_track
+
+        fake_lm = np.tile([230.0, 210.0], (478, 1))
+        fake_lm[61] = [200.0, 220.0]
+        fake_lm[291] = [260.0, 220.0]
+        fake_lm[13] = [230.0, 215.0]
+        fake_lm[14] = [230.0, 230.0]
+        fake_lm[33] = [210.0, 190.0]
+        fake_lm[133] = [220.0, 190.0]
+        fake_lm[362] = [245.0, 190.0]
+        fake_lm[263] = [255.0, 190.0]
+        fake_lm[98] = [225.0, 205.0]
+        fake_lm[2] = [230.0, 205.0]
+        fake_lm[327] = [235.0, 205.0]
+        other_lm = fake_lm + 200.0
+
+        # Direct selected_track(..., stop_on_loss=False): recovers missing anchor frame +1 and stops on speaker loss.
+        frames_loss = np.zeros((60, 640, 640, 3), dtype=np.uint8)
+        dets_loss = [[]] + [[fake_lm]] * 34 + [[other_lm]] * 25
+        spec_loss = {"display": [640, 640], "start_ms": 0, "speaker": {"at_ms": 0, "box": [190/640, 180/640, 80/640, 80/640]}}
+        partial_track = selected_track(frames_loss, dets_loss, spec_loss, stop_on_loss=False)
+        self.assertEqual(spec_loss["track_stops"]["forward"][1], "speaker left view")
+        self.assertEqual(sum(p is not None for p in partial_track), 34)
+
+        # Direct scene change stop without crashing when stop_on_loss=False
+        frames_cut = np.zeros((30, 64, 64, 3), dtype=np.uint8)
+        frames_cut[15:] = 255
+        spec_cut = {"display": [640, 640], "start_ms": 0, "speaker": {"at_ms": 200, "box": [190/640, 180/640, 80/640, 80/640]}}
+        cut_track = selected_track(frames_cut, [[fake_lm]] * 30, spec_cut, stop_on_loss=False)
+        self.assertEqual(spec_cut["track_stops"]["forward"][1], "scene change")
+        self.assertEqual(sum(p is not None for p in cut_track), 15)
+
+        vp_mod = types.ModuleType("preparation.detectors.mediapipe.video_process")
+        vp_mod.VideoProcess = lambda: (lambda fr, _pts: np.zeros((len(fr), 96, 96, 3), dtype=np.uint8))
+        fake_pkgs = {
+            "preparation": types.ModuleType("preparation"),
+            "preparation.detectors": types.ModuleType("preparation.detectors"),
+            "preparation.detectors.mediapipe": types.ModuleType("preparation.detectors.mediapipe"),
+            "preparation.detectors.mediapipe.video_process": vp_mod,
+        }
+
+        # Worker in lip mode across 3 chunks (0..36s), where speaker is visible 0..6s then leaves view for 6..36s:
+        # Must decode 0..6s and merge adjacent skipped chunks cleanly without switching to other_lm!
+        seen_slices = []
+
+        def fake_decode(_torch, _model, _tokens, crops, _dev):
+            seen_slices.append(len(crops))
+            return ["First words while visible"]
+
+        def fake_detect(frs, s):
+            if s["start_ms"] == 0:
+                return [[fake_lm]] * 150 + [[other_lm]] * (len(frs) - 150)
+            return [[other_lm]] * len(frs)
+
+        speaker_box = [190 / 640, 180 / 640, 80 / 640, 80 / 640]
+        with patch.dict("sys.modules", fake_pkgs), \
+             patch("plugins.studio.lipread.read_frames", side_effect=lambda p, s: np.zeros((round((s["end_ms"] - s["start_ms"]) / 40), 640, 640, 3), dtype=np.uint8)), \
+             patch("plugins.studio.lipread_tracking.detect", side_effect=fake_detect), \
+             patch("plugins.studio.lipread.check_motion"), \
+             patch("plugins.studio.lipread_tracking.emit") as events:
+            run_worker(
+                Path("panel.mp4"),
+                {"mode": "lip", "start_ms": 0, "end_ms": 36000, "display": [640, 640], "speaker": {"at_ms": 1000, "box": speaker_box}},
+                lipread.read_frames,
+                lipread.mouth_frames,
+                lambda *_: ("m", "t"),
+                fake_decode,
+            )
+            res = events.call_args.kwargs["result"]
+            self.assertEqual(seen_slices, [150])
+            self.assertEqual(res["estimated_transcript"], "First words while visible")
+            self.assertEqual((res["cues"][0]["start_ms"], res["cues"][0]["end_ms"]), (0, 6000))
+            self.assertTrue(any("12.000–36.000 s" in w for w in res["warnings"]))
+            self.assertTrue(any("6.000–12.000 s" in w for w in res["warnings"]))
+
+        # Worker in audiovisual mode over 0..36s when selected speaker disappears at 6s:
+        # Whisper still decodes full soundtrack while tracking pauses for 6..36s.
+        with patch("plugins.studio.lipread.read_frames", side_effect=lambda p, s: np.zeros((round((s["end_ms"] - s["start_ms"]) / 40), 640, 640, 3), dtype=np.uint8)), \
+             patch("plugins.studio.lipread_tracking.detect", side_effect=fake_detect), \
+             patch("plugins.studio.lipread.check_motion"), \
+             patch("plugins.studio.lipread_tracking.emit") as events:
+            run_worker(
+                Path("panel.mp4"),
+                {"mode": "audiovisual", "start_ms": 0, "end_ms": 36000, "display": [640, 640], "language": "en", "speaker": {"at_ms": 1000, "box": speaker_box}},
+                lipread.read_frames,
+                lipread.mouth_frames,
+                lambda *_: (),
+                lambda *_: ["unused"],
+                read_audio=lambda *_: np.ones(16000 * 36, dtype=np.float32) * 0.2,
+                decode_whisper=lambda *args, **kw: ("Audio transcript continues.", ["Alt"], None),
+                load_whisper=lambda *_: "wh",
+            )
+            av = events.call_args.kwargs["result"]
+            self.assertEqual(len(av["cues"]), 3)
+            self.assertTrue(any("Face tracking paused during" in w for w in av["warnings"]))
 
     def test_lip_reading_dubbing_timeline_and_api(self):
         import shutil

@@ -330,8 +330,44 @@ def mouth_frames(path, spec=None, require_motion=True):
     detections = detect(frames, spec)
     mode = spec.get("mode", "lip")
     if spec.get("speaker"):
-        track = list(selected_track(frames, detections, spec))
-        return _build_mouth_crops(frames, track, spec, require_motion=require_motion, run_process=(mode == "lip"))
+        allow_partial = bool(spec.get("allow_partial_track"))
+        track = list(selected_track(frames, detections, spec, stop_on_loss=not allow_partial))
+        stops = spec.get("track_stops") or {}
+        if not stops:
+            return _build_mouth_crops(frames, track, spec, require_motion=require_motion, run_process=(mode == "lip"))
+        start_ms = spec.get("start_ms", 0)
+        end_ms = spec.get("end_ms", start_ms + len(frames) * 40)
+        valid_idx = [idx for idx, lm in enumerate(track) if lm is not None]
+        f0 = valid_idx[0]
+        f1 = valid_idx[-1] + 1
+        skipped_intervals = []
+        if "backward" in stops and f0 > 0:
+            skipped_intervals.append((start_ms, start_ms + f0 * 40, stops["backward"][1]))
+        if "forward" in stops and f1 < len(frames):
+            skipped_intervals.append((start_ms + f1 * 40, end_ms, stops["forward"][1]))
+        if not skipped_intervals:
+            if f0 > 0:
+                skipped_intervals.append((start_ms, start_ms + f0 * 40, "speaker not visible"))
+            if f1 < len(frames):
+                skipped_intervals.append((start_ms + f1 * 40, end_ms, "speaker not visible"))
+        spec["skipped_intervals"] = skipped_intervals
+        if mode == "audiovisual":
+            points, openings = _collect_track_metrics(track, spec)
+            if len(openings) >= 13:
+                try:
+                    check_motion(openings)
+                except ValueError:
+                    spec["low_motion"] = True
+            return np.empty((0, 88, 88, 3), dtype=np.uint8), sum(p is not None for p in points) / max(1, len(frames))
+        if f1 - f0 < 13:
+            raise InsufficientFaceCoverage("Selected face was visible for less than 0.52 s. Pick a clearer section.")
+        sub_spec = {k: v for k, v in spec.items() if k not in ("track", "openings", "split_segments", "skipped_intervals", "track_stops")}
+        sub_start = start_ms + f0 * 40
+        sub_end = min(end_ms, start_ms + f1 * 40)
+        sub_spec.update(start_ms=sub_start, end_ms=sub_end)
+        sub_crops, sub_cov = _build_mouth_crops(frames[f0:f1], track[f0:f1], sub_spec, require_motion=False, run_process=True)
+        spec["split_segments"] = [(sub_start, sub_end, sub_crops, sub_cov, sub_spec)]
+        return np.empty((0, 88, 88, 3), dtype=np.uint8), sub_cov
 
     try:
         track = list(single_faces(detections, spec.get("start_ms", 0)))
