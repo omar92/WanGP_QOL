@@ -29,7 +29,7 @@ Write-Host "Public: $pub"
 # Files that live only in the public repo / dev tree and must not be synced over.
 # README.md, plugin_info.json, screenshot.png and LICENSE.txt DO sync (dev tree is source of truth).
 $excludeFiles = @('REVIEW-*.md', 'AGENTS.md', '.gitignore')
-$excludeDirs  = @('__pycache__', 'tools', '.git')
+$excludeDirs  = @('__pycache__', 'tools', '.git', '.lipread')
 
 $robocopyArgs = @($dev, $pub, '/MIR', '/XD') + $excludeDirs + @('/XF') + $excludeFiles + @('/NJH', '/NJS', '/NP', '/IS', '/IT', '/NS', '/NC')
 if (-not $Publish) { $robocopyArgs += '/L' }  # list only
