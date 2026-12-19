@@ -22,14 +22,17 @@ Build a reusable task in a visual editor. Choose exactly what the person running
 
 Phase 1 supports one result per step and one connected Image Output or Video Output. A graph can mix image and video steps. Its output determines where it appears, regardless of canvas position. Run only the steps needed by that output, once each, in dependency order.
 
+**Phase 1 utilities** include Combine Text, editable starter drafts, manual retry from failure and automatic reuse of unchanged results across runs. The five processing operations above remain the complete processing scope.
+
 ## Building a task
 
-- Open **Pipelines** to create, duplicate, rename, enable, disable or delete a pipeline. Keep the editor separate from the normal composer. Confirm deletion.
+- Open **Pipelines** to create, duplicate, rename, enable, disable or delete a pipeline. Keep the editor separate from the normal composer. Confirm deletion. Start with an editable unpublished draft from one of [three starters](PIPELINES-DESIGN.md#2-starting-a-pipeline) or a blank canvas.
 - Use a searchable node library on the left, a zoomable canvas in the center and an Inspector on the right. Support pan, fit, move, connect, disconnect, duplicate, delete and undo/redo. Offer a keyboard-accessible connection picker.
 - Select a task to see its own model, preset, prompt, supported negative prompt, size, framing, seed, quality, steps, LoRAs, advanced settings and task-specific options. Show strength, duration, ordered image references and end frame only where supported. Keep model selection inside each task for Phase 1. Exclude audio attachments and batch expansion.
 - Keep nodes compact. Show the name, model or method, important connections, status and optional preview. Reveal additional connectors from the Inspector.
-- Set a value directly, choose **Expose to Studio** to create a named Input, or **Create fixed value** to share a constant. A connection overrides the local setting. Disconnecting restores it. An omitted optional input falls back to the saved setting. Preserve intentionally empty text.
-- Support image, text, size, number, slider, seed, duration, toggle and choice controls as appropriate to these tasks. Text can drive positive or negative prompts. Size can be fixed, chosen at run time or derived from a connected image. Show any model-required resizing. Allow one value to feed several nodes. Preserve reference order and identify inputs by stable IDs when renamed.
+- Set a value directly, and for image, text, size or seed choose **Expose to Studio** to create a named Input, or **Create fixed value** to share a constant. A connection overrides the local setting. Disconnecting restores it. An omitted optional input falls back to the saved setting. Preserve intentionally empty text.
+- Support only image, text, size and seed inputs. Duration remains editable in the task Inspector. Text can drive positive or negative prompts. Size can be fixed, chosen at run time or derived from a connected image. Show any model-required resizing. Allow one value to feed several nodes. Preserve reference order and identify inputs by stable IDs when renamed.
+- Ordinary prompt links replace the prompt. Use [Combine Text](PIPELINES-DESIGN.md#combine-text-and-prompt-templates) to join fixed instructions and user text explicitly. Preview the resolved prompt and preserve slot identities when renamed.
 - Give each exposed input a label, help text, default, required flag and display order. Let the creator preview and reorder the generated form. Keep test uploads separate from published defaults. Store fixed images as pipeline-owned copies so deleting a gallery source cannot break the task.
 - Select empty canvas to edit the name, description and publication settings. **Save draft** preserves work in progress. **Publish to Studio** validates and freezes a revision. Invalid drafts leave the working revision intact.
 
@@ -37,8 +40,8 @@ Phase 1 supports one result per step and one connected Image Output or Video Out
 
 1. Choose **My Pipelines** in the Image or Video task picker. Show only connected exposed inputs. With zero inputs, show the description and Generate. Keep normal gallery attachment, paste and drop behavior without switching away from the pipeline.
 2. Validate the graph at publication and check actual inputs and dependencies again before execution. Highlight cycles, incompatible types, incomplete required inputs, conflicting limits and unsupported settings at the affected node. Identify missing or partial models, LoRAs, presets and processors before spending GPU time. Require confirmation for downloads.
-3. Submit one queue entry with a frozen revision and resolved inputs. Run steps sequentially on the backend. Show step number, name and native progress when available. Preserve the last preview between steps and respect **Follow generation** and manual browsing.
-4. Open the editor during execution to inspect the running revision, active node and completed previews. Reconnect after browser reload. Cancel stops the active operation and all remaining steps. On failure, identify the step and reason. Clean up only run-owned temporary files.
+3. Submit one queue entry with a frozen revision and resolved inputs. Resolve steps sequentially. [Reuse unchanged results](PIPELINES-DESIGN.md#automatic-reuse-across-runs) by default, including final outputs. Check resolved seeds, settings, model dependencies and actual input media. Show **Reused** and submit only misses. Show step number, name and native progress when available. Preserve the last preview between steps and respect **Follow generation** and manual browsing.
+4. Open the editor during execution to inspect the running revision, active node and completed previews. Reconnect after browser reload. Cancel stops the active operation and all remaining steps. On failure, identify the step and reason. Offer [Retry from failed step](PIPELINES-DESIGN.md#retry-from-failed-step) with the same run, frozen settings, seeds and retained results. Do not rerun completed steps. Protect cached and retry-pinned files during cleanup.
 5. Save the final result to History by default. Preserve native settings where supported and store the pipeline revision, sources, input values, per-step settings, actual seeds and dimensions in Studio metadata. **Load settings** restores the original run even after a newer revision is published. Explain missing sources and allow replacement.
 
 ## Development tracker
@@ -47,11 +50,11 @@ All milestones belong to Phase 1. Record the release version and verification ev
 
 | Milestone | Status | User-visible acceptance check |
 |---|---|---|
-| 1A · Shared task settings | Planned | Configure two nodes using the same model with different prompts, seeds and LoRAs. Switching nodes preserves both and leaves the regular Studio draft unchanged. Equivalent native and pipeline steps submit equivalent settings. |
-| 1B · Editor and drafts | Planned | Build, save and reopen a graph. Share a value, override a field, disconnect it and recover the original. Preview the exposed form. Invalid links explain how to fix them. |
-| 1C · First published image task | Planned | Publish Text to Image → Image to Image → Standard Upscale → Image Output. Run from Studio, inspect progress, load the result settings and run again. Disable the task without losing the draft. |
-| 1D · Video and mixed pipelines | Planned | Run Text to Video → Standard Upscale → Video Output and the portrait example above. Verify the correct starting frame, output dimensions, duration, frame rate and preservation of any existing audio. |
-| 1E · Recovery and release checks | Planned | Verify cancellation, failure, reconnect, missing assets, revision recovery, zero-input tasks and both Studio entry points. Complete the checks below before marking Phase 1 done. |
+| 1A · Composer and intermediate files | Planned | Configure two nodes using the same model with different prompts, seeds and LoRAs. Switching nodes preserves both and leaves the regular Studio draft unchanged. Equivalent native and pipeline steps submit equivalent settings. Require unchanged before/after composer tests and a verified hidden intermediate handoff, retention and cache proof before 1B. |
+| 1B · Editor and drafts | Planned | Build, save and reopen a graph. Share a value, override a field, disconnect it and recover the original. Preview the exposed form. Invalid links explain how to fix them. Check all three starter drafts, the four input types and Combine Text. |
+| 1C · First published image task | Planned | Publish Text to Image → Image to Image → Standard Upscale → Image Output. Run from Studio, inspect progress, load the result settings and run again. Disable the task without losing the draft. Repeat with fixed seeds and verify zero new processing jobs. |
+| 1D · Video and mixed pipelines | Planned | Run Text to Video → Standard Upscale → Video Output and the portrait example above. Verify the correct starting frame, output dimensions, duration, frame rate and preservation of any existing audio. Change only motion or enlargement and verify which results are reused. |
+| 1E · Recovery and release checks | Planned | Verify cancellation, manual retry, expired results, cache invalidation and eviction, reconnect, missing assets, revision recovery, zero-input tasks and both Studio entry points. Complete the checks below before marking Phase 1 done. |
 
 ## Implementation handoff
 
@@ -59,10 +62,11 @@ All milestones belong to Phase 1. Record the release version and verification ev
 
 ### First change for 1A
 
-1. Capture the existing request and queued settings for each of the four built-in tasks with the isolated session. Include an Image to Image case with a source, an override and a preset. Record what happens when a control is unsupported or left blank.
+1. Capture the existing request and queued settings for each of the four built-in tasks with the isolated session. Include an Image to Image case with a source, an override and a preset. Record what happens when a control is unsupported or left blank. Include both standard upscale media types. Turn these cases into passing characterization tests before extraction. Rerun the same tests unchanged after extraction. If ordinary composer behavior regresses, stop and report the failing evidence. Do not change expectations or proceed to the editor.
 2. Trace [app.js](web/js/app.js) from `setMode`, `modelCompatibility` and `pickDefaultModel` through `outputRequest` and `generationPayload`. Separate reading the current controls from building a request using explicit task configuration. Keep the existing composer as the first caller.
 3. Exercise two independent configurations in the order A → B → A. Assert that A produces the same request both times, B retains its own settings and neither changes the open composer. Include a preset with stale attachments. Compare resolved settings as well as browser payloads.
 4. Follow `GenerateRequest` in [api.py](api.py) through `_resolve_output`, `_prepare_settings` and `generate` in [service.py](service.py). Trace `PostprocessRequest` separately to `postprocess` with spatial upsampling. Keep native validation and sizing. Avoid simulating a graph by switching the visible task between steps.
+5. Complete the [intermediate-file proof](PIPELINES-DESIGN.md#intermediate-files-and-retention) inside 1A. Demonstrate a hidden output feeding another generation step and image/video Standard Upscale. Verify reuse after cleanup. Record the proven storage mechanism, retention, eviction and cleanup rules in the design guide before editor work.
 
 ### Decisions to carry across milestones
 
@@ -91,4 +95,4 @@ Keep changes inside Studio. Share task definitions, compatibility, settings and 
 
 ## Beyond Phase 1
 
-Reassess after using the first published tasks. Candidates include prompt templates, branch switches, running from a selected step, reusable intermediate results, additional Studio tasks, multiple outputs, batches, import/export and nested pipelines. None are Phase 1 requirements.
+Phase 2 adds number, slider, duration, toggle and choice inputs with scalar range intersection. Later candidates include branch switches, arbitrary partial execution, additional Studio tasks, multiple outputs, batches, import/export and nested pipelines.

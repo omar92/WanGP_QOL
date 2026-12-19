@@ -9,7 +9,7 @@ A creator can spend an hour configuring several models and publish a task that t
 
 **One task node represents one operation already understood by a Studio user.** A Text to Image node contains the model, preset, prompt, sampling options and LoRAs. WanGP handles loading and inference. Do not ask the creator to wire encoders, samplers, latents or model loaders. The graph answers “what happens next?” and the Inspector answers “how should this step work?”
 
-The creator chooses how much control to pass along. A fixed prompt might protect identity, a reusable image might provide a style reference, and a single exposed slider might change strength in two steps. A graph with no exposed controls is a legitimate one-click tool.
+The creator chooses how much control to pass along. A fixed prompt might protect identity, a reusable image might provide a style reference, and one exposed Seed could keep two steps on the same random seed. A graph with no exposed controls is a legitimate one-click tool.
 
 ### Phase 1 boundary
 
@@ -17,20 +17,32 @@ The creator chooses how much control to pass along. A fixed prompt might protect
 |---|---|
 | Text to Image, Image to Image, Text to Video, Image to Video | Other generation tasks, specialized editors, first/last-frame task, inpaint, outpaint, audio and 3D tasks |
 | Standard spatial enlargement for images and videos | AI Upscale, generative tiling, Enhance Quality, same-size face refinement, interpolation and combined processors |
-| Named inputs, fixed values, shared connections, per-task Inspector, one image or video result | Collections of generated results, automatic batch expansion, conditional execution, loops, multiple final outputs |
-| Local saved drafts, published revisions, enabled state, testing the whole graph, progress and History | Reusable sub-pipelines, import/export, per-node execution, persistent result caching and automatic retries |
+| Image, text, size and seed inputs, fixed values, Combine Text, one image or video output | Additional input types, batch expansion, conditional execution, loops and multiple final outputs |
+| Editable starter drafts, published revisions, enabled state, progress, History manual retry and automatic reuse across runs | Sub-pipelines, import/export, arbitrary per-node execution, automatic retries |
 
 The five processing operations are the agreed scope. Supporting controls and example layouts below are design guidance. The JSON example is illustrative. No graph library, file format, API endpoint or storage location has been committed to yet.
 
-## 2. Walkthrough from a blank canvas
+## 2. Starting a pipeline
+
+**Pipelines → New** opens a starter chooser with a short description, exposed fields and graph preview. Offer **Blank canvas** alongside the starters. Picking a card creates an independent editable draft with fresh IDs and valid internal links. Never publish, download weights or start a job on selection.
+
+| Starter | Processing chain and output | Suggested runner fields |
+|---|---|---|
+| Animate a generated image | Text to Image → Image to Video → Standard Upscale → Video Output | Scene description, Motion description |
+| Restore and animate a portrait | Image to Image → Image to Video → Standard Upscale → Video Output | Portrait, Motion description |
+| Generate a larger image | Text to Image → Standard Upscale → Image Output | Description, Size |
+
+Use the current catalog to suggest compatible models and a spatial enlargement method. When none is ready, leave the selection visibly unresolved with a repair action. Keep defaults editable. Never ship personal paths, test uploads or a hardcoded local model dependency. Reopening a starter leaves all prior drafts untouched.
+
+### Walkthrough
 
 Build **Animate a portrait** as the reference experience. This exercises both media modes, a fixed prompt, two user inputs and an intermediate result that changes type.
 
-1. Open **Pipelines → New**. Name it *Animate a portrait*. Start with an empty canvas and a hint to add a task. A draft may be incomplete.
-2. Add **Image to Image**. Select a compatible model. Configure a supported edit mode and strength. Enter “Preserve the face, pose, clothing and colors. Restore fine detail.” in the Inspector. Keep it local because only this step uses it.
-3. At **Source image**, choose **Expose to Studio**. Rename the generated Image Input to *Portrait*, mark it required and add a short description. Use a sample image for testing. Publishing must never turn that sample into a default by accident.
-4. Drag from the image result into empty space. Offer compatible destinations. Choose **Image to Video → Starting image**. Select that step's own model, preset, timing, size and LoRAs. Expose its prompt as *Motion description*. A good hint is “Describe movement and camera motion.”
-5. Add **Standard Upscale** to the video result. Pick a supported enlargement method. Verify the predicted size or show why it is unknown. Connect **Video Output**. Only the three processing nodes count as steps.
+1. Open **Pipelines → New**, choose **Restore and animate a portrait** and name the draft *Animate a portrait*. Inspect the prewired steps below. With **Blank canvas**, build the same links manually.
+2. Select **Image to Image**. Select a compatible model. Configure a supported edit mode and strength. Enter “Preserve the face, pose, clothing and colors. Restore fine detail.” in the Inspector. Keep it local because only this step uses it.
+3. At **Source image**, inspect the existing input or choose **Expose to Studio** on a blank graph. Name the Image Input to *Portrait*, mark it required and add a short description. Use a sample image for testing. Publishing must never turn that sample into a default by accident.
+4. To wire the next step manually, drag from the image result into empty space. Offer compatible destinations. Choose **Image to Video → Starting image**. Select that step's own model, preset, timing, size and LoRAs. Confirm its prompt is exposed as *Motion description*. A good hint is “Describe movement and camera motion.”
+5. Check the **Standard Upscale** connection to the video result. Pick a supported enlargement method. Verify the predicted size or show why it is unknown. Verify the link to **Video Output**. Only the three processing nodes count as steps.
 6. Select the canvas. Put *Portrait* first and *Motion description* second. **Preview Studio Interface** shows exactly those controls. Test the draft without changing any published revision.
 7. **Publish to Studio** and enable the task. Open **Video → My Pipelines → Animate a portrait**. Drop a gallery image, type “She turns slightly toward the window” and press **Generate**.
 8. Follow the restored image, then the video preview, then enlargement. Open the editor during step two and inspect the same run. Return to Studio and browse History while it completes.
@@ -90,16 +102,16 @@ Show name, output kind, description, draft changes, enabled state and dependency
 | Use the same prompt in several steps | Create a fixed Text value and connect it to each | Nothing |
 | Let someone supply a prompt once for several steps | Create one Text Input and connect it to each | One named field |
 
-Show a small connection menu on each meaningful editable property. Offer **Expose to Studio**, **Create fixed value**, **Connect existing**, **Show connector**, **Go to source**, **Disconnect** and **Reset** as applicable. Avoid exposing engine internals, paths, read-only fields or unsupported options.
+Show a small connection menu on supported image, text, size and seed properties only. Offer **Expose to Studio**, **Create fixed value**, **Connect existing**, **Show connector**, **Go to source**, **Disconnect** and **Reset** as applicable. Avoid exposing engine internals, paths, read-only fields or unsupported options.
 
-**Expose to Studio** creates a typed input, suggests a human label, copies supported limits and offers the current scalar value as a default. Media defaults require explicit choice. **Create fixed value** copies the value for reuse. Where compatible, **Make fixed** and **Expose to Studio** convert a shared node without rewiring each consumer. Show every affected consumer before changing a shared value. Prevent a required input becoming an empty fixed value at publication.
+**Expose to Studio** creates a typed input, suggests a human label, copies supported limits and offers the current non-media value as a default. Media defaults require explicit choice. **Create fixed value** copies the value for reuse. Where compatible, **Make fixed** and **Expose to Studio** convert a shared node without rewiring each consumer. Show every affected consumer before changing a shared value. Prevent a required input becoming an empty fixed value at publication.
 
 ### Field resolution
 
 1. Start with the selected model and task defaults. Apply the chosen preset and its revision, then explicit settings belonging to this node.
 2. Apply connected values last. A linked field shows a read-only source chip and resolved preview when available. Keep its local value underneath. Disconnect restores the prior value, including an explicit override of a preset.
 3. A supplied value wins over the Input default. An omitted optional field uses its default if defined, then the destination's local fallback. Treat false, zero and an explicit empty string as supplied. Validate whether the destination permits them. A required source with no usable value blocks submission.
-4. Replace a connected prompt as a whole. Do not concatenate it with hidden local text. Positive and negative are destination ports. If the creator needs both fixed and editable instructions in the same prompt, explicit text composition is a future utility.
+4. Ordinary prompt links replace the entire value. Positive and negative are destination ports. Use **Combine Text** to merge fixed instructions with runner text explicitly. Never append a hidden local prompt.
 5. Apply native validation to the resolved result. An override cannot authorize unsupported settings. Preserve normal prompt composition, ordered reference identities and preset LoRA edits. Do not apply instructions twice during restore.
 
 ### Task Inspector
@@ -124,14 +136,19 @@ Changing a model recomputes ports, limits, preset and LoRA compatibility. Retain
 | Image | Named drop, paste, upload or gallery picker. Fixed Image uses a managed still. Test selections stay separate. |
 | Text | Short or multiline input, optional hint and default. Use for positive or negative prompts. Preserve authored line breaks. |
 | Size | Supported aspect, resolution and framing choices. For match-source mode, identify the exact source. Show the resulting dimensions per consumer. |
-| Number / slider | Label, unit, integer or decimal, minimum, maximum, step and default constrained by the connected field. |
 | Seed | Integer or random. A shared random Seed node resolves once per run. Independent random settings resolve separately. Save actual seeds. |
-| Duration | Seconds or a supported native timing mode. Show derived frame count and any rounding. |
-| Toggle / choice | Boolean or allowed option IDs with readable labels. A toggle sets a supported property. It cannot skip a processing node in Phase 1. |
 
 Use separate Image Inputs to fill ordered reference slots. For example, *Identity*, *Outfit* and *Background* can occupy three reference slots only when that specific model supports them alongside the source. Count the source when required. If an optional slot is empty, preserve the identity of remaining references and flag mentions of missing ones. Do not silently bind a prompt mention to a different image.
 
-For a shared scalar use the intersection of valid options, ranges and increments. For example, if two steps accept integers 1–20 and 5–30, expose 5–20. If no value works for both, explain which connections conflict and offer separate inputs. For size, distinguish a shared requested framing from actual model-aligned dimensions. Never imply two models will render identical pixel dimensions without checking.
+Duration, strength, steps and other supported controls remain editable in the task Inspector. Phase 1 does not expose them as inputs. For size, distinguish a shared requested framing from actual model-aligned dimensions. Never imply two models will render identical pixel dimensions without checking.
+
+### Combine Text and prompt templates
+
+Combine Text is a Phase 1 text utility. It has ordered literal text and named text slots, and one Text output. It needs no model and adds no processing step. Offer **Insert text** chips for connected Text Inputs or fixed Text values. Let creators reorder parts, edit the separator and preview the exact result using test values. Store slot bindings by stable ID, independently of display labels. Treat entered text as data, never executable template code.
+
+**Example** — Connect fixed Text “Keep the same face, colours and pose.” and optional Text Input *Additional changes* to Combine Text with a single space separator. Connect its output to Image to Image → Prompt. If the runner enters “Improve the jacket texture.”, the resolved prompt is “Keep the same face, colours and pose. Improve the jacket texture.” Leaving the optional field blank produces exactly the fixed sentence. Only *Additional changes* appears as a text field.
+
+Apply input defaults before joining. Skip empty optional parts and their separators. Preserve line breaks inside retained text. A missing required part blocks the run. Flag dangling chips at publication and validate the final length and reference mentions against each destination. Apply the same ordinary override and disconnect rules to the combined output. Save the template, original inputs and resolved prompt separately so **Load settings** never doubles the fixed instructions.
 
 ## 5. Processing nodes and connections
 
@@ -182,11 +199,47 @@ When one image field is unambiguous, dropping an image fills it. With several, h
 ### Run lifecycle
 
 1. Freeze the requested revision and input values on the backend. Check that a live submission is still enabled and matches the revision the user saw. If it changed, offer to reload before spending GPU time. A draft test uses its own snapshot.
-2. Resolve reachable nodes, input defaults, fixed assets and compatible choices. Preflight model components, presets, LoRAs and post-processors together. Deduplicate shared downloads, distinguish partial from missing installs, show unknown sizes honestly and require confirmation before downloading. Recheck after a download or file change.
-3. Create one parent run. Count processing steps only. Submit one ready step at a time using Studio's native service. Wait for completion and verify the expected output before scheduling the next step. A returned job ID is only a submission receipt.
+2. Resolve reachable nodes, input defaults, fixed assets and compatible choices. Check reusable results first. For steps requiring execution, preflight model components, presets, LoRAs and post-processors together. Deduplicate shared downloads, distinguish partial from missing installs, show unknown sizes honestly and require confirmation before downloading. Recheck after a download or file change.
+3. Create one parent run. Count processing steps only. Resolve each ready step from the cache or submit it one at a time using Studio's native service. Wait for completion and verify the expected output before scheduling the next step. A returned job ID is only a submission receipt.
 4. Map native progress and preview events to that run and step. Ignore late previews from a finished or cancelled step. Never display another concurrent job's file. Keep preview frames distinct from the actual finished output passed downstream.
 5. On success, confirm the primary media exists and matches the output kind. Save source links, resolved settings and final dimensions. Expose one final History item. Release only temporary resources owned by the run once consumers have finished.
 6. On error, mark the failing node and stop scheduling. Distinguish a generation failure from a missing file or a metadata write failure. Preserve usable finished media if saving its restore information fails. Explain what is recoverable.
+
+### Automatic reuse across runs
+
+**Phase 1 default for Generate and Run draft.** When a processing node has the same effective inputs and a valid stored result, use that exact result without submitting another native job. This applies to generation and Standard Upscale, including the final node. Resolve cheap input and Combine Text values before checking processing nodes. Reuse works across browser reloads and normal Studio restarts.
+
+| Second run of Generate still → Animate → Upscale | Still | Animation | Enlargement |
+|---|---|---|---|
+| Same prompts, fixed seeds, assets and settings | Reused | Reused | Reused |
+| Only upscale method changes | Reused | Reused | Run |
+| Only motion prompt changes | Reused | Run | Run if the clip changes |
+| Still prompt or seed changes | Run | Run if the still changes | Run if the clip changes |
+| Only the task name, field labels or canvas positions change | Reused | Reused | Reused |
+
+**What counts as unchanged**
+
+1. Resolve the frozen run's actual values first. Include the processing operation, effective model and component versions, applied preset values, ordered LoRAs and weights, resolved positive and negative text, reference bindings, actual seed, size, framing, timing, quality, advanced overrides and processor parameters where applicable. Include native defaults and a version for changes to execution behavior. Never key on prompt and seed alone.
+2. Identify consumed media by verified content and relevant metadata, port, order and role. A reused filename with changed bytes must miss. Use stable content fingerprints and validate file revisions to avoid trusting paths alone. Compare the actual media delivered downstream, so identical upstream results can still be reused. Distinguish an explicit empty value from fallback when it changes the resolved request.
+3. Use a canonical representation scoped to the local pipeline and stable node ID. Ignore editor layout, display labels, timestamps, run IDs and unrelated revision changes. Recheck fingerprints when a model, LoRA, processor or preset changes in place. If equivalence cannot be established, run the step normally and explain the reason.
+4. Resolve random seeds once per run before lookup. A new random draw changes the key. A shared Seed still supplies one value to every consumer. Retry keeps the original draw. Show the effective seed and let the creator pin it to repeat a result. Never cache unresolved randomness under the sentinel value.
+
+**Execution and storage**
+
+- Check upstream results in dependency order. For a hit, verify ownership, media kind, integrity and availability, pin the file, show **Reused** with a thumbnail and continue immediately. Do not load a model or download weights solely to serve a verified hit. For misses, check dependencies before processing and recheck downstream keys when the actual media becomes available.
+- Store only completed, validated results. Publish the cache entry atomically. Failed, partial and cancelled attempts cannot become hits. A previously completed upstream step remains reusable after a later failure. A manual retry submits the failed step again and checks later steps normally.
+- Keep a persistent private cache separate from job scratch files and the retry retention window. Keep entries across successful runs. Provide cache usage, **Clear cached results** and an optional **Regenerate all** action that bypasses lookup. Use a documented storage limit with least-recently-used eviction of unpinned entries. Never evict active or retry-pinned media, originals, fixed assets or published History files. Validate cache references on restart and treat missing or corrupt results as misses.
+- An all-hit run submits zero processing jobs. Show the result immediately and identify reused steps. Reopen the existing final History item if its media and restore metadata match. Otherwise create the required final item and current run metadata from the cached media without changing an older record. Keep the current revision and user inputs available for Load settings.
+- Record the last reuse or recompute reason per node in run details, such as “Motion prompt changed”, “New seed” or “Cached file missing”. New runs may recompute a missing result. Same-run retry must explain a missing prerequisite and ask for a new run.
+
+### Retry from failed step
+
+Offer **Retry from failed step** in Queue details and the editor for a failed processing step. Keep the same parent run, frozen graph, inputs, resolved seeds and completed results. Show the failed step and which results will be reused. Retry is manual. A fresh Generate starts a separate run.
+
+1. Verify that the run is still failed and claim one retry attempt atomically. Recheck retained media ownership, revisions, expected kinds and dependencies. If a required result is gone or changed, explain why and offer a fresh run. Never silently regenerate an expensive earlier step.
+2. Reuse completed results. Resubmit the failed step, then resolve remaining steps in the frozen order using normal reuse checks. Record new child IDs and attempt numbers. Ignore late callbacks from previous attempts. Keep the previous error accessible.
+3. If enlargement fails after animation, retry submits only enlargement. If animation fails after restoration, reuse the restored still and run animation followed by enlargement. Publishing a new revision in between changes neither case.
+4. Disable retry for cancelled runs, preflight failures and metadata-only errors. Offer a fresh run for changed inputs or settings. A second failure follows the same retention rules. Cancellation during retry must prevent the next step.
 
 ### What the user sees
 
@@ -200,7 +253,7 @@ Animate a portrait                 Step 2 of 3
 
 Use native progress within the active step. Show an indeterminate indicator if unavailable. Step count is not a reliable elapsed-time estimate. Retain the last good preview when the next model provides none. Respect Follow generation, manual History browsing and the Live return action.
 
-The editor attaches to the same run ID. Show Waiting, Running, Completed, Failed and Cancelled with icons and text. Clicking a completed node previews its result while retained. If a newer draft exists, open the frozen run view with **Return to draft**. Never silently edit the version being executed.
+The editor attaches to the same run ID. Show Waiting, Running, Reused, Completed, Failed and Cancelled with icons and text. Clicking a completed node previews its result while retained. If a newer draft exists, open the frozen run view with **Return to draft**. Never silently edit the version being executed.
 
 | Situation | Required behavior |
 |---|---|
@@ -232,11 +285,26 @@ Start at the [1A handoff](PIPELINES-ROADMAP.md#first-change-for-1a). The followi
 | [Jobs](service.py) | `_job_callbacks`, `_watch_job`, `list_jobs`, cancellation, persistence and pruning. Map existing child jobs to the parent without duplicate visible queue entries or lost completion events. |
 | [History](service.py) | Trace `_save_sources`, `_read_sources`, `image_settings`, `list_gallery_page` and the browser's `restoreSettings`. Preserve ordinary output behavior when no pipeline metadata exists. |
 
-### Intermediate files need deliberate handling
+### Milestone 1A gates before editor work
+
+**Ordinary composer guard.** First write characterization tests against the untouched composer. Exercise the real controls for all four native tasks and both normal upscale kinds. Capture sizing, attachment order, preset and LoRA handling, enabled fields, request bodies and queued settings with deterministic fixtures. Establish a passing baseline before extraction. Rerun those exact tests unchanged after extracting per-task configuration. If the composer regresses, stop and report the failing case, before/after evidence and affected files. Do not loosen expectations or continue into 1B.
+
+### Intermediate files and retention
 
 Current `postprocess` validates a gallery filename and revision through `_gallery_media`. That helper checks the output directory, filename, media kind and file modification revision. An arbitrary staging path cannot be sent through the public endpoint. Native jobs may also write directly to the output gallery before the parent run finishes.
 
-Investigate this before promising hidden intermediates. Prefer a private, validated run-owned media reference passed to shared processor logic. Preserve the public gallery checks. If native outputs must remain in the gallery directory, track exact run-owned intermediate files and exclude them from normal listings while they are temporary. Test concurrent gallery refresh, failure and reconnect. Never infer ownership from a filename pattern, delete originals or weaken the public path restrictions. Decide and document retention and cleanup before finishing 1C.
+**Chosen design for the 1A spike, pending proof.** Give each run a private staging directory and server-owned manifest keyed by run, producing step and attempt. Register the exact media reference, revision, kind and ownership. Pass a validated internal reference to shared generation and spatial processor logic. Keep the public gallery endpoint unchanged. Never use a client-supplied staging path or infer ownership from a filename pattern.
+
+Prove the native producer can keep intermediate media out of History from the first write. If native output placement prevents private staging, test an exact run-owned exclusion registered before visibility across all gallery listings. Moving a visible file later is insufficient. If neither route works within Studio, report the blocker before editor work. Record the verified mechanism here, including any departure from the preferred design.
+
+| Event | Retention and cleanup |
+|---|---|
+| Running or retrying | Pin completed results needed by later steps or a retry. Keep the manifest across browser reconnect. Never clean up a file still in use. |
+| Failed step | Discard failed-attempt scratch files after the writer exits. Retain completed upstream results for manual retry. Proposed default is 24 hours after failure, with an explicit expiry shown in run details. |
+| Success | Publish only the final output and save restore metadata. Release temporary working copies, preserving validated cache entries, after the last reader finishes. Keep originals, fixed assets and any references needed by History. |
+| Cancel, discard or expiry | Invalidate retry, wait for active users of the files to finish and remove only manifest-owned temporary files. Reconcile expired records on startup. Protect unrelated jobs and files. |
+
+**1A evidence pending.** Before 1B, record the tested path, actual retention window, cleanup triggers, test names, platform limits and separate simulated, catalog and GPU evidence here. Prove an image feeds a second generation step and Standard Upscale, and a video feeds Standard Upscale. Poll History during production and consumption, including a concurrent ordinary job. Check failure followed by retry, cancellation and expiry. This is a service-level proof before the editor exists. Demonstrate that a second identical fixed-seed run reuses the stored output after scratch cleanup. Record the cache location, storage budget, eviction behavior and file ownership separately from the retry window.
 
 ### Worked data example
 
@@ -273,7 +341,7 @@ Rename *Motion description* to *Camera movement*. The ID remains `motion`, and n
 
 - Save drafts atomically. Use revision checks to avoid overwriting changes from another tab. Reject unsupported future schema versions without modifying the original. Keep revision identity independent of display names. Validate unique IDs, known node kinds, port types, graph size and references server-side.
 - Keep fixed assets independent of temporary test media. Resolve user media through Studio's safe-file helpers. Respect revisions, EXIF orientation and pixel limits. Never accept an arbitrary file path or executable expression in a graph. Render labels and errors as plain text.
-- Provide operations to list enabled tasks, manage drafts, validate, publish, toggle availability, run a draft or published revision, inspect a run and cancel it. Reuse existing queue and History surfaces. Document actual routes and request schemas in the README as they ship.
+- Provide operations to list enabled tasks, manage drafts, validate, publish, toggle availability, run a draft or published revision, inspect a run, cancel or retry it and clear unpinned cached results. Reuse existing queue and History surfaces. Document actual routes and request schemas in the README as they ship.
 - A run record needs its own ID, frozen revision, input values, ordered step IDs, active native job ID, status, result references, resolved seeds and failure detail. Persist enough to reconnect even if a short-lived child is pruned. Keep preview bytes out of the graph document.
 - Before adding a canvas dependency, check repository conventions, licensing, local/offline loading, keyboard support, standalone and embedded paths. Keep graph data independent of any library's internal state.
 
@@ -284,12 +352,18 @@ Use the isolated session in [backend tests](tests/test_studio.py) and real brows
 | Milestone | Scenario | Expected evidence |
 |---|---|---|
 | 1A | Capture native requests for all four tasks and both upscale kinds. Alternate two same-model nodes with different prompts, seeds, presets and LoRAs. | A → B → A preserves A and B independently. The ordinary draft remains unchanged. Foreign preset media is absent. Size preview submits nothing. |
+| 1A | Rerun the original composer characterization suite unchanged after extraction. Exercise the staging proof above. | Both composer runs pass with identical expectations. No intermediate leaks to History. Record retention and cleanup evidence before 1B. |
+| 1B | Open each starter twice and inspect exposed controls. | Independent unpublished drafts, fresh IDs, correct output types. Only image, text, size and seed can be exposed. Duration stays in the Inspector. |
 | 1B | Save and reopen the sample graph. Rename and reorder inputs, reconnect, undo, duplicate, change models and introduce a cycle. | Stable IDs, correct fallback, no lost local values, understandable validation, no stale Inspector response. Invalid draft saves without replacing publication. |
 | 1C | Text to Image → Image to Image → Standard Upscale → Image Output. Connect one Text Input to both prompts. | One visible prompt, three steps. Both prompts update once. Actual first output feeds the second. Final image alone appears in normal History. |
+| 1C | Combine fixed text and optional user text. Rename a slot, run with and without text, then Load settings. | Correct separator, stable binding, no duplicated instructions. A direct prompt link still replaces the whole value. |
 | 1C | Fixed Text → Text to Image → Image Output. Publish and disable. | No prompt or settings in Studio. Generate works while enabled. Disabling hides the task and preserves the graph. |
 | 1C | Three named image references on a verified compatible model. Replace the middle one. | Slot order, labels and mention identities survive save, submission and restore. Unsupported limits fail before generation. |
 | 1D | Text to Video → Standard Upscale → Video Output. Repeat with the portrait walkthrough. | Verify actual media dimensions, frame count, duration, FPS and any existing audio. Compare the still submitted as the animation start with the intended intermediate. |
+| 1D | Repeat a fixed-seed mixed pipeline across restart. Change only motion, then only upscale settings. | Zero native submissions on repeat. With changed output bytes, only animation and enlargement run for motion edits. Only enlargement runs for a processor edit. Check actual child submission counts. |
+| 1E | Change media under the same name, swap reference order, change LoRA weights, roll a seed, rename a label, corrupt or clear an entry. | Effective changes invalidate affected results. Label changes preserve hits. Missing entries recover safely. Cache cleanup respects running and failed-run pins. |
 | 1D | Submit a temporal processor, refiner, combined processor or incompatible media directly. | Reject the request before queueing. Matching image and video enlargement methods still work. |
+| 1E | Fail animation, retry, then fail upscale and retry again. Double-click retry and test expired media separately. | One parent run. Restoration executes once, animation twice and upscale twice. Seeds stay fixed. Expired media prevents retry with an explanation. |
 | 1E | Start revision A, publish B, refresh the browser and load A from History. | The run stays on A. Recovered inputs, labels, prompt, source order, settings and seeds produce the expected next payload. B remains published. |
 | 1E | Cancel during inference and between steps. Fail a dependency check. Remove a source. Run an unrelated job concurrently. | No unintended downstream work, cross-job preview, deletion of unrelated files or silent substitution. Actionable error names the affected step. |
 | 1E | Test standalone and embedded at desktop and narrow widths, light and dark, keyboard only and pointer. | Inspector, preview and generated controls remain accessible. No clipped actions, browser errors, broken asset paths or changes to built-in workflows. |
@@ -300,8 +374,8 @@ For each milestone, record which cases used simulated results, real catalog chec
 
 Keep these design intentions available for future planning. They are not prerequisites for Phase 1.
 
-- **Text templates and Combine Text** could let a creator insert named inputs into fixed instructions. Use clickable chips and a resolved prompt preview. Preserve replacement semantics for ordinary prompt links.
-- **Run until here, Run this node and Run from here** could reuse valid test results. A changed processor should invalidate its own result and downstream results while preserving an expensive upstream video. Account for sources, effective settings, model revisions and actual seeds. Ordinary Generate stays fresh.
+- **Phase 2 input controls** add number, slider, duration, toggle and choice inputs. For shared scalar controls intersect supported ranges, options and increments. Explain incompatible ranges. Duration remains a per-node Inspector setting throughout Phase 1.
+- **Run until here, Run this node and Run from here** would add manual partial execution. Automatic reuse of unchanged steps and retry from failure already belong to Phase 1.
 - **Switch and Bypass** need type-safe passthrough and lazy execution. A disabled upscale branch should consume no GPU time or downloads. A simple boolean property is insufficient.
 - **Frame extraction, crop, resize, join and audio tools** could support consecutive shots. Feed the actual last frame into the next animation and inspect the boundary, motion, timing and audio before claiming continuity.
 - **Save current task as pipeline** could copy the active configuration into a draft and ask which values to expose. **Sub-pipelines** could show published inputs as ports and pin the referenced revision. Prevent recursive dependencies.
