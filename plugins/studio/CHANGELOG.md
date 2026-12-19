@@ -4,6 +4,16 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.72.0 (2026-12-19)
+
+### Pipelines Phase 2D — Nested Sub-pipeline Nodes
+
+- Added reusable sub-pipeline nodes (`type: "pipeline"`, `local.pipeline_id`) listed under a **My Pipelines** group in the node library when published pipelines exist.
+- Sub-pipeline cards expose dynamic input ports (`in_<child_input_id>`) from the child's published graph and output the child's media kind (`image` / `video`), with an **Open sub-pipeline** button in the Inspector.
+- Added `expand_graph()` runtime flattening (namespaced IDs, input rebinding, output rewiring), cross-graph cycle detection (`A → B → A`), and `MAX_NESTING_DEPTH = 4` validation so sequential execution, caching/reuse, cancellation, retry, and snapshots work unchanged.
+- Updated `action: "export"` / `"import"` to bundle referenced published sub-pipelines and remap their IDs on import.
+- Added backend regression `test_pipeline_phase2d_nested_pipelines` and Playwright UI test `test_pipeline_phase2d_nested_pipeline_node`.
+
 ## v0.71.0 (2026-12-19)
 
 ### Pipelines Phase 2C — Rich Inputs, Node Bypass & JSON Import/Export

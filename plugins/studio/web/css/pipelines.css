@@ -67,6 +67,7 @@
 .pipe-card[data-cat="process"] strong {border-top-color:var(--accent)}
 .pipe-card[data-cat="utility"] strong {border-top-color:var(--pipe-t-size)}
 .pipe-card[data-cat="output"] strong {border-top-color:var(--pipe-t-video)}
+.pipe-card[data-cat="pipeline"] strong {border-top-color:var(--pipe-t-number);background:color-mix(in srgb,var(--pipe-t-number) 14%,var(--elev))}
 .pipe-card small {display:block;padding:5px 12px;color:var(--muted)}
 .pipe-card .pipe-meta {font-size:11px;font-style:italic;color:var(--muted);padding-top:0}
 .pipe-in-row {display:flex;align-items:center}

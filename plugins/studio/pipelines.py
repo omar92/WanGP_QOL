@@ -152,6 +152,7 @@ TASKS = {
     "grab_frame": "Grab Frame",
     "enhance_prompt": "Enhance prompt",
 }
+MAX_NESTING_DEPTH = 4
 VALUES = ("text", "image", "size", "seed", "choice", "number", "toggle")
 BYPASSABLE_NODES = ("upscale", "interpolate", "ai_upscale", "soundtrack", "outpaint", "remove_bg", "enhance_prompt")
 PORT_TYPE_FOR_NODE = {"choice": "text"}
@@ -189,7 +190,7 @@ def graph_order(graph, draft=False):
         )
         check(
             t in TASKS
-            or t in ("combine", "out.image", "out.video")
+            or t in ("combine", "out.image", "out.video", "pipeline")
             or t in [prefix + k for prefix in ("input.", "fixed.") for k in VALUES],
             "Invalid node type.",
         )
@@ -343,6 +344,8 @@ def graph_order(graph, draft=False):
         elif t == "combine":
             kind = "text"
             ports = {f"part{i}": "text" for i in range(len(local["parts"]))}
+        elif t == "pipeline":
+            raise ValueError("Sub-pipeline nodes must be expanded before execution.")
         elif t.startswith("out."):
             ports["media"] = kind
             check(
@@ -419,6 +422,113 @@ def write_json(path, data):
         tmp.unlink(missing_ok=True)
 
 
+def child_inputs_and_output(child_graph):
+    """Return (ordered reachable input nodes, output kind 'image'|'video', output media source id)."""
+    nodes = {n["id"]: n for n in child_graph.get("nodes", [])}
+    out = next((n for n in child_graph.get("nodes", []) if n.get("type", "").startswith("out.")), None)
+    check(out and out.get("links", {}).get("media") in nodes, "Sub-pipeline has no valid output.")
+    seen = set()
+
+    def walk(nid):
+        if nid in seen or nid not in nodes:
+            return
+        seen.add(nid)
+        for src in (nodes[nid].get("links") or {}).values():
+            walk(src)
+
+    walk(out["id"])
+    inputs = [n for n in child_graph.get("nodes", []) if n["id"] in seen and n.get("type", "").startswith("input.")]
+    return inputs, out["type"].split(".")[1], out["links"]["media"]
+
+
+def expand_graph(graph, library_map, stack=None, depth=0):
+    """Flatten nested type=='pipeline' nodes into a standard flat graph with namespaced IDs."""
+    check(depth <= MAX_NESTING_DEPTH, f"Sub-pipeline nesting exceeds the maximum depth of {MAX_NESTING_DEPTH}.")
+    if not any(n.get("type") == "pipeline" for n in graph.get("nodes", [])):
+        return graph
+    active_stack = set(stack or (graph["id"],))
+    flat_nodes = []
+    rewire = {}
+
+    def ns_id(parent_nid, child_nid):
+        raw = f"{parent_nid}__{child_nid}"
+        return raw if len(raw) <= 64 and IDENT.fullmatch(raw) else "s_" + hashlib.sha256(raw.encode()).hexdigest()[:24]
+
+    for n in graph["nodes"]:
+        if n.get("type") != "pipeline":
+            flat_nodes.append(copy.deepcopy(n))
+            continue
+        cid = (n.get("local") or {}).get("pipeline_id")
+        check(cid and isinstance(cid, str), f"{n.get('label') or 'Sub-pipeline'} — choose a published pipeline.")
+        check(cid not in active_stack, "Circular sub-pipeline reference detected.")
+        rec = library_map.get(cid)
+        child = (rec or {}).get("published")
+        check(child, f"{n.get('label') or 'Sub-pipeline'} — referenced pipeline is missing or unpublished.")
+        expanded_child = expand_graph(child, library_map, active_stack | {cid}, depth + 1)
+        inputs, _, out_media = child_inputs_and_output(expanded_child)
+        parent_links = n.get("links") or {}
+        parent_local = n.get("local") or {}
+        child_input_map = {}
+        for inp in inputs:
+            port = f"in_{inp['id']}"
+            if port in parent_links:
+                child_input_map[inp["id"]] = parent_links[port]
+            else:
+                raw_type = inp["type"].split(".")[1]
+                local_copy = copy.deepcopy(inp.get("local") or {})
+                if port in parent_local and parent_local[port] not in (None, ""):
+                    local_copy["value"] = copy.deepcopy(parent_local[port])
+                new_id = ns_id(n["id"], inp["id"])
+                flat_nodes.append({
+                    "id": new_id,
+                    "type": f"fixed.{raw_type}",
+                    "label": inp.get("label") or port,
+                    "x": n.get("x", 0),
+                    "y": n.get("y", 0),
+                    "local": local_copy,
+                    "links": {},
+                    "required": False,
+                })
+                child_input_map[inp["id"]] = new_id
+        for cn in expanded_child["nodes"]:
+            if cn.get("type", "").startswith("out.") or cn["id"] in child_input_map:
+                continue
+            new_cn = copy.deepcopy(cn)
+            new_cn["id"] = ns_id(n["id"], cn["id"])
+            new_cn["links"] = {
+                p: child_input_map[src] if src in child_input_map else ns_id(n["id"], src)
+                for p, src in (cn.get("links") or {}).items()
+            }
+            flat_nodes.append(new_cn)
+        rewire[n["id"]] = child_input_map[out_media] if out_media in child_input_map else ns_id(n["id"], out_media)
+
+    for fn in flat_nodes:
+        if fn.get("links"):
+            fn["links"] = {p: rewire.get(src, src) for p, src in fn["links"].items()}
+    result = copy.deepcopy(graph)
+    result["nodes"] = flat_nodes
+    return result
+
+
+def collect_subpipelines(graph, library_map, found=None, stack=None):
+    """Collect cleaned published graphs for all nested sub-pipelines referenced by graph."""
+    found = found if found is not None else {}
+    active = set(stack or (graph["id"],))
+    for n in graph.get("nodes", []):
+        if n.get("type") != "pipeline":
+            continue
+        cid = (n.get("local") or {}).get("pipeline_id")
+        if not cid or cid in found or cid in active:
+            continue
+        child = (library_map.get(cid) or {}).get("published")
+        if not child:
+            continue
+        cleaned, _ = strip_graph_paths(child)
+        found[cid] = cleaned
+        collect_subpipelines(child, library_map, found, active | {cid})
+    return found
+
+
 def strip_graph_paths(graph):
     """Strip host/outputs file references so exported pipeline JSON is portable."""
     cleaned = copy.deepcopy(graph)
@@ -465,8 +575,41 @@ class Pipelines:
                     envelope.get("format") == "wangp-studio-pipeline" and isinstance(envelope.get("graph"), dict),
                     "Not a valid Studio pipeline JSON file.",
                 )
+                id_map = {}
+                bundled = envelope.get("subpipelines") or {}
+                if isinstance(bundled, dict):
+                    for old_cid, raw_child in bundled.items():
+                        if not isinstance(raw_child, dict) or not isinstance(raw_child.get("nodes"), list):
+                            continue
+                        new_cid = "p_" + uuid.uuid4().hex[:12]
+                        id_map[old_cid] = new_cid
+                    for old_cid, raw_child in bundled.items():
+                        if old_cid not in id_map:
+                            continue
+                        cleaned_child, _ = strip_graph_paths(raw_child)
+                        cleaned_child["id"] = id_map[old_cid]
+                        for cn in cleaned_child.get("nodes", []):
+                            if cn.get("type") == "pipeline":
+                                ref = (cn.get("local") or {}).get("pipeline_id")
+                                if ref in id_map:
+                                    cn["local"]["pipeline_id"] = id_map[ref]
+                        graph_order(cleaned_child, draft=True)
+                        cpath = self.folder / (cleaned_child["id"] + ".json")
+                        crec = {
+                            "id": cleaned_child["id"],
+                            "draft": cleaned_child,
+                            "published": cleaned_child,
+                            "enabled": True,
+                            "revision": uuid.uuid4().hex,
+                        }
+                        write_json(cpath, crec)
                 imported, stripped = strip_graph_paths(envelope["graph"])
                 imported["id"] = "p_" + uuid.uuid4().hex[:12]
+                for node in imported.get("nodes", []):
+                    if node.get("type") == "pipeline":
+                        ref = (node.get("local") or {}).get("pipeline_id")
+                        if ref in id_map:
+                            node["local"]["pipeline_id"] = id_map[ref]
                 graph_order(imported, draft=True)
                 catalog = self.service.list_catalog()["models"]
                 by_id = {m["model_type"]: m for m in catalog}
@@ -509,7 +652,7 @@ class Pipelines:
             path = self.folder / (pid + ".json")
             record = read_json(path)
             if action in ("save", "publish"):
-                graph_order(graph, draft=action == "save")
+                graph_order(graph, draft=True)
                 self.keep_images(graph)
                 record.update(id=pid, draft=graph)
                 if action == "publish":
@@ -528,12 +671,17 @@ class Pipelines:
                 source = data.get("graph") or record.get("published") or record.get("draft")
                 check(isinstance(source, dict) and isinstance(source.get("nodes"), list), "Pipeline not found.")
                 cleaned, stripped = strip_graph_paths(source)
-                return {
+                lib_map = {r["id"]: r for r in self.library()}
+                subs = collect_subpipelines(source, lib_map)
+                out = {
                     "format": "wangp-studio-pipeline",
                     "version": 1,
                     "graph": cleaned,
                     "stripped_paths": stripped,
                 }
+                if subs:
+                    out["subpipelines"] = subs
+                return out
             if action == "delete":
                 check(pid not in self.running, "Wait for the current run to finish.")
                 self.forget_failed(pid)
@@ -548,7 +696,9 @@ class Pipelines:
                 )
                 graph = record["published"]
             order = self.validate(graph)
-            run = Run(self, copy.deepcopy(graph), order, data.get("values", {}), data.get("download") is True)
+            lib_map = {r["id"]: r for r in self.library()}
+            expanded = expand_graph(graph, lib_map)
+            run = Run(self, copy.deepcopy(expanded), order, data.get("values", {}), data.get("download") is True)
             return self.start(run)
 
     def keep_images(self, graph):
@@ -569,7 +719,9 @@ class Pipelines:
                     local[field] = target.relative_to(self.service.outputs_dir()).as_posix()
 
     def validate(self, graph):
-        order = graph_order(graph)
+        lib_map = {r["id"]: r for r in self.library()}
+        expanded = expand_graph(graph, lib_map)
+        order = graph_order(expanded)
         models = {m["model_type"]: m for m in self.service.list_catalog()["models"]}
         kinds = {}
         processes = None
@@ -691,7 +843,19 @@ class Pipelines:
                     self.service.publish({"type": "job", "job": copy.deepcopy(run.job)})
 
     def prune(self, pid, record):
-        keep = {n["id"] for g in (record.get("draft"), record.get("published")) if g for n in g["nodes"]}
+        keep = set()
+        lib_map = None
+        for g in (record.get("draft"), record.get("published")):
+            if not g:
+                continue
+            keep.update(n["id"] for n in g["nodes"])
+            if any(n.get("type") == "pipeline" for n in g["nodes"]):
+                try:
+                    if lib_map is None:
+                        lib_map = {r["id"]: r for r in self.library()}
+                    keep.update(n["id"] for n in expand_graph(g, lib_map)["nodes"])
+                except ValueError:
+                    pass
         for run in self.failed.values():
             if run.pid == pid:
                 keep.update(run.results)

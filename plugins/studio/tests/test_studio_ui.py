@@ -604,6 +604,66 @@ class StudioBrowserTests(TestCase):
         self.assertTrue(editor.evaluate("e => e.scrollWidth <= e.clientWidth + 1"))
         self.assertFalse(self.errors)
 
+    def test_pipeline_phase2d_nested_pipeline_node(self):
+        from postprocessing import catalog
+        page = self.page
+        proc = dict(id="large", label="Enlarge", type="spatial_upsampling", download_needed=False,
+                    parameters=[dict(name="multiplier", type="number", enum=[2, 4], default=2)])
+        self.service.list_postprocesses = lambda: dict(video=[proc], image=[proc])
+        self.enterContext(patch.object(catalog, "find_processes", return_value=[proc]))
+        self.enterContext(patch.object(catalog, "build_process_value", return_value="large2"))
+        # Publish a reusable child pipeline B first.
+        child = dict(id="sub_finisher", name="Quick Upscaler", nodes=[
+            dict(id="m", type="input.image", label="Photo"),
+            dict(id="up", type="upscale", local=dict(process_id="large", parameters=dict(multiplier=2)), links=dict(media="m")),
+            dict(id="out", type="out.image", links=dict(media="up")),
+        ])
+        self.service.pipelines.command(dict(action="publish", graph=child))
+
+        root = self.service.outputs_dir()
+        def fake(prefix):
+            path = root / (prefix + ".png")
+            Image.new("RGB", (80, 80), "purple").save(path)
+            return SimpleNamespace(result=lambda: SimpleNamespace(success=True, generated_files=[str(path)]))
+        self.session.submit_task.side_effect = lambda settings, callbacks: fake(settings["output_filename"])
+        self.session.submit_media_postprocessing.side_effect = lambda path, **kw: fake(Path(path).stem + "_post")
+
+        editor = page.locator("#pipeline-editor")
+        page.click("#pipelines")
+        editor.locator(".pipe-starter").first.wait_for()
+        editor.locator(".pipe-starter").nth(0).click()
+        editor.locator(".pipe-lib-subs").wait_for()
+        lib = editor.locator(".pipe-library")
+        lib.locator(".pipe-lib-subs").get_by_role("button", name="Quick Upscaler", exact=True).click()
+        # Sub-pipeline node exposes dynamic input port "Photo" from child!
+        editor.locator('.pipe-card[data-cat="pipeline"]').locator('[data-port="in_m"]', has_text="Photo").wait_for()
+        editor.locator(".pipe-inspect").get_by_role("button", name="Open sub-pipeline").wait_for()
+
+        # Wire Text to Image -> Quick Upscaler -> Image Output, publish and run.
+        lib.get_by_role("button", name="Text to Image", exact=True).click()
+        editor.locator(".pipe-inspect .pipe-prop", has_text="Local Prompt").locator("textarea").fill("Nested test")
+        page.keyboard.press("Tab")
+        lib.get_by_role("button", name="Image Output", exact=True).click()
+        editor.locator(".pipe-inspect [data-port='media']").select_option(label="Quick Upscaler")
+        editor.locator('.pipe-card[data-cat="pipeline"] strong').click()
+        editor.locator(".pipe-inspect [data-port='in_m']").select_option(label="Text to Image")
+
+        page.locator("#pipe-name").fill("Parent Nested")
+        page.keyboard.press("Tab")
+        editor.get_by_role("button", name="Publish", exact=True).click()
+        page.get_by_text("Published in image", exact=True).wait_for()
+        editor.get_by_role("button", name="Close", exact=True).click()
+
+        page.click('.mode-tab[data-mode="image"]')
+        page.select_option("#task", label="Parent Nested")
+        with page.expect_response("**/api/pipelines") as resp:
+            page.locator("#pipeline-form").get_by_role("button", name="Generate").click()
+        self.assertTrue(resp.value.ok, resp.value.text())
+        page.wait_for_function("state.jobs.some(j => j.pipeline_id && j.status === 'done')")
+        self.assertEqual(self.session.submit_task.call_count, 1)
+        self.assertEqual(self.session.submit_media_postprocessing.call_count, 1)
+        self.assertFalse(self.errors)
+
     def test_pipeline_phase2c_inputs_and_import_export(self):
         page = self.page
         self.service.list_postprocesses = lambda: dict(video=[], image=[])

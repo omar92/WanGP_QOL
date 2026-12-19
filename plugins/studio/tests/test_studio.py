@@ -1716,6 +1716,109 @@ class StudioTests(TestCase):
             self.assertNotIn("image_start",self.session.submit_task.call_args.args[0])
             self.assertEqual(calls.count("still"),1)
 
+    def test_pipeline_phase2d_nested_pipelines(self):
+        import copy
+        import time
+        from postprocessing import catalog
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            service = StudioService(session_override=self.session, outputs_dir_override=folder)
+            img_def = dict(
+                metadata=dict(model_type="img_m", main_output=["image"], media_inputs={}),
+                image_outputs=True, no_lora=True, resolution_budget="1024x1024",
+            )
+            self.session.get_model_def.side_effect = lambda m: img_def
+            service.list_catalog = lambda: {"models": [
+                dict(model_type="img_m", media_type="image", availability=dict(status="available"),
+                     capabilities=dict(text=True)),
+            ]}
+            proc = dict(type="spatial_upsampling", id="lanczos", parameters=[])
+            service.list_postprocesses = lambda: dict(image=[proc], video=[])
+            self.enterContext(patch.object(catalog, "find_processes", return_value=[proc]))
+            self.enterContext(patch.object(catalog, "build_process_value", return_value="lanczos*2"))
+
+            task_calls, post_calls = [], []
+            def submit_task(settings, callbacks):
+                task_calls.append(settings)
+                out = root / (settings["output_filename"] + ".png")
+                Image.new("RGB", (64, 64), (10, 40, 80)).save(out)
+                return SimpleNamespace(result=lambda: SimpleNamespace(success=True, generated_files=[str(out)]))
+            def submit_post(path, callbacks, **kw):
+                post_calls.append(kw)
+                out = root / (Path(path).stem + "_post.png")
+                Image.new("RGB", (128, 128), (20, 80, 120)).save(out)
+                return SimpleNamespace(result=lambda: SimpleNamespace(success=True, generated_files=[str(out)]))
+            self.session.submit_task.side_effect = submit_task
+            self.session.submit_media_postprocessing.side_effect = submit_post
+
+            def run(action_data):
+                job = service.pipelines.command(action_data)
+                for _ in range(200):
+                    cur = next(x for x in service.list_jobs() if x["id"] == job["id"])
+                    if cur["status"] in ("done", "error", "cancelled"):
+                        return cur
+                    time.sleep(.02)
+                self.fail("Pipeline timed out")
+
+            # 1. Publish child pipeline B: input.image -> upscale -> out.image
+            child_b = dict(id="child_b", name="Finisher", nodes=[
+                dict(id="m", type="input.image", label="Image"),
+                dict(id="up", type="upscale", local=dict(process_id="lanczos"), links=dict(media="m")),
+                dict(id="out", type="out.image", links=dict(media="up")),
+            ])
+            service.pipelines.command(dict(action="publish", graph=child_b))
+
+            # 2. Publish parent pipeline A: input.text -> t2i -> sub(child_b) -> out.image
+            parent_a = dict(id="parent_a", name="Create & Finish", nodes=[
+                dict(id="p", type="input.text", required=True),
+                dict(id="gen", type="t2i", local=dict(model_type="img_m", seed=9), links=dict(prompt="p")),
+                dict(id="sub", type="pipeline", label="Finisher", local=dict(pipeline_id="child_b"), links=dict(in_m="gen")),
+                dict(id="out", type="out.image", links=dict(media="sub")),
+            ])
+            rec_a = service.pipelines.command(dict(action="publish", graph=parent_a))
+            res = run(dict(action="run", id="parent_a", revision=rec_a["revision"], values={"p": "Mountain lake"}))
+            self.assertEqual(res["status"], "done", res)
+            self.assertEqual(len(task_calls), 1)
+            self.assertEqual(len(post_calls), 1)
+            self.assertEqual(task_calls[0]["prompt"], "Mountain lake")
+
+            # Repeat unchanged -> both flattened steps reused!
+            res2 = run(dict(action="run", id="parent_a", revision=rec_a["revision"], values={"p": "Mountain lake"}))
+            self.assertEqual(res2["status"], "done", res2)
+            self.assertEqual(len(task_calls), 1)
+            self.assertEqual(len(post_calls), 1)
+
+            # 3. Cycle rejection (A -> B -> A)
+            bad_b = copy.deepcopy(child_b)
+            bad_b["nodes"].append(dict(id="cyc", type="pipeline", local=dict(pipeline_id="parent_a")))
+            bad_b["nodes"][1]["links"]["media"] = "cyc"
+            with self.assertRaisesRegex(ValueError, "Circular sub-pipeline"):
+                service.pipelines.command(dict(action="publish", graph=bad_b))
+
+            # 4. Max depth (> 4) rejection
+            prev_id = "child_b"
+            for i in range(5):
+                gid = f"lvl_{i}"
+                g = dict(id=gid, name=gid, nodes=[
+                    dict(id="m", type="input.image", label="Image"),
+                    dict(id="s", type="pipeline", local=dict(pipeline_id=prev_id), links=dict(in_m="m")),
+                    dict(id="out", type="out.image", links=dict(media="s")),
+                ])
+                if i < 4:
+                    service.pipelines.command(dict(action="publish", graph=g))
+                else:
+                    with self.assertRaisesRegex(ValueError, "maximum depth"):
+                        service.pipelines.command(dict(action="publish", graph=g))
+                prev_id = gid
+
+            # 5. Bundled export + self-contained import remaps subpipeline IDs cleanly.
+            exported = service.pipelines.command(dict(action="export", id="parent_a"))
+            self.assertIn("child_b", exported["subpipelines"])
+            imported = service.pipelines.command(dict(action="import", envelope=exported))
+            new_sub_id = next(n for n in imported["graph"]["nodes"] if n["type"] == "pipeline")["local"]["pipeline_id"]
+            self.assertNotEqual(new_sub_id, "child_b")
+            self.assertTrue(any(r["id"] == new_sub_id and r.get("published") for r in service.pipelines.library()))
+
     def test_pipeline_phase2c_rich_inputs_bypass_and_io(self):
         import time
         from postprocessing import catalog

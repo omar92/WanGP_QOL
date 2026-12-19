@@ -6,7 +6,7 @@ const names = {t2i:'Text to Image',i2i:'Image to Image',ai_edit:'AI Edit',remove
   char_swap:'Character Swap',style_transfer:'Style Transfer',ai_upscale:'AI Upscale',outpaint:'Outpaint',
   t2v:'Text to Video',i2v:'Image to Video',upscale:'Standard Upscale',interpolate:'Frame Interpolation',
   soundtrack:'Add Soundtrack',grab_frame:'Grab Frame',enhance_prompt:'Prompt Enhancer',
-  combine:'Combine Text','out.image':'Image Output','out.video':'Video Output'};
+  pipeline:'Sub-pipeline',combine:'Combine Text','out.image':'Image Output','out.video':'Video Output'};
 const MODEL_NODES = ['t2i','i2i','ai_edit','remove_bg','char_swap','style_transfer','ai_upscale','t2v','i2v'];
 const types = ['image','text','size','seed','choice','number','toggle'];
 const BYPASSABLE = ['upscale','interpolate','ai_upscale','soundtrack','outpaint','remove_bg','enhance_prompt'];
@@ -20,7 +20,7 @@ const fileKind = g => g.nodes.find(n => n.type.startsWith('out.'))?.type.split('
 function stepChain(g) {
   const short = {t2i:'Image',i2i:'Image',ai_edit:'AI Edit',remove_bg:'Cutout',char_swap:'Swap',
     style_transfer:'Style',ai_upscale:'AI Upscale',outpaint:'Outpaint',t2v:'Video',i2v:'Video',upscale:'Upscale',
-    interpolate:'Interpolate',soundtrack:'Soundtrack',grab_frame:'Frame',enhance_prompt:'Enhance',combine:'Combine'};
+    interpolate:'Interpolate',soundtrack:'Soundtrack',grab_frame:'Frame',enhance_prompt:'Enhance',pipeline:'Sub-pipeline',combine:'Combine'};
   const seen = new Set(), out = [];
   function walk(n) {
     if (!n || seen.has(n.id)) return;
@@ -91,7 +91,7 @@ function reachable(g) {
   function walk(n) {
     if (!n || seen.has(n.id)) return;
     seen.add(n.id);
-    for (const id of Object.values(n.links)) walk(g.nodes.find(v=>v.id===id));
+    for (const id of Object.values(n.links || {})) walk(g.nodes.find(v=>v.id===id));
   }
   walk(g.nodes.find(n=>n.type.startsWith('out.')));
   return g.nodes.filter(n=>seen.has(n.id));
@@ -457,6 +457,23 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
         b.ondragstart=e=>e.dataTransfer.setData('application/x-pipeline-node',key);
       }
     }
+    const pubSubs=records.filter(r=>r.published&&r.id!==g.id);
+    if(pubSubs.length){
+      const subGrp=el('div',lib,null,'pipe-lib-group pipe-lib-subs');
+      el('h4',subGrp,'My Pipelines');
+      for(const r of pubSubs){
+        const b=button(subGrp,r.published.name,()=>{
+          change(()=>{
+            const k=graph.nodes.length;
+            const n={id:uid(),type:'pipeline',label:r.published.name,x:(k%4)*250,y:Math.floor(k/4)*300,
+              local:{pipeline_id:r.id},links:{},required:false};
+            graph.nodes.push(n);selected=n.id;
+          });
+        });
+        b.draggable=true;
+        b.ondragstart=e=>e.dataTransfer.setData('application/x-pipeline-sub',r.id);
+      }
+    }
     search.oninput=()=>{
       const q=search.value.toLowerCase();
       lib.querySelectorAll('.pipe-lib-group').forEach(grp=>{
@@ -471,7 +488,17 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     };
     stage.ondragover=e=>e.preventDefault();
     stage.ondrop=e=>{
-      e.preventDefault();const t=e.dataTransfer.getData('application/x-pipeline-node');
+      e.preventDefault();
+      const subId=e.dataTransfer.getData('application/x-pipeline-sub');
+      if(subId&&record(subId)?.published){
+        const [x,y]=point(e),r=record(subId);
+        change(()=>{
+          const n={id:uid(),type:'pipeline',label:r.published.name,x,y,local:{pipeline_id:subId},links:{},required:false};
+          graph.nodes.push(n);selected=n.id;
+        });
+        return;
+      }
+      const t=e.dataTransfer.getData('application/x-pipeline-node');
       if (Object.hasOwn(names,t)) add(t,...point(e));
     };
     stage.onpointerdown=startDrag;
@@ -529,6 +556,10 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
 
   function kind(n) {
     if (!n) return '';
+    if (n.type==='pipeline') {
+      const child=record(n.local?.pipeline_id)?.published;
+      return child?fileKind(child)||'media':'media';
+    }
     if (n.type==='upscale'||n.type==='outpaint') return kind(node(n.links.media))||'media';
     if (n.type==='interpolate'||n.type==='soundtrack') return 'video';
     if (n.type==='grab_frame') return 'image';
@@ -540,8 +571,21 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     return n.type.endsWith('v')?'video':'image';
   }
   const modelOf=n=>state.models.find(m=>m.model_type===n.local.model_type);
+  function subInputs(n) {
+    const child=record(n.local?.pipeline_id)?.published;
+    if(!child)return [];
+    return reachable(child).filter(c=>c.type.startsWith('input.'));
+  }
   function ports(n) {
     const t=n.type;
+    if(t==='pipeline'){
+      const out={};
+      for(const inp of subInputs(n)){
+        const raw=inp.type.split('.')[1];
+        out['in_'+inp.id]=raw==='choice'?'text':raw;
+      }
+      return out;
+    }
     if(t.startsWith('out.'))return {media:kind(n)};
     let result={};
     if(t==='upscale')result={media:'media'};
@@ -569,7 +613,12 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     if(BYPASSABLE.includes(t))result.enabled='toggle';
     return result;
   }
-  function portLabel(key, nodeType) {
+  function portLabel(key, nodeType, ownerNode) {
+    if(nodeType==='pipeline'&&key.startsWith('in_')&&ownerNode){
+      const cid=key.slice(3);
+      const inp=subInputs(ownerNode).find(c=>c.id===cid);
+      return inp?.label||key;
+    }
     if(key==='ref0'&&nodeType==='char_swap')return 'Character sheet';
     if(key==='ref0'&&nodeType==='style_transfer')return 'Style reference';
     return ({image_guide:'Source image',image_start:'Start frame',image_end:'End frame',negative_prompt:'Negative prompt',
@@ -628,6 +677,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     if(n.type.startsWith('input.'))return 'input';
     if(n.type.startsWith('fixed.'))return 'fixed';
     if(n.type.startsWith('out.'))return 'output';
+    if(n.type==='pipeline')return 'pipeline';
     if(n.type==='combine')return 'utility';
     return 'process';
   }
@@ -677,6 +727,11 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       }else if(t==='outpaint'){
         if(!modelOf(n))issues.push({nodeId:n.id,text:n.label+' — choose an outpaint model.'});
         if(!n.links.media)issues.push({nodeId:n.id,text:n.label+' — connect an image or video.'});
+      }else if(t==='pipeline'){
+        const cid=l.pipeline_id;
+        if(!cid)issues.push({nodeId:n.id,text:n.label+' — choose a published pipeline.'});
+        else if(cid===g.id)issues.push({nodeId:n.id,text:n.label+' — cannot reference itself.'});
+        else if(!record(cid)?.published)issues.push({nodeId:n.id,text:n.label+' — referenced pipeline is missing or unpublished.'});
       }else if(t==='fixed.image'&&!l.value){
         issues.push({nodeId:n.id,text:n.label+' — choose a fixed image.'});
       }
@@ -732,7 +787,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       for(const [port,type] of Object.entries(ports(n))) {
         const linked=Boolean(n.links[port]);
         const portRow=el('div',card,null,'pipe-in-row');
-        const pl=portLabel(port,n.type);
+        const pl=portLabel(port,n.type,n);
         const b=button(portRow,(linked?'● ':'○ ')+pl,()=>{
           if(connected)connect(n,port,connected);
           else {selected=n.id;draw();inspect();inspector.querySelector('[data-port="'+port+'"]')?.focus();}
@@ -878,7 +933,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     } else field(box,label,value,update,'textarea');
   }
   function property(n,port,type) {
-    const box=el('div',inspector,null,'pipe-prop'),label=portLabel(port,n.type);
+    const box=el('div',inspector,null,'pipe-prop'),label=portLabel(port,n.type,n);
     const src=node(n.links[port]);
     const choices=graph.nodes.filter(s=>valid(s,n,type)).map(s=>[s.id,s.label]);
     const select=field(box,label,src?.id||'',v=>connect(n,port,v),[['','No connection'],...choices]);
@@ -1079,6 +1134,16 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
         const v=f.type==='checkbox'?f.checked:['integer','number'].includes(f.dataset.paramType)?+f.value:f.value;
         change(()=>n.local.parameters[f.dataset.paramName]=v,false);
       };
+    }else if(n.type==='pipeline'){
+      const pub=records.filter(r=>r.published&&r.id!==graph.id);
+      bind(inspector,'Sub-pipeline',n.local,'pipeline_id',[['','Select pipeline…'],...pub.map(r=>[r.id,r.published.name])],true);
+      const targetRec=record(n.local.pipeline_id);
+      if(targetRec?.draft)button(inspector,'Open sub-pipeline',async()=>{
+        if(!dirty()||confirm('Discard unsaved changes?')){
+          catalog=await api('api/postprocess/catalog');
+          edit(clone(targetRec.draft),true);
+        }
+      });
     }else if(n.type==='grab_frame'){
       bind(inspector,'Frame position',n.local,'position',[['first','First frame'],['last','Last frame'],['percent','By percentage']],true);
       if(n.local.position==='percent'){
