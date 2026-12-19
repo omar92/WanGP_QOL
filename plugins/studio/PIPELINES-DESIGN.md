@@ -223,9 +223,11 @@ Show the failing step and native error in Queue and the editor. **Retry from fai
 
 ### Intermediate files
 
-**1A proof pending.** The current `postprocess` path calls `_gallery_media`, which checks a gallery filename, directory, media kind and revision. Test a private Studio-owned intermediate passed through validated internal processor logic. Keep public gallery checks intact. If native output placement requires another approach, prove that History cannot see intermediate files even during refresh. Stop and report if this cannot be achieved inside Studio.
+**v0.64.0 implementation.** [The runner](pipelines.py) assigns each native attempt a fresh `studioPipe_` filename with a UUID suffix. Studio excludes those filenames from History from the first directory scan. The runner checks the returned path, prefix and kind and uses that exact result with shared generation preparation or internal spatial processor validation. The public gallery endpoint retains its filename and revision checks. A separate final copy and Studio source link preserve the History item independently of last-result replacement.
 
-Prove both an image and a video can feed Standard Upscale, and an image can feed another generation step. Verify actual job output references while another job is writing. Record the chosen mechanism and verification evidence here before 1B.
+**v0.64.1** · Native post-processing derives the name from the source, even when given an output filename. Pass a private copy with the attempt's UUID as its stem. Accept that exact stem or its native `_post` and numbered variants only in the expected output directory. Track the actual returned stem to preserve sidecars and clean up only owned artifacts. Remove the staged input after the native handle finishes.
+
+The isolated handoff, mixed video and retry tests use simulated native handles. They verify that unrelated gallery media stays visible, intermediates feed the intended steps and obsolete attempts are removed. Completed results survive scratch cleanup. Retry is limited to the last failed run per pipeline in the current server process.
 
 Keep the last successful file available after temporary scratch cleanup. Retain completed steps needed for an active run or retry. When a record is replaced or a node is deleted, release its obsolete Studio-owned file once no run or other consumer needs it. Preserve originals, fixed assets, referenced sources and History items. Remove failed scratch files only after writers stop. No separate expiry timer or eviction service is required.
 
@@ -275,29 +277,19 @@ Start at the [1A handoff](PIPELINES-ROADMAP.md#1a--foundation). The following ob
 
 ### Worked data example
 
-This abbreviated graph shows identity and wiring, not a request to submit. Model and processor selections are deliberately omitted. A runnable revision must resolve real compatible selections. Positions are editor metadata. Each link lists source node, output, target node and input.
+This draft uses the v0.64.0 graph shape. Choose compatible models in the Inspector before publishing. Each node has a single result. Its `links` map names the source node for each connected input. The order of reachable input nodes in `nodes` determines form order. The library record holds the publication revision separately.
 
 ```json
 {
-  "schemaVersion": 1,
-  "pipelineId": "portrait-motion",
-  "revision": 3,
+  "id": "portrait-motion",
   "name": "Animate a portrait",
-  "inputOrder": ["photo", "motion"],
   "nodes": [
-    {"id": "photo", "kind": "input.image", "label": "Portrait", "required": true},
-    {"id": "motion", "kind": "input.text", "label": "Motion description", "required": true},
-    {"id": "restore", "kind": "imageToImage", "local": {"prompt": "Preserve the face and colors."}},
-    {"id": "animate", "kind": "imageToVideo", "local": {"prompt": "Slow camera push."}},
-    {"id": "enlarge", "kind": "standardUpscale"},
-    {"id": "result", "kind": "output.video"}
-  ],
-  "links": [
-    ["photo", "value", "restore", "image_guide"],
-    ["restore", "image", "animate", "image_start"],
-    ["motion", "value", "animate", "prompt"],
-    ["animate", "video", "enlarge", "media"],
-    ["enlarge", "video", "result", "media"]
+    {"id":"photo","type":"input.image","label":"Portrait","required":true,"x":0,"y":0,"local":{},"links":{}},
+    {"id":"motion","type":"input.text","label":"Motion description","required":true,"x":250,"y":310,"local":{},"links":{}},
+    {"id":"restore","type":"i2i","label":"Restore","x":250,"y":0,"local":{"prompt":"Preserve the face and colors.","seed":42},"links":{"image_guide":"photo"}},
+    {"id":"animate","type":"i2v","label":"Animate","x":500,"y":0,"local":{"prompt":"Slow camera push.","seed":43},"links":{"image_start":"restore","prompt":"motion"}},
+    {"id":"enlarge","type":"upscale","label":"Enlarge","x":750,"y":0,"local":{"process_id":"lanczos","parameters":{"multiplier":2}},"links":{"media":"animate"}},
+    {"id":"result","type":"out.video","label":"Video Output","x":1000,"y":0,"local":{},"links":{"media":"enlarge"}}
   ]
 }
 ```

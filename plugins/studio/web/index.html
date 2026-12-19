@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>WanGP Studio</title>
   <link rel="stylesheet" href="assets/css/studio.css">
+  <link rel="stylesheet" href="assets/css/pipelines.css">
 </head>
 <body>
   <div class="studio-shell">
@@ -26,6 +27,7 @@
         </nav>
       </div>
       <div class="topbar-right">
+        <button type="button" id="pipelines" class="icon-btn">Pipelines</button>
         <button type="button" id="queue-pill" class="pill-btn" title="Toggle inspector &amp; queue">
           <span class="pulse-dot" aria-hidden="true"></span>
           <span id="queue-pill-label">Queue (0)</span>
@@ -41,6 +43,7 @@
       <label class="field-stack task-field">Task
         <select id="task" aria-label="Creation task"></select>
       </label>
+      <div id="pipeline-form" hidden></div>
       <div class="attachments-bar" id="attachments-bar">
         <input type="file" id="attach-file-input" class="sr-only" multiple>
         <div class="ref-tray-head hidden" id="ref-tray-head">
@@ -1265,6 +1268,7 @@
 
   <div id="card-context-menu" class="menu-popover card-context-menu hidden" role="menu"></div>
 
+  <dialog id="pipeline-editor" aria-label="Pipeline editor"></dialog>
   <script type="module" src="assets/js/app.js"></script>
 </body>
 </html>

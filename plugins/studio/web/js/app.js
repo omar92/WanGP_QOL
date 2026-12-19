@@ -1010,7 +1010,9 @@ const TASK_GROUPS = {
   ],
 };
 
+let pipelines;
 function setMode(mode, name, restoredDraft) {
+  pipelines?.leave();
   saveDraft();
   const previousTask = task?.[0];
   if (name === 'Text to audio') name = 'Sound effects';
@@ -1049,6 +1051,7 @@ function setMode(mode, name, restoredDraft) {
   }
   if (previousTask !== task[0] || state.mode !== mode) $('model-search-input').value = '';
   $('task').value = task[0];
+  pipelines?.options(mode);
   undoEnhancement = null;
   $('undo-enhance').classList.add('hidden');
   const draft = restoredDraft || drafts[task[0]] || (task[0] === 'Sound effects' ? drafts['Text to audio'] : undefined);
@@ -2754,7 +2757,7 @@ function openCardContextMenu(item, x, y) {
   closeActionMenus();
   closeCardContextMenu();
   const menu = $('card-context-menu');
-  const canRestore = Boolean(item.settings?.model_type || item.lineage?.postprocess || item.lineage?.enhance || item.lineage?.has_crop);
+  const canRestore = Boolean(item.lineage?.pipeline || item.settings?.model_type || item.lineage?.postprocess || item.lineage?.enhance || item.lineage?.has_crop);
   const canRemix = Boolean(item.settings?.prompt || item.settings?.seed != null);
   const canCompareSrc = Boolean(item.lineage?.source && item.lineage?.source_exists && ['image', 'video'].includes(item.kind));
   const hasSource = Boolean(item.lineage?.source || item.lineage?.source_name);
@@ -3235,7 +3238,7 @@ function renderGallery() {
 }
 
 function updateImageActions(container, item) {
-  const canRestore = Boolean(item.settings?.model_type || item.lineage?.postprocess || item.lineage?.enhance || item.lineage?.has_crop);
+  const canRestore = Boolean(item.lineage?.pipeline || item.settings?.model_type || item.lineage?.postprocess || item.lineage?.enhance || item.lineage?.has_crop);
   const missingModel = !item.settings?.model_type;
   for (const button of container.querySelectorAll('.restore-image')) {
     button.disabled = !canRestore;
@@ -3589,6 +3592,7 @@ $('clear-finished').onclick = () => {
 };
 
 function renderJobs() {
+  pipelines?.progress();
   renderLivePreview();
   const active = state.jobs.filter(isActiveJob);
   const activeCount = active.length;
@@ -3640,6 +3644,7 @@ function renderJobs() {
       ${(elapsed || canOpen) ? `<div class="job-meta"><span>${escapeHtml(elapsed)}</span>${canOpen ? '<span class="job-open">View result →</span>' : ''}</div>` : ''}
       ${isActive ? `<div class="progress-bar"><div class="progress-fill" style="width:${Number(job.progress || 0)}%"></div></div>` : ''}
     `;
+    if (job.pipeline_id) pipelines?.jobButtons(card, job);
     if (job.soundtrack_ready) {
       const review = document.createElement('button');
       review.type = 'button';
@@ -4101,6 +4106,7 @@ function recordPromptHistory(entry) {
 }
 
 async function submitGeneration() {
+  if (pipelines?.active()) return;
   if (!state.activeModel) {
     toast('Select a model first.', 'error');
     return;
@@ -4143,6 +4149,11 @@ async function submitGeneration() {
 
 function upsertJob(job) {
   const idx = state.jobs.findIndex((j) => j.id === job.id);
+  if (idx >= 0 && job.pipeline_id && job.attempt > state.jobs[idx].attempt) {
+    state.jobs[idx] = job;
+    renderJobs();
+    return;
+  }
   if (idx >= 0 && ['done', 'error', 'cancelled'].includes(state.jobs[idx].status) &&
       !(state.jobs[idx].soundtrack_ready && job.soundtrack_ready === false)) return;
   if (idx >= 0 && (job.status === 'queued' ||
@@ -4265,6 +4276,7 @@ function connectEvents() {
         if (job && ['queued', 'running'].includes(job.status)) {
           job.preview = preview;
           renderLivePreview();
+          pipelines?.progress();
         }
       }
       if (msg.type === 'job' && msg.job) upsertJob(msg.job);
@@ -4328,6 +4340,7 @@ function removeGalleryImage(path) {
 }
 
 async function restoreSettings(saved, item) {
+  if (saved.kind === 'pipeline') return pipelines.restore(saved.recipe);
   const savedAttachments = saved.attachments || {};
   const savedFields = saved.fields || {};
   const savedLoras = Array.isArray(saved.loras) ? saved.loras : [];
@@ -4657,7 +4670,10 @@ function bindEvents() {
   $('neg-prompt-input').addEventListener('input', () => { negativeEdited = true; });
   $('music-style').addEventListener('input', renderActiveModelBar);
   $('audio-duration').oninput = renderReadout;
-  $('task').onchange = () => setMode(state.mode, $('task').value);
+  $('task').onchange = () => {
+    if ($('task').value.startsWith('pipe:')) return pipelines.select($('task').value.slice(5));
+    setMode(state.mode, $('task').value);
+  };
   for (const id of draftFields) $(id).addEventListener('input', () => {
     saveDraft(); rememberWork(); renderProfileBar();
   });
@@ -6042,6 +6058,15 @@ async function receiveMultiFiles(files) {
 }
 
 async function receiveMedia(file, item, slot, replacement) {
+  if (pipelines?.active() && !slot) {
+    const zones = document.querySelectorAll('#pipeline-form .pipe-image');
+    if (zones.length !== 1) return toast('Choose an image field in the pipeline.', 'info');
+    const transfer = new DataTransfer();
+    if (file) transfer.items.add(file);
+    else if (item) transfer.setData('application/x-studio-gallery', item.path);
+    zones[0].dispatchEvent(new DragEvent('drop', {dataTransfer:transfer}));
+    return;
+  }
   if (!task) return;
   const kind = item?.kind || uploadKind(file);
   if (!kind) return toast('Choose a supported image, video or audio file.', 'error');
@@ -9860,6 +9885,9 @@ async function init() {
     renderJobs();
     setMode(drafts.last?.mode || 'video', drafts.last?.name);
     connectEvents();
+    import('./pipelines.js').then(({setupPipelines}) => {
+      pipelines = setupPipelines({state, api, toast, setMode, renderProcessorFields, showPanel, favorites, isFastModel});
+    }).catch(err => toast('Pipelines: ' + err.message, 'error'));
   } catch (err) {
     const attention = $('attention');
     attention.textContent = '';

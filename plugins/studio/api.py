@@ -326,6 +326,28 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
         except (ValueError, TypeError) as error:
             raise HTTPException(400, str(error)) from None
 
+    @app.get("/api/pipelines")
+    def pipelines():
+        return service.pipelines.library()
+
+    @app.get("/api/pipelines/{job_id}")
+    def pipeline_snapshot(job_id: str):
+        if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+            raise HTTPException(404)
+        path = service.pipelines.folder / "runs" / (job_id + ".json")
+        if not path.is_file() or path.is_symlink():
+            raise HTTPException(404, "Run snapshot unavailable.")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    @app.post("/api/pipelines")
+    def pipeline_action(data: dict[str, Any]):
+        try:
+            if len(json.dumps(data)) > 2_000_000:
+                raise ValueError("Pipeline configuration too large.")
+            return service.pipelines.command(data)
+        except (KeyError, AttributeError, TypeError, ValueError, OSError) as error:
+            raise HTTPException(400, str(error)) from None
+
     @app.get("/api/jobs")
     def jobs():
         return {"jobs": service.list_jobs()}

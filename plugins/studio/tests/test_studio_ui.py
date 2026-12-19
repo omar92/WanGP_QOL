@@ -108,6 +108,9 @@ class StudioBrowserTests(TestCase):
                 guide_custom_choices={"choices": [("Virtual Try-On", "UV")], "default": "UV", "visible": False},
                 image_ref_choices={"choices": [("Garment Ratio", "KI"), ("Selected", "I")], "default": "I"},
             )
+        if self._testMethodName.startswith("test_pipeline"):
+            model["media_inputs"]["image"] = {"start": True}
+            definitions["regular"]["guide_custom_choices_image"] = {"choices": [["Denoise", "VG"]]}
         session.get_model_def.side_effect = definitions.get
         self.service = StudioService(session_override=session, outputs_dir_override=str(root))
         self.session = session
@@ -187,6 +190,132 @@ class StudioBrowserTests(TestCase):
         self.assertTrue(response.value.ok, response.value.text())
         self.assertFalse(self.errors)
         return response.value.request.post_data_json, self.session.submit_task.call_args.args[0]
+
+    def test_pipeline_composer_baseline(self):
+        from postprocessing import catalog
+        page = self.page
+        self.service._watch_job = Mock()
+        for mode, name, slot in [
+            ("image", "Text to image", None), ("image", "Image to image", "image_guide"),
+            ("video", "Text to video", None), ("video", "Animate an image", "image_start")
+        ]:
+            page.locator(f'.mode-tab[data-mode="{mode}"]').click()
+            page.select_option("#task", value=name)
+            if slot:
+                page.locator(".media-card", has_text="first.png").drag_to(page.locator(f'[data-attach-slot="{slot}"]'))
+            page.fill("#prompt-input", "Clouds over mountains")
+            page.fill("#seed-input", "223")
+            payload, queued = self.submit_image()
+            self.assertEqual(payload["task_name"], name)
+            self.assertEqual(queued["seed"], 223)
+            self.assertEqual(queued["prompt"], payload["prompt"])
+            self.assertTrue(queued["resolution"])
+            if slot:
+                self.assertEqual(Path(queued[slot]).name, "first.png")
+        (self.service.outputs_dir() / "source.mp4").write_bytes(self.clip.video)
+        proc = dict(id="large", label="Enlarge", type="spatial_upsampling", download_needed=False,
+                    parameters=[dict(name="multiplier", type="number", enum=[2, 4], default=2)])
+        self.service.list_postprocesses = lambda: dict(video=[proc], image=[proc])
+        self.enterContext(patch.object(catalog, "find_processes", return_value=[proc]))
+        self.enterContext(patch.object(catalog, "build_process_value", return_value="large2"))
+        page.reload()
+        for kind, source in (("image", "first.png"), ("video", "source.mp4")):
+            page.locator(".media-card", has_text=source).click()
+            page.click(f"#{kind}-enhance-menu .menu-trigger")
+            page.click("#image-enhance-menu [data-image-action='upscale']" if kind == "image"
+                       else "#video-enhance-menu button:has-text('Upscale resolution')")
+            with page.expect_response("**/api/postprocess") as result:
+                page.click("#upscale-run-btn")
+            self.assertTrue(result.value.ok, result.value.text())
+            self.assertEqual(result.value.request.post_data_json["process_id"], "large")
+            self.assertEqual(self.session.submit_media_postprocessing.call_args.kwargs["spatial_upsampling"], "large2")
+        self.assertFalse(self.errors)
+
+    def test_pipeline_editor(self):
+        from postprocessing import catalog
+        page = self.page
+        proc = dict(id="large", label="Enlarge", type="spatial_upsampling", download_needed=False,
+                    parameters=[dict(name="multiplier", type="number", enum=[2, 4], default=2)])
+        self.service.list_postprocesses = lambda: dict(video=[proc], image=[proc])
+        self.enterContext(patch.object(catalog, "find_processes", return_value=[proc]))
+        self.enterContext(patch.object(catalog, "build_process_value", return_value="large2"))
+        root = self.service.outputs_dir()
+        def fake(prefix):
+            path = root / (prefix + ".png")
+            Image.new("RGB",(80,80),"green").save(path)
+            return SimpleNamespace(result=lambda:SimpleNamespace(success=True, generated_files=[str(path)]))
+        self.session.submit_task.side_effect=lambda settings,callbacks:fake(settings["output_filename"])
+        self.session.submit_media_postprocessing.side_effect=lambda path,**kw:fake(Path(path).stem+"_post")
+        editor = page.locator("#pipeline-editor")
+        def click(name):
+            editor.get_by_role("button",name=name,exact=True).click()
+        def screen(name):
+            if os.getenv("STUDIO_PIPELINE_SCREEN"):
+                page.screenshot(path=str(Path(os.environ["STUDIO_PIPELINE_SCREEN"])/(name+".png")))
+        page.click("#pipelines")
+        page.locator(".pipe-starter").nth(3).click()
+        page.locator(".pipe-card strong",has_text="Text to Image").click()
+        page.locator(".pipe-inspect summary",has_text="Advanced settings").wait_for()
+        screen("editor")
+        page.locator(".pipe-inspect .pipe-prop",has_text="Local Seed").locator("input").fill("18")
+        page.keyboard.press("Tab")
+        page.locator(".pipe-card strong",has_text="Scene description").click()
+        page.locator(".pipe-inspect").get_by_label("Node name").fill("Describe scene")
+        page.keyboard.press("Tab")
+        click("Save draft")
+        page.get_by_text("Saved draft",exact=True).wait_for()
+        click("Publish")
+        page.get_by_text("Published in image",exact=True).wait_for()
+        click("Close")
+        page.click('.mode-tab[data-mode="image"]')
+        page.select_option("#task",label="Generate a larger image")
+        form=page.locator("#pipeline-form")
+        form.get_by_label("Describe scene *").fill("Autumn forest")
+        with page.expect_response("**/api/pipelines") as response:
+            form.get_by_role("button",name="Generate").click()
+        self.assertTrue(response.value.ok,response.value.text())
+        page.wait_for_function("state.jobs.some(j=>j.pipeline_id && j.status==='done')")
+        self.assertEqual(self.session.submit_task.call_args.args[0]["prompt"],"Autumn forest")
+        self.assertEqual(self.session.submit_task.call_args.args[0]["seed"],18)
+        self.assertEqual(self.session.submit_media_postprocessing.call_args.kwargs["spatial_upsampling"],"large2")
+        screen("form")
+        page.locator(".media-card",has_text="Pipeline_").first.wait_for()
+        page.locator("#preview .restore-image:visible, .image-actions .restore-image:visible").first.click()
+        form.get_by_role("button",name="Open as draft").wait_for()
+        self.assertEqual(form.get_by_label("Describe scene *").input_value(),"Autumn forest")
+        form.get_by_role("button",name="Generate").click()
+        page.wait_for_function("state.jobs.filter(j=>j.pipeline_id && j.status==='done').length===2")
+        self.assertEqual(self.session.submit_task.call_count,1)
+        self.assertEqual(self.session.submit_media_postprocessing.call_count,1)
+        page.click("#pipelines")
+        click("Edit")
+        page.locator(".pipe-card strong",has_text="Describe scene").wait_for()
+        editor.locator(".pipe-state",has_text="Reused").first.wait_for()
+        page.locator(".pipe-card strong",has_text="Standard Upscale").click()
+        editor.locator('[data-param-name="multiplier"]').select_option("4")
+        editor.get_by_text("Settings changed since this run",exact=False).wait_for()
+        self.assertEqual(editor.locator(".pipe-state:not(:empty)").count(),0)
+        click("Undo")
+        editor.locator(".pipe-state",has_text="Reused").first.wait_for()
+        page.locator(".pipe-card strong",has_text="Text to Image").click()
+        page.locator(".pipe-inspect .pipe-prop",has_text="Describe scene").filter(
+            has=page.locator('[data-port="prompt"]')).get_by_text("Disconnect").click()
+        page.locator(".pipe-prop",has_text="Local Prompt").get_by_text("Expose to Studio").click()
+        click("Undo")
+        click("Undo")
+        click("Run draft")
+        editor.get_by_label("Describe scene *").wait_for()
+        click("Close")
+        page.goto(page.url+"?embedded=1")
+        page.set_viewport_size(dict(width=420,height=850))
+        page.click("#theme-toggle")
+        page.click("#pipelines")
+        page.locator(".pipe-starter").nth(2).click()
+        page.locator(".pipe-card strong",has_text="Image to Video").click()
+        editor.locator(".pipe-inspect summary",has_text="Advanced settings").wait_for()
+        screen("narrow")
+        self.assertTrue(editor.evaluate("e=>e.scrollWidth<=e.clientWidth+1"))
+        self.assertFalse(self.errors)
 
     def test_download_sizes(self):
         page = self.page

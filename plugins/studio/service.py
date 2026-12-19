@@ -883,6 +883,8 @@ class StudioService:
         self._enhance_lock = threading.Lock()
         from .lipread_jobs import LipJobs
         self.lip_jobs = LipJobs(self)
+        from .pipelines import Pipelines
+        self.pipelines = Pipelines(self)
         self._jobs: dict[str, dict[str, Any]] = {}
         self._soundtracks = {}
         self._job_handles: dict[str, Any] = {}
@@ -984,6 +986,8 @@ class StudioService:
                 item["soundtrack_ready"] = False
                 item["finished_at"] = item.get("finished_at") or now
                 dirty = True
+            if item.get("pipeline_id"):
+                item["retryable"] = False
             self._jobs[jid] = item
         if dirty:
             self._save_jobs_locked()
@@ -2918,6 +2922,13 @@ class StudioService:
         lines = [line for line in result.splitlines() if not line.startswith(prompt_parser.PROMPT_UNIT_PREFIX)]
         return {"prompt": "\n".join(lines).strip()}
 
+    @staticmethod
+    def single_task_settings(session, settings):
+        """Resolve one independent composer or pipeline task without mutating the draft."""
+        merged = session.merge_settings_with_defaults(copy.deepcopy(settings))
+        merged.update(batch_size=1, repeat_generation=1)
+        return merged
+
     def generate(self, payload: dict[str, Any]) -> dict[str, Any]:
         session = self._session()
         soundtrack_methods = _soundtrack_methods()
@@ -3006,9 +3017,7 @@ class StudioService:
                 item_settings["seed"] = base_seed + idx
             if soundtrack and item_settings["seed"] < 0:
                 item_settings["seed"] = uuid.uuid4().int % 1_000_000_000
-            merged = {} if soundtrack else session.merge_settings_with_defaults(item_settings)
-            # Studio already creates one queue entry per batch item, even for restored presets.
-            merged.update(batch_size=1, repeat_generation=1)
+            merged = {} if soundtrack else self.single_task_settings(session, item_settings)
             job_id = uuid.uuid4().hex
             record = {
                 "id": job_id,
@@ -3710,6 +3719,8 @@ class StudioService:
     def image_settings(self, name: str, revision: str) -> dict:
         path, kind = self._gallery_media(name, revision)
         sources = self._read_sources(path)
+        if sources.get("pipeline"):
+            return {"kind": "pipeline", "recipe": sources["pipeline"]}
         pp = sources.get("postprocess") if isinstance(sources.get("postprocess"), dict) else None
         if isinstance(sources.get("soundtrack"), dict):
             recipe = sources["soundtrack"]
@@ -4621,7 +4632,7 @@ class StudioService:
         out_root = self.outputs_dir()
         entries: list[tuple[float, int, int, Path, str]] = []
         for entry in out_root.iterdir():
-            if entry.name in EXCLUDED_DIRS or entry.name.startswith(".") or re.match(r"studio(?:Tile|Outpaint|Sound|Dub)_[0-9a-f]{32}", entry.name):
+            if entry.name in EXCLUDED_DIRS or entry.name.startswith(".") or re.match(r"studio(?:Tile|Outpaint|Sound|Dub|Pipe)_[0-9a-f]{32}", entry.name):
                 continue
             if entry.is_file():
                 entry_kind = _kind_from_suffix(entry)
@@ -4699,6 +4710,8 @@ class StudioService:
         for mtime, mtime_ns, size, path, entry_kind, meta, cached_sources in matched[:eff_limit]:
             rel = path.relative_to(out_root).as_posix()
             lineage = self._extract_lineage(path, cached_sources) if cached_sources else None
+            if cached_sources.get("pipeline"):
+                lineage = {"task": cached_sources.get("task"), "pipeline": True}
             extra_fields: dict[str, Any] = {
                 k: meta.pop(k)
                 for k in ("codec", "audio_codec", "has_audio", "mesh_summary", "viewer_options")

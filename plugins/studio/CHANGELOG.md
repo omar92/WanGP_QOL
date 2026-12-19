@@ -4,6 +4,23 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.64.1 (2026-12-19)
+
+### Pipeline Standard Upscale
+
+- Fixed “Unexpected native output location” when WanGP appends `_post` or a numbered suffix to an image or video. Each attempt now uses a private source copy. Studio validates the returned filename, preserves native sidecars and reuses the result on unchanged runs.
+- The editor hides previous results and retry controls when the graph differs from the submitted snapshot. Undoing the edit restores matching progress.
+- Added image and video filename regressions, unrelated-file rejection, metadata and reuse checks, and browser coverage for changing an upscale setting after completion.
+
+## v0.64.0 (2026-12-19)
+
+### Studio Pipelines
+
+- Added a graph editor with three starter drafts, per-node model settings, typed links, shared fixed values, named image/text/size/seed controls, Combine Text, undo/redo and Studio form preview.
+- Added local draft and publication management, generated Image and Video tasks, frozen run snapshots, sequential execution, live Queue progress, cancellation, manual retry and one reusable last successful result per processing node.
+- Connected ordinary Text to Image, Image to Image, Text to Video, Animate an image and standard spatial enlargement to the existing Studio service. Only the final result appears in History. Load settings recognizes local pipeline recipes even without an embedded generation model.
+- Added isolated tests for ordinary composer behavior, file handoff, image/video execution, reuse, retry, cancellation, publication, form round trips and narrow layouts. Native GPU verification remains outstanding.
+
 ## v0.63.0 (2026-12-18)
 
 ### Enhance quality (same-size cleanup presets)

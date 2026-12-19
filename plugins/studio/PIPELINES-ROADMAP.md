@@ -1,6 +1,6 @@
 # Studio Pipelines — active Phase 1 plan
 
-**Planned · 19 December 2026 · Studio Dev** · [Design and walkthrough](PIPELINES-DESIGN.md) · [Main tracker](ROADMAP.md#development-tracker)
+**In review · v0.64.1 · 19 December 2026 · Studio Dev** · [Design and walkthrough](PIPELINES-DESIGN.md) · [Main tracker](ROADMAP.md#development-tracker)
 
 Build a custom task by linking normal Studio operations. Let the creator choose what appears in Studio. A runner can supply a portrait and motion prompt, then watch the finished video take shape without opening the editor.
 
@@ -15,10 +15,10 @@ Build a custom task by linking normal Studio operations. Let the creator choose 
 
 | Milestone | Status | Exit check |
 |---|---|---|
-| 1A · Foundation | Planned | Unchanged composer tests pass before and after extraction. Hidden intermediate files feed generation and both upscale kinds safely. |
-| 1B · Editor | Planned | Build, edit, save and reopen a graph with independent Inspectors, reusable values, Combine Text and the correct exposed form. |
-| 1C · Execution | Planned | Run all five operations from the editor. Verify sequential execution, last-result reuse, progress, cancellation and retry. |
-| 1D · Studio integration | Planned | Publish and run from Studio, restore from History and verify the three starters, both entry points and existing workflows. |
+| 1A · Foundation | In review | Ordinary composer checks passed. Native Lanczos files confirmed the source-derived naming convention. [File handoff](PIPELINES-DESIGN.md#intermediate-files) now tested with those names in isolated image and video sessions. |
+| 1B · Editor | In review | Browser checks covered editing, connections, drafts, exposing fields, Combine Text, undo and form preview. Check model-specific settings against additional installed models. |
+| 1C · Execution | In review | Simulated all five operations, last-result reuse, failed-step retry and cancellation. Verify native previews, timing and encoded results. |
+| 1D · Studio integration | In review | Studio publication, disable, History restore, repeated Generate and narrow layouts exercised. Verify the full native round trip after restart. |
 
 ### 1A — Foundation
 
@@ -47,7 +47,11 @@ Provide the [three starter drafts](PIPELINES-DESIGN.md#2-starting-a-pipeline) an
 
 ## Tracking and verification
 
-Follow [AGENTS.md](AGENTS.md#5-verification-before-finishing-or-committing). For each milestone update both trackers with status, version or commit, tests, remaining issues and next action. Separate simulated tests, live catalog checks and inspected GPU results. A skipped test is not a pass. All four milestones remain planned.
+**v0.64.1** · The recorded Lanczos 2× run produced 3072×5440 files but failed Studio's filename check. Regression tests reproduce native suffixes, validate ownership and check stale editor state. Confirm the patched handoff on a fresh native run after restarting Studio Dev.
+
+Follow [AGENTS.md](AGENTS.md#5-verification-before-finishing-or-committing). For each milestone update both trackers with status, version or commit, tests, remaining issues and next action. A skipped test is not a pass.
+
+**v0.64.0** · [Backend tests](tests/test_studio.py) exercise simulated handoffs, reference changes, job counts, retry, cancellation and restore data. [Playwright checks](tests/test_studio_ui.py) exercise the ordinary composer and pipeline controls. A separate isolated browser check at `/studio-dev/?embedded=1` wired Text Input → Combine Text → Text to Video → Video Output, published and disabled it. The live catalog reported available text and animation models but no installed ordinary Image to Image model at inspection time. CPU Lanczos doubled a one-frame and a three-frame 96×64 tensor to 192×128. No GPU generation or native video quality claim. Next check after a server restart is the generated-still animation starter using installed models and fixed seeds.
 
 ## Future reference
 

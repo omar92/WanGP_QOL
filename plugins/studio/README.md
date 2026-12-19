@@ -47,6 +47,20 @@ Studio uses WanGP’s runtime dependencies. Individual models, LoRAs and process
 | Generate a sound, reuse a voice or create a mesh | [Audio, speech and 3D](#audio-speech-and-3d) |
 | Repeat a result, change the seed or recover references | [Reuse, lineage and recovery](#reuse-lineage-and-recovery) |
 
+## Studio Pipelines
+
+Choose **Pipelines** in the top bar and start with **Generate a larger image**, **Animate a generated image**, **Restore and animate a portrait** or a blank canvas. Each starter makes an independent editable draft. Select compatible models for unresolved steps. Ordinary **Image to Image** needs a model with image control support.
+
+1. Add nodes from the library by clicking or dragging. Drag a card to move it, drag the background to pan, and use the wheel, **+**, **−** or **Fit** to zoom. Connect an output by clicking it and then a compatible input. The Inspector also has connection pickers. Use Undo/Redo or Ctrl+Z / Ctrl+Y outside fields.
+2. Select a card to edit its settings, including model, preset, LoRAs and model-specific fields. **Expose to Studio** creates a named image, text, size or seed input. **Create fixed value** shares a constant. Connecting overrides the local value and disconnecting restores it. Use **Combine Text** to join instructions and user text. A direct prompt link replaces the prompt.
+3. Finish with one **Image Output** or **Video Output**. **Standard Upscale** uses normal spatial enlargement methods such as Lanczos. AI Upscale, Enhance Quality, audio and interpolation are outside this release.
+4. Click the background to rename the pipeline, reorder fields and preview the form. **Run draft** tests it. **Save draft** preserves edits separately from the published task. **Publish** enables the task under **My Pipelines** in the corresponding Studio task picker. Manage, duplicate, disable or delete it from the Pipelines library.
+5. Open **Queue → View pipeline** to inspect a run. Cancel from Queue or the editor. **Retry from failed step** uses completed results in the same run until a newer run starts or the server restarts. **Load settings** on a result restores its saved configuration and resolved seeds.
+
+Changing a method or connection hides results for the previous configuration. Use **Run draft** for the edited graph. Retry always uses the original run settings. Standard Upscale temporarily copies its input to an isolated work directory so WanGP can derive an output name safely. Allow temporary space for a copy of the input, especially for video.
+
+Only the last successful result of each processing node is reusable. Keep the seed fixed to reuse unchanged steps. A new random seed, changed input or missing result can trigger fresh processing. Run one instance of a given pipeline at a time. Studio stores the library, last-result records and run snapshots under `outputs/.studio-pipelines`, fixed image copies under `studio_uploads` and intermediate media with reserved `studioPipe_` filenames outside normal History. Allow disk space for one result per processing step and final outputs.
+
 ## Workspace Layout
 
 Studio is organized as a focused 3-column workspace (with collapsible sidebars and draggable split grips):
@@ -409,6 +423,8 @@ Use **More ▾ → Export copy…** in Preview, **Tools ▾ → Export copy…**
 | File | Purpose |
 |---|---|
 | [`__init__.py`](__init__.py) | Package marker for `plugins.studio` imports |
+| [`pipelines.py`](pipelines.py) | Graph validation, saved drafts, publication, sequential execution, retry and reuse |
+| [`web/js/pipelines.js`](web/js/pipelines.js) and [`web/css/pipelines.css`](web/css/pipelines.css) | Pipeline library, graph canvas, Inspector, generated task forms and run status |
 | [`lipread.py`](lipread.py) | Optional standalone English visual speech experiment, worker CLI, and local setup |
 | [`lipread_tracking.py`](lipread_tracking.py) | Isolated MediaPipe face detection, manual speaker tracking, and Auto-AVSR worker runner |
 | [`lipread_jobs.py`](lipread_jobs.py) | Bounded in-memory text-only lip-reading job registry, subprocess worker lifecycle, and readiness checks |
@@ -440,6 +456,8 @@ Use **More ▾ → Export copy…** in Preview, **Tools ▾ → Export copy…**
 | [`LICENSE.txt`](LICENSE.txt) / [`screenshot.png`](screenshot.png) | WanGP Community License 2.0 and workspace preview screenshot |
 
 ## API reference
+
+**GET api/pipelines** lists local drafts and published copies. **POST api/pipelines** accepts JSON with an `action`. Use `save`, `publish` or `test` with a graph, `toggle` or `delete` with an ID, `run` with the enabled pipeline ID and current revision, or `retry` with the failed job ID in `job`. Supply `values` keyed by input node ID for test/run and `download: true` only after confirming missing downloads. **GET api/pipelines/{job_id}** returns the frozen graph for a retained job. Progress and cancellation use the regular jobs API.
 
 Paths below are relative to the plugin mount. For example, the development catalog is at `/studio-dev/api/catalog`. Use the `path` returned by an upload or gallery listing for an attachment. Gallery changes and post-processing require the current `path` and `revision` so an outdated selection cannot silently act on a replaced file.
 

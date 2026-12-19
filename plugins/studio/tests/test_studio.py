@@ -1638,6 +1638,232 @@ class EnhanceTests(TestCase):
 
 
 class StudioTests(TestCase):
+    def test_pipeline_mixed_video_reuse_and_cancel(self):
+        import time
+        import threading
+        from shared.tinyvae.media import encode_video
+        from shared.utils.media_settings import read_media_settings, has_wangp_settings
+        from postprocessing import catalog
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            svc = StudioService(session_override=self.session, outputs_dir_override=folder)
+            image_def = self.session.get_model_def.return_value
+            video_def = dict(metadata=dict(main_output=["video"], media_inputs={"image":{"start":True}}))
+            self.session.get_model_def.side_effect = {"still":image_def, "movie":video_def}.get
+            svc.list_catalog = lambda: {"models":[
+                dict(model_type="still", media_type="image", capabilities=dict(text=True)),
+                dict(model_type="movie", media_type="video", capabilities=dict(text=True, start_frame=True))]}
+            proc = dict(id="large",type="spatial_upsampling",parameters=[])
+            svc.list_postprocesses = lambda: dict(video=[proc])
+            self.enterContext(patch.object(catalog,"find_processes",return_value=[proc]))
+            self.enterContext(patch.object(catalog,"build_process_value",return_value="large2"))
+            graph = dict(id="mixed", name="Mixed", nodes=[
+                dict(id="motion",type="input.text",required=True),
+                dict(id="still",type="t2i",local=dict(model_type="still",prompt="Lake",seed=42)),
+                dict(id="movie",type="i2v",local=dict(model_type="movie",seed=43),
+                     links=dict(image_start="still",prompt="motion")),
+                dict(id="up",type="upscale",local=dict(process_id="large"),links=dict(media="movie")),
+                dict(id="out",type="out.video",links=dict(media="up"))])
+            calls, started, cancelled = [], threading.Event(), threading.Event()
+            def submit(settings,callbacks):
+                kind = settings["model_type"]
+                calls.append(kind)
+                path = root / settings["output_filename"]
+                if kind == "still":
+                    path = path.with_suffix(".png")
+                    path.write_bytes(_png_bytes((96,64)))
+                else:
+                    path = path.with_suffix(".mp4")
+                    frames = [Image.new("RGB",(96,64),c) for c in ("red","green","blue")]
+                    path.write_bytes(encode_video(frames, 6, lambda:False).video)
+                    path.with_suffix(".json").write_text(json.dumps(dict(type="WanGP", seed=43)))
+                def result():
+                    if settings.get("prompt")=="Stop":
+                        started.set()
+                        cancelled.wait(4)
+                    return SimpleNamespace(success=True,generated_files=[str(path)])
+                return SimpleNamespace(result=result,cancel=cancelled.set)
+            self.session.submit_task.side_effect=submit
+            def upscale(path,callbacks,**kw):
+                self.assertEqual(Path(path).suffix,".mp4")
+                # Native postprocessing derives its output name from the input.
+                return submit(dict(model_type="up",output_filename=Path(path).stem+"_post"),callbacks)
+            self.session.submit_media_postprocessing.side_effect=upscale
+            def run(motion):
+                job=svc.pipelines.command(dict(action="test",graph=graph,values=dict(motion=motion)))
+                if motion=="Stop":
+                    self.assertTrue(started.wait(4))
+                    svc.cancel_job(job["id"])
+                for _ in range(300):
+                    status=svc.list_jobs()[0]
+                    if status["status"] in ("done","cancelled","error"):
+                        self.assertEqual(status["status"],"cancelled" if motion=="Stop" else "done", status)
+                        return status
+                    time.sleep(.02)
+                self.fail("Pipeline timed out")
+            result=run("Pan")
+            self.assertTrue(has_wangp_settings(read_media_settings(result["outputs"][0],"video")))
+            self.assertIn("image_start",self.session.submit_task.call_args.args[0])
+            run("Pan")
+            self.assertEqual(calls,["still","movie","up"])
+            run("Tilt")
+            self.assertEqual(calls,["still","movie","up","movie","up"])
+            run("Stop")
+            self.assertTrue(cancelled.is_set())
+            self.assertEqual(calls[-1],"movie")
+            graph["nodes"][2].update(type="t2v",links=dict(prompt="motion"))
+            run("Move")
+            self.assertNotIn("image_start",self.session.submit_task.call_args.args[0])
+            self.assertEqual(calls.count("still"),1)
+
+    def test_pipeline_run_reuse_restore_and_retry(self):
+        import time
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            service = StudioService(session_override=self.session, outputs_dir_override=folder)
+            service.list_catalog = lambda: {"models":[dict(model_type="demo", media_type="image",
+                capabilities=dict(text=True, image_edit=True, negative=True))]}
+            self.session.get_model_def.return_value.update(image_outputs=True,
+                guide_custom_choices_image={"choices":[["Control","V"]]})
+            graph = dict(id="flow", name="Test", nodes=[
+                dict(id="text", type="input.text", required=True),
+                dict(id="merge", type="combine", local=dict(parts=["Keep face.", ""]), links={"part1":"text"}),
+                dict(id="first", type="t2i", local=dict(seed=0, model_type="demo"), links=dict(prompt="merge")),
+                dict(id="second", type="i2i", local=dict(seed=8, model_type="demo", prompt="Details",
+                    image_edit_mode="V"), links=dict(image_guide="first")),
+                dict(id="end", type="out.image", links=dict(media="second"))])
+            calls = []
+            def submit(settings, callbacks):
+                calls.append(settings)
+                path = root / (settings["output_filename"] + ".png")
+                Image.new("RGB", (80,80), (len(calls),0,0)).save(path)
+                result = SimpleNamespace(success=len(calls)!=2, errors=["failed"], generated_files=[str(path)])
+                return SimpleNamespace(result=lambda:result)
+            self.session.submit_task.side_effect = submit
+            def run(**data):
+                job = service.pipelines.command(data)
+                for _ in range(200):
+                    current = next(x for x in service.list_jobs() if x["id"] == job["id"])
+                    if current["status"] in ("done","error","cancelled"):
+                        return current
+                    time.sleep(.02)
+                self.fail("Pipeline did not finish")
+            record = service.pipelines.command(dict(action="publish",graph=graph))
+            args = dict(action="run",id="flow",revision=record["revision"],values={"text":"Sunset"})
+            first = run(**args)
+            self.assertTrue(first["retryable"], first)
+            self.assertEqual(len(calls),2,first)
+            self.assertEqual(calls[0]["prompt"],"Keep face. Sunset")
+            self.assertFalse(service.list_gallery())
+            second = run(action="retry",job=first["id"])
+            self.assertEqual(second["status"], "done", second)
+            self.assertEqual(len(calls),3)
+            self.assertEqual(run(**args)["status"],"done")
+            self.assertEqual(len(calls),3)
+            items = service.list_gallery()
+            self.assertEqual(len(items),1)
+            restored = service.image_settings(items[0]["name"], items[0]["revision"])
+            self.assertEqual(restored["recipe"]["values"],args["values"])
+            args["values"]["text"] = "Dusk"
+            self.assertEqual(run(**args)["status"],"done")
+            self.assertEqual(len(calls),5)
+            graph["nodes"][2]["links"]["prompt"]="second"
+            with self.assertRaisesRegex(ValueError,"Circular"):
+                service.pipelines.command(dict(action="publish", graph=graph))
+
+    def test_pipeline_native_upscale_names(self):
+        import time
+        from postprocessing import catalog
+        from shared.utils.media_settings import read_media_settings
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            service = StudioService(session_override=self.session, outputs_dir_override=folder)
+            service.list_catalog = lambda: {"models":[]}
+            proc = dict(type="spatial_upsampling", id="lanczos", parameters=[])
+            service.list_postprocesses = lambda: dict(image=[proc])
+            self.enterContext(patch.object(catalog,"find_processes",return_value=[proc]))
+            self.enterContext(patch.object(catalog,"build_process_value",return_value="lanczos*2"))
+            original = root / "portrait.jpg"
+            Image.new("RGB",(96,64),"red").save(original)
+            before = original.read_bytes()
+            existing = root / "portrait_post.jpg"
+            existing.write_bytes(before)
+            graph = dict(id="enlarge",name="Enlarge",nodes=[
+                dict(id="src",type="input.image"),
+                dict(id="up",type="upscale",local=dict(process_id="lanczos"),links=dict(media="src")),
+                dict(id="out",type="out.image",links=dict(media="up"))])
+            sources = []
+            def upscale(path,callbacks,**kw):
+                sources.append(Path(path))
+                def result():
+                    self.assertEqual(sources[-1].read_bytes(),before)
+                    dest = root / (sources[-1].stem+"_post(2).jpg")
+                    Image.new("RGB",(192,128),"blue").save(dest)
+                    dest.with_suffix(".json").write_text(json.dumps(dict(type="WanGP",spatial_upsampling="lanczos*2")))
+                    return SimpleNamespace(success=True,generated_files=[str(dest)])
+                return SimpleNamespace(result=result)
+            self.session.submit_media_postprocessing.side_effect=upscale
+            def run():
+                job = service.pipelines.command(dict(action="test",graph=graph,values={"src":original.name}))
+                for _ in range(250):
+                    latest = next(j for j in service.list_jobs() if j["id"]==job["id"])
+                    if latest["status"] in ("done","error"):
+                        return latest
+                    time.sleep(.02)
+                self.fail("Upscale timed out")
+            result = run()
+            self.assertEqual(result["status"],"done",result)
+            final = Path(result["outputs"][0])
+            self.assertEqual(read_media_settings(str(final),"image")["spatial_upsampling"],"lanczos*2")
+            self.assertEqual(run()["outputs"], [str(final)])
+            self.assertEqual(len(sources),1)
+            self.assertFalse(sources[0].exists())
+            self.assertEqual({m["name"] for m in service.list_gallery()}, {original.name,existing.name,final.name})
+            self.assertEqual(original.read_bytes(),before)
+            self.assertEqual(existing.read_bytes(),before)
+            graph["id"]="wrong"
+            self.session.submit_media_postprocessing.side_effect=lambda *a,**k:SimpleNamespace(
+                result=lambda:SimpleNamespace(success=True,generated_files=[str(existing)]))
+            self.assertIn("Unexpected native output location",run()["error"])
+            self.assertEqual(existing.read_bytes(),before)
+
+    def test_pipeline_handoff(self):
+        from plugins.studio.pipelines import prepare_step, submit_step, discard_step
+        from postprocessing import catalog
+        import uuid
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            service = StudioService(session_override=self.session, outputs_dir_override=folder)
+            self.session.get_model_def.return_value.update(image_outputs=True,
+                guide_custom_choices_image={"choices": [["Control", "V"]]})
+            prefix = "studioPipe_" + uuid.uuid4().hex
+            src = root / (prefix + ".png")
+            src.write_bytes(_png_bytes())
+            (root / "other.png").write_bytes(_png_bytes())
+            clip = root / ("studioPipe_" + uuid.uuid4().hex + ".mp4")
+            clip.write_bytes(b"isolated media reference")
+            self.assertEqual([m["path"] for m in service.list_gallery()], ["other.png"])
+            payload = dict(task_name="Image to image", model_type="demo", image_edit_mode="V",
+                           attachments={"image_guide":src.name})
+            results = [prepare_step(service, {"type":"i2i"}, dict(payload, seed=x, prompt=str(x)),
+                                    self.session)[0] for x in (12, 13, 12)]
+            self.assertEqual(results[0], results[2])
+            self.assertNotEqual(results[0], results[1])
+            self.assertEqual(results[0]["image_guide"], str(src))
+            proc = dict(type="spatial_upsampling", id="large", parameters=[])
+            with patch.object(catalog, "find_processes", return_value=[proc]), patch.object(
+                    catalog, "build_process_value", return_value="large2"):
+                for media in (src, clip):
+                    prepared = prepare_step(service, {"type":"upscale"},
+                                            dict(media=media.name, process_id="large"), self.session)
+                    submit_step(self.session, prepared, "next", None)
+                    call = self.session.submit_media_postprocessing.call_args
+                    self.assertEqual(call.args[0], str(media))
+                    self.assertEqual(call.kwargs["spatial_upsampling"], "large2")
+            discard_step(root, prefix)
+            self.assertFalse(src.exists())
+            self.assertTrue(clip.exists() and (root / "other.png").exists())
+
     def setUp(self):
         self.session = Mock()
         self.session.get_model_def.return_value = {

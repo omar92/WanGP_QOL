@@ -1,0 +1,794 @@
+"""Studio Pipelines. Native job inputs use the same preparation as the composer."""
+
+import copy
+import hashlib
+import json
+import re
+import secrets
+import shutil
+import threading
+import time
+import uuid
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+from .service import _kind_from_suffix, _lora_name
+
+
+def prepare_step(service, node, payload, session):
+    """Return resolved settings, result media kind, and optional postprocessor source."""
+    if node["type"] == "upscale":
+        path = service.resolve_safe_file(payload["media"])
+        kind = _kind_from_suffix(path)
+        if kind not in ("image", "video"):
+            raise ValueError("Upscale requires an image or video.")
+        proc, params, value, extra, seed = service._processor_settings(path, kind, payload)
+        if (
+            proc["type"] != "spatial_upsampling"
+            or proc.get("category") == "refiner"
+            or float(params.get("multiplier", 2)) <= 1
+            or payload.get("secondary")
+        ):
+            raise ValueError("Choose a spatial enlargement method.")
+        return dict(extra, spatial_upsampling=value, seed=seed), kind, path
+    from .api import GenerateRequest
+
+    request = GenerateRequest.model_validate(payload).model_dump()
+    settings, _, kind = service._prepare_settings(session, request, write_temp_media=False)
+    return service.single_task_settings(session, settings), kind, None
+
+
+def submit_step(session, prepared, prefix, callbacks):
+    settings, _, source = prepared
+    if source:
+        return session.submit_media_postprocessing(
+            str(source), callbacks=callbacks, output_filename=prefix, **settings
+        )
+    return session.submit_task(dict(settings, output_filename=prefix), callbacks=callbacks)
+
+
+POST_SUFFIX = r"_post(?:\([0-9]+\))?"
+
+
+def discard_step(root, prefix):
+    """Only a server-generated attempt prefix may own unpublished media and sidecars."""
+    if re.fullmatch(r"studioPipe_[0-9a-f]{32}(?:" + POST_SUFFIX + r"|_tmp)?", prefix):
+        for file in root.glob(prefix + ".*"):
+            if file.is_file() and not file.is_symlink():
+                file.unlink(missing_ok=True)
+
+
+TASKS = {
+    "t2i": "Text to image",
+    "i2i": "Image to image",
+    "t2v": "Text to video",
+    "i2v": "Animate an image",
+    "upscale": "Standard Upscale",
+}
+VALUES = ("text", "image", "size", "seed")
+IDENT = re.compile(r"[a-zA-Z0-9_-]{1,64}")
+PORTS = {"prompt": "text", "negative_prompt": "text", "size": "size", "seed": "seed"}
+
+
+def check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def identifier(key):
+    check(
+        isinstance(key, str) and IDENT.fullmatch(key) and key not in ("__proto__", "constructor", "prototype"),
+        "Invalid pipeline identifier.",
+    )
+    return key
+
+
+def graph_order(graph, draft=False):
+    """Resolve only output dependencies. Links map destination port to a stable node ID."""
+    identifier(graph["id"])
+    check(0 < len(str(graph["name"]).strip()) <= 120, "Name your pipeline.")
+    nodes = graph["nodes"]
+    check(isinstance(nodes, list) and len(nodes) <= 100, "Use up to 100 nodes.")
+    index = {identifier(n["id"]): n for n in nodes}
+    check(len(index) == len(nodes), "Duplicate node identifier.")
+    outputs = []
+    for n in nodes:
+        t = n["type"]
+        check(
+            isinstance(n.get("label", ""), str) and type(n.get("refs", 0)) is int and 0 <= n.get("refs", 0) <= 32,
+            "Invalid node label or reference count.",
+        )
+        check(
+            t in TASKS
+            or t in ("combine", "out.image", "out.video")
+            or t in [prefix + k for prefix in ("input.", "fixed.") for k in VALUES],
+            "Invalid node type.",
+        )
+        if t.startswith("out."):
+            outputs.append(n)
+        check(
+            isinstance(n.get("links", {}), dict) and isinstance(n.get("local", {}), dict), "Invalid node settings."
+        )
+        for source in n.get("links", {}).values():
+            check(identifier(source) in index, "Missing node.")
+        if t == "combine":
+            parts = n["local"].get("parts")
+            check(
+                isinstance(parts, list) and 1 <= len(parts) <= 32 and all(isinstance(p, str) for p in parts),
+                "Choose one to 32 text parts.",
+            )
+        if t == "upscale":
+            check(not n.get("local", {}).get("secondary"), "Combined processing is not supported.")
+    # Incomplete drafts are fine, cyclic drafts would also break canvas traversal.
+    visiting, seen = set(), set()
+
+    def acyclic(key):
+        if key in seen:
+            return
+        check(key not in visiting, "Circular connection. Remove the last link.")
+        visiting.add(key)
+        for child in index[key].get("links", {}).values():
+            acyclic(child)
+        visiting.remove(key)
+        seen.add(key)
+
+    for key in index:
+        acyclic(key)
+    if draft:
+        return []
+    check(len(outputs) == 1, "Connect one Image Output or Video Output.")
+    kinds, ordered = {}, []
+
+    def visit(key):
+        check(key in index, "A connected node is missing.")
+        if key in kinds:
+            return kinds[key]
+        n = index[key]
+        t, links, local = n["type"], n.get("links", {}), n.get("local", {})
+        label = n.get("label") or t
+        ports = {}
+        kind = t.split(".")[-1]
+        if t in TASKS:
+            if t == "upscale":
+                ports["media"] = "media"
+                check(local.get("process_id"), f"{label} — choose an enlargement method.")
+                check("media" in links, f"{label} — connect media.")
+            else:
+                kind = "video" if t.endswith("v") else "image"
+                ports.update(PORTS)
+                check(local.get("model_type"), f"{label} — choose a compatible model.")
+                if t.startswith("i"):
+                    slot = "image_start" if t == "i2v" else "image_guide"
+                    ports[slot] = "image"
+                    if t == "i2v":
+                        ports["image_end"] = "image"
+                    for port in links:
+                        if re.fullmatch(r"ref[0-9]{1,3}", port):
+                            ports[port] = "image"
+                    check(slot in links or local.get(slot), f"{label} — connect a source image.")
+        elif t == "combine":
+            kind = "text"
+            ports = {f"part{i}": "text" for i in range(len(local["parts"]))}
+        elif t.startswith("out."):
+            ports["media"] = kind
+            check(
+                links.get("media") in index and index[links["media"]]["type"] in TASKS,
+                "Connect a processing step to the output.",
+            )
+        for port, src in links.items():
+            check(port in ports, f"{label} — unsupported connection {port}.")
+            source = visit(src)
+            if ports[port] == "media":
+                check(source in ("image", "video"), "Upscale requires image or video.")
+                kind = source
+            else:
+                check(source == ports[port], f"{label} — {port} needs {ports[port]}.")
+        kinds[key] = kind
+        ordered.append(n)
+        return kind
+
+    visit(outputs[0]["id"])
+    return ordered
+
+
+def digest(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True, default=str, ensure_ascii=False).encode()).hexdigest()
+
+
+def fingerprint(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def weight_revisions(session, settings):
+    """Use native file selection and stat the selected weights, never hash entire checkpoints."""
+    if not settings.get("model_type"):
+        return []
+    if hasattr(type(session), "_ensure_session"):
+        session = session._ensure_session()
+    if not hasattr(type(session), "_ensure_runtime"):
+        return []
+    from shared import model_dropdowns
+
+    model = settings["model_type"]
+    try:
+        host = session._ensure_runtime().module
+        deps = host._get_dropdown_deps()
+        files = model_dropdowns.get_expected_core_file_entries_for_status(deps, model)
+        files += model_dropdowns.get_expected_secondary_file_entries_for_status(deps, model)
+        paths = [
+            f.get("path") or deps.get_local_model_filename(f["filename"], extra_paths=f.get("extra_paths"))
+            for f in files
+        ]
+        paths.extend(
+            deps.get_lora_local_path(deps.get_lora_dir(model), name)
+            for name in settings.get("activated_loras") or []
+        )
+        revisions = []
+        for path in paths:
+            if path:
+                stat = Path(path).stat()
+                revisions.append((str(path), stat.st_size, stat.st_mtime_ns))
+        return revisions
+    except (AttributeError, TypeError, ValueError, OSError, KeyError):
+        # A failed lookup cannot establish equivalence.
+        return uuid.uuid4().hex
+
+
+def write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix("." + uuid.uuid4().hex + ".tmp")
+    try:
+        tmp.write_text(json.dumps(data, allow_nan=False), encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+class Pipelines:
+    def __init__(self, service):
+        self.service = service
+        self.lock = threading.RLock()
+        self.running = set()
+        self.failed = {}
+
+    @property
+    def folder(self):
+        return self.service.outputs_dir() / ".studio-pipelines"
+
+    def library(self):
+        with self.lock:
+            return [read_json(p) for p in self.folder.glob("*.json") if not p.is_symlink()]
+
+    def command(self, data):
+        with self.lock:
+            action = data["action"]
+            if action == "retry":
+                run = self.failed.get(data["job"])
+                check(run, "Retry unavailable. Start a new run.")
+                return self.start(run, retry=True)
+            graph = data.get("graph") or {}
+            pid = identifier(graph.get("id") or data.get("id"))
+            path = self.folder / (pid + ".json")
+            record = read_json(path)
+            if action in ("save", "publish"):
+                graph_order(graph, draft=action == "save")
+                self.keep_images(graph)
+                record.update(id=pid, draft=graph)
+                if action == "publish":
+                    self.validate(graph)
+                    record.update(published=graph, enabled=True, revision=uuid.uuid4().hex)
+                write_json(path, record)
+                if pid not in self.running:
+                    self.prune(pid, record)
+                return record
+            if action == "toggle":
+                check(record.get("published"), "Publish first.")
+                record["enabled"] = not record.get("enabled")
+                write_json(path, record)
+                return record
+            if action == "delete":
+                check(pid not in self.running, "Wait for the current run to finish.")
+                self.forget_failed(pid)
+                self.prune(pid, {})
+                path.unlink(missing_ok=True)
+                return {"id": pid}
+            check(action in ("test", "run"), "Unknown pipeline command.")
+            if action == "run":
+                check(
+                    record.get("enabled") and data.get("revision") == record.get("revision"),
+                    "The published task changed. Reopen it.",
+                )
+                graph = record["published"]
+            order = self.validate(graph)
+            run = Run(self, copy.deepcopy(graph), order, data.get("values", {}), data.get("download") is True)
+            return self.start(run)
+
+    def keep_images(self, graph):
+        for node in graph["nodes"]:
+            local = node.get("local", {})
+            fields = (
+                ["value"]
+                if node["type"] in ("fixed.image", "input.image")
+                else ["image_start", "image_guide", "image_end"]
+            )
+            for field in fields:
+                if local.get(field):
+                    src = self.service.resolve_safe_file(local[field])
+                    check(_kind_from_suffix(src) == "image", "Choose an image.")
+                    target = self.service.uploads_dir() / ("pipe-" + fingerprint(src) + src.suffix)
+                    if not target.exists():
+                        shutil.copyfile(src, target)
+                    local[field] = target.relative_to(self.service.outputs_dir()).as_posix()
+
+    def validate(self, graph):
+        order = graph_order(graph)
+        models = {m["model_type"]: m for m in self.service.list_catalog()["models"]}
+        kinds = {}
+        processes = None
+        for node in order:
+            t, local = node["type"], node.get("local", {})
+            if t == "upscale":
+                kind = kinds[node["links"]["media"]]
+                kinds[node["id"]] = kind
+                if processes is None:
+                    processes = self.service.list_postprocesses()
+                proc = next((p for p in processes.get(kind, []) if p["id"] == local["process_id"]), None)
+                check(
+                    proc
+                    and proc["type"] == "spatial_upsampling"
+                    and proc.get("status") != "disabled"
+                    and proc.get("category") != "refiner",
+                    f"Select a supported {kind} enlargement method.",
+                )
+                from postprocessing import catalog
+
+                params, error = catalog.normalize_parameters(proc, local.get("parameters", {}))
+                check(
+                    not error and params is not None and float(params.get("multiplier", 2)) > 1,
+                    error or "Select an enlargement greater than 1×.",
+                )
+                continue
+            if t not in TASKS:
+                kinds[node["id"]] = t.split(".")[-1]
+                if t == "fixed.image":
+                    check(local.get("value"), "Select a fixed image.")
+                continue
+            model = models.get(local["model_type"])
+            cap = {"i2v": "start_frame", "i2i": "image_edit"}.get(t, "text")
+            kind = "video" if t.endswith("v") else "image"
+            kinds[node["id"]] = kind
+            check(
+                model
+                and model["media_type"] == kind
+                and model["capabilities"].get(cap)
+                and not any(
+                    model["capabilities"].get(k) for k in ("matting", "layers", "character_swap", "required_file")
+                ),
+                f"{TASKS[t]} — incompatible model.",
+            )
+            links = node.get("links", {})
+            caps = model["capabilities"]
+            for port, key in (("negative_prompt", "negative"), ("image_end", "end_frame")):
+                check(caps.get(key) or not (links.get(port) or local.get(port)), f"Unsupported {port}.")
+            refs = sum(k.startswith("ref") for k in links)
+            limit = 1 if caps.get("single_reference") else model.get("reference_limit") or 32
+            check(not refs or caps.get("ref_images") and refs <= limit, "Unsupported reference count.")
+        return order
+
+    def forget_failed(self, pid):
+        for key, run in list(self.failed.items()):
+            if run.pid == pid:
+                self.failed.pop(key)
+                if run.job.get("retryable"):
+                    with self.service._lock:
+                        run.job["retryable"] = False
+                    self.service.publish({"type": "job", "job": copy.deepcopy(run.job)})
+
+    def prune(self, pid, record):
+        keep = {n["id"] for g in (record.get("draft"), record.get("published")) if g for n in g["nodes"]}
+        for run in self.failed.values():
+            if run.pid == pid:
+                keep.update(run.results)
+        for entry in (self.folder / "last" / pid).glob("*.json"):
+            if entry.stem not in keep:
+                discard_step(self.service.outputs_dir(), read_json(entry)["prefix"])
+                entry.unlink(missing_ok=True)
+
+    def start(self, run, retry=False):
+        check(run.pid not in self.running, "This pipeline is already running.")
+        if retry:
+            run.check_results()
+            self.failed.pop(run.id, None)
+        write_json(self.folder / "runs" / (run.id + ".json"), run.graph)
+        self.forget_failed(run.pid)
+        with self.service._lock:
+            self.service._ensure_storage_initialized_locked()
+            for snapshot in (self.folder / "runs").glob("*.json"):
+                if snapshot.stem != run.id and snapshot.stem not in self.service._jobs:
+                    snapshot.unlink(missing_ok=True)
+            self.running.add(run.pid)
+            self.service._jobs[run.id] = run.job
+            self.service._job_handles[run.id] = run
+            run.job.update(status="queued", error=None, status_text="Queued", retryable=False, progress=0)
+            run.job.pop("finished_at", None)
+            self.service._save_jobs_locked()
+            snap = copy.deepcopy(run.job)
+        self.service.publish({"type": "job", "job": snap})
+        threading.Thread(target=run.execute, daemon=True).start()
+        return snap
+
+
+class Run:
+    def __init__(self, owner, graph, order, values, download):
+        self.owner, self.service, self.graph = owner, owner.service, graph
+        self.order, self.pid, self.id = order, graph["id"], uuid.uuid4().hex
+        self.values, self.download = copy.deepcopy(values), download
+        check(isinstance(values, dict), "Supply named input values.")
+        self.results, self.resolved, self.seeds = {}, {}, {}
+        self.cancelled = threading.Event()
+        self.handle = None
+        self.steps = [n for n in order if n["type"] in TASKS]
+        self.job = {
+            "id": self.id,
+            "model_type": "pipeline",
+            "model_name": graph["name"],
+            "media_type": order[-1]["type"].split(".")[1],
+            "prompt": "",
+            "seed": -1,
+            "pipeline_id": self.pid,
+            "pipeline_steps": {},
+            "attempt": 0,
+            "task_name": "Pipeline",
+            "created_at": time.time(),
+            "outputs": [],
+        }
+        for n in order:
+            t, key = n["type"], n["id"]
+            if t in TASKS or t.startswith("out."):
+                continue
+            local = n.get("local", {})
+            value = self.values.get(key, local.get("value")) if t.startswith("input.") else local.get("value")
+            if t == "combine":
+                parts = [
+                    self.resolved.get(n.get("links", {}).get("part" + str(i)), part)
+                    for i, part in enumerate(local.get("parts", []))
+                ]
+                check(
+                    sum(len(p) for p in parts if p) <= 20000 and len(local.get("separator", " ")) <= 100,
+                    "Combined text is too long.",
+                )
+                value = local.get("separator", " ").join(p for p in parts if p)
+            if t.endswith(".seed") and value is not None:
+                value = self.seed(key, value)
+            if t.endswith(".size") and value is not None:
+                check(isinstance(value, dict), "Choose a size.")
+            if t.endswith(".text") and value is not None:
+                check(isinstance(value, str) and len(value) <= 20000, "Invalid text input.")
+            if t.endswith(".image") and value:
+                check(_kind_from_suffix(self.service.resolve_safe_file(value)) == "image", "Choose an image.")
+            check(not n.get("required") or value not in ("", None), f"Fill in {n.get('label') or t}.")
+            if value is not None:
+                self.resolved[key] = value
+        self.job["attempt"] = 1
+
+    def seed(self, key, value):
+        if key not in self.seeds:
+            self.seeds[key] = secrets.randbelow(2**31) if int(value) == -1 else int(value)
+        return self.seeds[key]
+
+    def cancel(self):
+        self.cancelled.set()
+        handle = self.handle
+        if handle:
+            handle.cancel()
+
+    def check_results(self):
+        for record in self.results.values():
+            check(self.valid(record), "An earlier result changed. Start a new run.")
+        self.job["attempt"] += 1
+
+    def valid(self, record):
+        try:
+            path = self.service.resolve_safe_file(record["file"])
+            return path.stem == record["prefix"] and fingerprint(path) == record["digest"]
+        except (OSError, KeyError):
+            return False
+
+    def payload(self, n):
+        t, key = n["type"], n["id"]
+        local = dict(n.get("local", {}))
+        for port, src in n.get("links", {}).items():
+            if src in self.resolved:
+                local[port] = self.resolved[src]
+        if t == "upscale":
+            return {k: local[k] for k in ("media", "parameters", "process_id") if k in local}
+        payload = {
+            k: local[k]
+            for k in (
+                "model_type",
+                "prompt",
+                "negative_prompt",
+                "preset_id",
+                "preset_revision",
+                "loras",
+                "preset_lora_edits",
+                "advanced_overrides",
+                "quality",
+                "duration_s",
+                "image_edit_mode",
+                "denoising_strength",
+            )
+            if k in local
+        }
+        size = local.get("size") or {}
+        payload.update({k: size[k] for k in ("aspect", "resolution_tier", "image_framing") if k in size})
+        attachments = {}
+        if t in ("i2i", "i2v"):
+            slots = ("image_guide",) if t == "i2i" else ("image_start", "image_end")
+            attachments = {slot: local[slot] for slot in slots if local.get(slot)}
+            check(slots[0] in attachments, "Choose a source image.")
+            refs = sorted((p for p in n.get("links", {}) if p.startswith("ref")), key=lambda p: int(p[3:]))
+            if refs:
+                check(all(local.get(p) for p in refs), "Supply all connected references to preserve their order.")
+                attachments["image_refs"] = [local[p] for p in refs]
+                payload["image_ref_meta"] = [{"uid": n["links"][p], "label": p} for p in refs]
+        payload.update(task_name=TASKS[t], seed=self.seed(key, local.get("seed", -1)), attachments=attachments)
+        if t.startswith("i") and "@Image" in payload.get("prompt", ""):
+            payload["prompt_raw"] = payload["prompt"]
+            payload["prompt"] = re.sub(
+                r"(?<![\w@])@Image([1-9]\d*)(?!\w)", r"image \1", payload["prompt"], flags=re.ASCII
+            )
+        return payload
+
+    def update(self, **fields):
+        with self.service._lock:
+            if self.cancelled.is_set():
+                raise InterruptedError()
+            self.job.update(fields)
+            snap = copy.deepcopy(self.job)
+        self.service.publish({"type": "job", "job": snap})
+
+    def step(self, node, session, previous, models):
+        payload = self.payload(node)
+        prepared = prepare_step(self.service, node, payload, session)
+        settings, kind, source = prepared
+        files = (
+            [source]
+            if source
+            else [
+                self.service.resolve_safe_file(name)
+                for value in payload["attachments"].values()
+                for name in (value if isinstance(value, list) else [value])
+            ]
+        )
+        model = models.get(payload.get("model_type"), {})
+        signature = digest(
+            [
+                settings,
+                payload,
+                weight_revisions(session, settings),
+                [fingerprint(f) for f in files],
+                model.get("availability"),
+                model.get("base_model_type"),
+            ]
+        )
+        if not self.retry_step and previous.get("signature") == signature and self.valid(previous):
+            return previous, "Reused"
+        self.retry_step = False
+        if source:
+            proc = next(
+                (p for p in self.service.list_postprocesses()[kind] if p["id"] == payload["process_id"]), {}
+            )
+            check(self.download or not proc.get("download_needed"), "Confirm processor download before running.")
+        else:
+            check(
+                self.download or model.get("availability", {}).get("status") not in ("missing", "partial"),
+                "Confirm model download before running.",
+            )
+        prefix = "studioPipe_" + uuid.uuid4().hex
+        callbacks = self.service._job_callbacks(self.id, kind)
+        root = self.service.outputs_dir()
+        staging = None
+        try:
+            if self.cancelled.is_set():
+                raise InterruptedError()
+            if source:
+                # WanGP derives postprocessor filenames from the source basename,
+                # ignoring output_filename. Give this attempt a unique input stem.
+                staging = TemporaryDirectory(dir=self.service._work_dir())
+                staged = Path(staging.name) / (prefix + source.suffix)
+                shutil.copyfile(source, staged)
+                prepared = settings, kind, staged
+            if self.cancelled.is_set():
+                raise InterruptedError()
+            self.handle = submit_step(session, prepared, prefix, callbacks)
+            if self.cancelled.is_set():
+                self.handle.cancel()
+            result = self.handle.result()
+            if self.cancelled.is_set():
+                raise InterruptedError()
+            check(result.success, " ".join(map(str, getattr(result, "errors", []) or [])) or "Generation failed.")
+            paths = [Path(f) for f in result.generated_files if _kind_from_suffix(Path(f)) == kind]
+            check(len(paths) == 1, "Expected one primary result.")
+            path = self.service.resolve_safe_file(paths[0])
+            native_post = source and re.fullmatch(prefix + POST_SUFFIX, path.stem)
+            check(
+                path.parent == root.resolve() and (path.stem == prefix or native_post),
+                "Unexpected native output location.",
+            )
+            return {
+                "signature": signature,
+                "file": path.name,
+                "prefix": path.stem,
+                "digest": fingerprint(path),
+            }, "Completed"
+        except Exception:
+            discard_step(root, prefix)
+            if source:
+                for candidate in root.glob(prefix + "_post*"):
+                    stem = candidate.name.split(".", 1)[0]
+                    if re.fullmatch(prefix + POST_SUFFIX, stem):
+                        discard_step(root, stem)
+                discard_step(root, prefix + "_tmp")
+            raise
+        finally:
+            self.handle = None
+            if staging:
+                staging.cleanup()
+
+    def finish(self):
+        root = self.service.outputs_dir()
+        record = self.results[self.steps[-1]["id"]]
+        source = self.service.resolve_safe_file(record["file"])
+        recipe = {"graph": self.graph, "values": self.values, "seeds": self.seeds}
+        saved = record.get("published")
+        if saved:
+            path = root / saved
+            if (
+                path.is_file()
+                and not path.is_symlink()
+                and fingerprint(path) == record["digest"]
+                and self.service._read_sources(path).get("pipeline") == recipe
+            ):
+                return path
+        path = root / ("Pipeline_" + uuid.uuid4().hex + source.suffix)
+        temp = root / ("." + path.name)
+        try:
+            shutil.copyfile(source, temp)
+            for sidecar in (source.with_suffix(".json"), Path(str(source) + ".json")):
+                if sidecar.is_file() and not sidecar.is_symlink():
+                    shutil.copyfile(sidecar, root / sidecar.name.replace(source.stem, path.stem))
+            temp.replace(path)
+            self.service._save_sources(path, {"pipeline": recipe, "task": self.graph["name"]})
+        finally:
+            temp.unlink(missing_ok=True)
+        record["published"] = path.name
+        write_json(self.cache_file(self.steps[-1]), record)
+        return path
+
+    def cache_file(self, node):
+        return self.owner.folder / "last" / self.pid / (node["id"] + ".json")
+
+    def execute(self):
+        svc = self.service
+        active = None
+        label = "Pipeline"
+        try:
+            session = svc._session()
+            models = {m["model_type"]: m for m in svc.list_catalog()["models"]}
+            if not self.download and any(n["type"] == "upscale" for n in self.steps):
+                catalog = svc.list_postprocesses()
+                for n in self.steps:
+                    if n["type"] == "upscale" and n["id"] not in self.results:
+                        check(
+                            not any(
+                                p.get("download_needed") and p["id"] == n["local"]["process_id"]
+                                for kind in ("image", "video")
+                                for p in catalog.get(kind, [])
+                            ),
+                            "Confirm the processor download before running.",
+                        )
+            for node in self.steps:
+                if node["id"] in self.results or node["type"] == "upscale":
+                    continue
+                local = node["local"]
+                model = models[local["model_type"]]
+                check(
+                    self.download or model.get("availability", {}).get("status") not in ("missing", "partial"),
+                    f"{model.get('name') or local['model_type']} needs a download. Confirm before running.",
+                )
+                if local.get("preset_id") or local.get("loras"):
+                    schema = svc.model_schema(local["model_type"])
+                    preset = next((p for p in schema["presets"] if p["id"] == local.get("preset_id")), {})
+                    check(
+                        not local.get("preset_id") or preset and not preset.get("error"),
+                        "Check the selected preset.",
+                    )
+                    check(
+                        not local.get("preset_revision") or preset.get("revision") == local["preset_revision"],
+                        "Preset changed. Select it again.",
+                    )
+                    check(
+                        all(_lora_name(item["file"]) in schema["loras"] for item in local.get("loras", [])),
+                        "Select installed LoRAs.",
+                    )
+                    check(
+                        self.download or not any(f.get("status") == "download" for f in preset.get("files", [])),
+                        "Confirm the preset LoRA download.",
+                    )
+            self.retry_step = self.job["attempt"] > 1
+            states = dict(self.job["pipeline_steps"])
+            for i, node in enumerate(self.steps, 1):
+                key = node["id"]
+                if key in self.results:
+                    continue
+                active = key
+                label = f"{i}/{len(self.steps)} · {node.get('label') or TASKS[node['type']]}"
+                states[key] = {"state": "Running"}
+                self.update(
+                    status="running",
+                    task_name=label,
+                    progress=0,
+                    status_text="Preparing",
+                    pipeline_steps=copy.deepcopy(states),
+                )
+                file = self.cache_file(node)
+                old = read_json(file)
+                record, status = self.step(node, session, old, models)
+                if status != "Reused":
+                    write_json(file, record)
+                    if old:
+                        discard_step(svc.outputs_dir(), old["prefix"])
+                self.results[key] = record
+                self.resolved[key] = record["file"]
+                if record["file"].lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+                    from PIL import Image
+
+                    with Image.open(svc.resolve_safe_file(record["file"])) as still:
+                        svc._job_callbacks(self.id, "image").on_preview(SimpleNamespace(image=still))
+                states[key] = {"state": status, "path": record["file"]}
+                self.update(pipeline_steps=copy.deepcopy(states), status_text=status)
+                active = None
+            if self.cancelled.is_set():
+                raise InterruptedError()
+            output = self.finish()
+            end = {
+                "status": "done",
+                "progress": 100,
+                "outputs": [str(output)],
+                "status_text": " · ".join(f"{i + 1} {v['state']}" for i, v in enumerate(states.values())),
+            }
+        except Exception as exc:  # noqa: BLE001 - native failures must always conclude the queue entry
+            cancelled = self.cancelled.is_set()
+            message = "Cancelled" if cancelled else f"{label} — {exc}"
+            end = {
+                "status": "cancelled" if cancelled else "error",
+                "error": message,
+                "status_text": message,
+                "retryable": bool(active and not cancelled),
+            }
+            if active:
+                states[active] = {"state": "Cancelled" if cancelled else "Failed"}
+                end["pipeline_steps"] = states
+        with self.owner.lock, svc._lock:
+            self.owner.running.discard(self.pid)
+            if end.get("retryable"):
+                self.owner.failed[self.id] = self
+            self.job.update(end, finished_at=time.time())
+            svc._job_handles.pop(self.id, None)
+            svc._cancel_requested.discard(self.id)
+            svc._previews.pop(self.id, None)
+            svc._prune_jobs_locked()
+            for expired in set(self.owner.failed).difference(svc._jobs):
+                self.owner.failed.pop(expired, None)
+            svc._save_jobs_locked()
+            snap = copy.deepcopy(self.job)
+        svc.publish({"type": "job", "job": snap})
+        if snap["status"] == "done":
+            svc.publish({"type": "gallery", "image": output.name})
