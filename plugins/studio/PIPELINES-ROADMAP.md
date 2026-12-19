@@ -1,5 +1,7 @@
 # Studio Pipelines
 
+**Start with the [full product design and implementation guide](PIPELINES-DESIGN.md).** It includes the creator walkthrough, editor and Inspector behavior, example graph, execution rules, recovery cases and milestone tests. Use this roadmap to track delivery.
+
 Phase 1 · Planned · 19 December 2026 · [Studio development tracker](ROADMAP.md#development-tracker)
 
 Build a reusable task in a visual editor. Choose exactly what the person running it can change. Publish it under **Image** or **Video** and run it from the usual Studio workspace.
