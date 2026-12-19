@@ -4,6 +4,18 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.63.0 (2026-12-18)
+
+### Enhance quality (same-size cleanup presets)
+
+- **Enhance quality ›** cascading submenu inside Preview **Enhance ▾**, Lightbox **Tools ▾**, and History right-click **Enhance ›** (no separate modal dialog): same size, cleaner image — not an enlargement. Hover or click **Realistic › / Animation › / CGI ›** to pick a plain-language method, adjust the inline **Strength** slider (blend back toward the original, persisted locally), see Installed / download / unavailable badges, and click to run. Output is saved as a new history item linked to its source for Compare and **Load settings**.
+- Realistic methods: **Faithful & fast** (FlashVSR+ restorer at 1×, default), **Cleanest** (SeedVR2 3B at 1×), **Realistic texture** (MiniMax H3-Image + MysticXXX + turbo 4-step LoRAs with a built-in generic texture prompt), and a Fibo texture option with an honest shrink/colour note. Animation and CGI use generic clean-up prompts through Fibo edit. Prompts are generic and hidden; multiplier, seeds and LoRA internals are not exposed.
+- Uses dedicated `GET /api/enhance-quality/catalog` / `POST /api/enhance-quality` routes and `StudioService.enhance_quality()` so existing prompt enhancer `POST /api/enhance` / `StudioService.enhance()` is untouched.
+- Fixed `blend_with_source()` to preserve PNG text metadata (including WanGP settings), EXIF/ICC profiles, EXIF orientation, and alpha transparency when blending `strength < 100`.
+- Added `enhance` round-trip handling in `image_settings()` and `restoreSettings()` (and Details/tooltip support) so **Load settings** restores the preset/strength without exposing hidden prompts or reopening the Upscale dialog.
+
+---
+
 ## v0.62.0 (2026-12-18)
 
 ### Phase 7A — Multi-Speaker Lip Reading and Dubbing

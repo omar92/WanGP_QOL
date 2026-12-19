@@ -1514,6 +1514,129 @@ def _png_bytes(size=(8, 8)):
     return buffer.getvalue()
 
 
+class EnhanceTests(TestCase):
+    def test_presets_are_generic_and_complete(self):
+        from plugins.studio import enhance
+
+        self.assertEqual([p["id"] for p in enhance.PRESETS], ["realistic", "animation", "cgi"])
+        for preset in enhance.PRESETS:
+            self.assertTrue(preset["prompt"])
+            self.assertTrue(preset["engines"])
+            for word in ("Syl", "elf", "feather", "forest"):
+                self.assertNotIn(word, preset["prompt"])
+        realistic = enhance.find_preset("realistic")
+        self.assertEqual(enhance.find_engine(realistic, None)["id"], "faithful")
+        self.assertIn("visible pores", realistic["prompt"])
+        with self.assertRaises(ValueError):
+            enhance.find_preset("nope")
+        with self.assertRaises(ValueError):
+            enhance.find_engine(realistic, "nope")
+        catalog = enhance.public_catalog({"faithful": {"download_needed": False}})
+        self.assertNotIn("prompt", json.dumps(catalog))
+        self.assertEqual(catalog["presets"][0]["engines"][0]["download_needed"], False)
+
+    def test_match_processor_and_blend(self):
+        from PIL import PngImagePlugin
+        from plugins.studio import enhance
+
+        processes = [
+            {"id": "seedvr2_7b", "label": "SeedVR2 7B"},
+            {"id": "seedvr2", "label": "SeedVR2 3B"},
+            {"id": "flashvsr_two", "label": "FlashVSR+ Two Pass"},
+            {"id": "flashvsrplus", "label": "FlashVSR+ Turbo"},
+        ]
+        realistic = enhance.find_preset("realistic")
+        self.assertEqual(enhance.match_processor(processes, enhance.find_engine(realistic, "cleanest"))["id"], "seedvr2")
+        self.assertEqual(enhance.match_processor(processes, enhance.find_engine(realistic, "faithful"))["id"], "flashvsrplus")
+        self.assertIsNone(enhance.match_processor([], enhance.find_engine(realistic, "faithful")))
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "source.png"
+            output = Path(directory) / "output.png"
+            Image.new("RGB", (8, 8), (0, 0, 0)).save(source)
+            meta = PngImagePlugin.PngInfo()
+            meta.add_text("parameters", '{"model_type":"minimax_h3_image_pruned"}')
+            Image.new("RGBA", (8, 8), (200, 200, 200, 128)).save(output, pnginfo=meta)
+            enhance.blend_with_source(output, source, 0.75)
+            with Image.open(output) as blended:
+                self.assertEqual(blended.mode, "RGBA")
+                self.assertEqual(blended.getpixel((0, 0)), (150, 150, 150, 128))
+                self.assertEqual(blended.info.get("parameters"), '{"model_type":"minimax_h3_image_pruned"}')
+
+    def test_enhance_routing(self):
+        session = Mock()
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=session, outputs_dir_override=directory)
+            image = Path(directory) / "photo.png"
+            Image.new("RGB", (16, 16)).save(image)
+            revision = str(image.stat().st_mtime_ns)
+            catalog = {"image": [
+                {"id": "flashvsrplus", "label": "FlashVSR+ Turbo", "download_needed": False,
+                 "parameters": [{"name": "multiplier"}]},
+                {"id": "seedvr2", "label": "SeedVR2 3B", "download_needed": True,
+                 "download_size_bytes": 123, "parameters": [{"name": "multiplier"}]},
+            ]}
+            with patch.object(service, "list_postprocesses", return_value=catalog), \
+                 patch.object(service, "postprocess", return_value={"jobs": []}) as postprocess:
+                service.enhance_quality({"path": image.name, "revision": revision})
+                payload, kwargs = postprocess.call_args.args[0], postprocess.call_args.kwargs
+                self.assertEqual(payload["process_id"], "flashvsrplus")
+                self.assertEqual(payload["parameters"], {"multiplier": 1})
+                self.assertEqual(kwargs["enhance"]["preset"], "realistic")
+                self.assertEqual(kwargs["enhance"]["strength"], 100)
+            session.list_loras.return_value = {"loras": [
+                "MysticXXX-H3i-v1.safetensors", "minimax_h3_turbo_4step_pruned_comfyui.safetensors",
+            ]}
+            session.list_model_metadata.return_value = [
+                {"model_type": "minimax_h3_image_pruned", "availability": {"status": "installed"}},
+                {"model_type": "fibo2_edit_turbo", "availability": {"status": "missing"}},
+            ]
+            session.list_loras.reset_mock()
+            with patch.object(service, "list_postprocesses", return_value={"image": catalog["image"][:1]}):
+                eq_catalog = service.enhance_quality_catalog()
+            called_lora_models = [c.args[0] for c in session.list_loras.call_args_list]
+            self.assertEqual(called_lora_models, ["minimax_h3_image_pruned"])
+            realistic_engines = {e["id"]: e for e in eq_catalog["presets"][0]["engines"]}
+            self.assertEqual(realistic_engines["faithful"]["download_needed"], False)
+            self.assertEqual(realistic_engines["cleanest"]["available"], False)
+            self.assertEqual(realistic_engines["texture_fibo"]["download_needed"], True)
+            with patch.object(service, "generate", return_value={"jobs": []}) as generate:
+                service.enhance_quality({"path": image.name, "revision": revision,
+                                         "preset": "realistic", "engine": "texture", "strength": 75})
+                payload = generate.call_args.args[0]
+                self.assertEqual(payload["model_type"], "minimax_h3_image_pruned")
+                self.assertEqual(payload["task_name"], "AI Edit")
+                self.assertEqual(len(payload["loras"]), 2)
+                self.assertEqual(payload["advanced_overrides"], {"num_inference_steps": 4})
+                self.assertEqual(payload["_enhance"]["strength"], 75)
+                service.enhance_quality({"path": image.name, "revision": revision, "preset": "animation"})
+                self.assertIn("line art", generate.call_args.args[0]["prompt"])
+            with self.assertRaises(ValueError):
+                service.enhance_quality({"path": image.name, "revision": revision, "strength": 5})
+            # image_settings() round-trips enhance before postprocess.
+            derived = Path(directory) / "photo_enh.png"
+            Image.new("RGB", (16, 16)).save(derived)
+            derived_rev = str(derived.stat().st_mtime_ns)
+            service._save_sources(derived, {
+                "task": "Enhance quality",
+                "image_refs": [image.name],
+                "enhance": {
+                    "preset": "realistic", "preset_label": "Realistic",
+                    "engine": "faithful", "engine_label": "Faithful & fast",
+                    "strength": 75, "source": image.name,
+                },
+                "postprocess": {"process_id": "flashvsrplus", "label": "FlashVSR+ Turbo", "source": image.name},
+            })
+            restored = service.image_settings(derived.name, derived_rev)
+            self.assertEqual(restored["kind"], "enhance")
+            self.assertEqual(restored["preset"], "realistic")
+            self.assertEqual(restored["engine"], "faithful")
+            self.assertEqual(restored["strength"], 75)
+            client = TestClient(create_app(service))
+            self.assertEqual(client.post("/api/enhance-quality", json={
+                "path": image.name, "revision": revision, "preset": "bogus",
+            }).status_code, 422)
+
+
 class StudioTests(TestCase):
     def setUp(self):
         self.session = Mock()

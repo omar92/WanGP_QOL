@@ -26,6 +26,7 @@ from .lipread_dub import MAX_DUB_CUES, build_dub_timeline, format_srt, mux_dubbe
 from .video import LocalRender, crop_args, frame_times, inspect_video, publish_file, render_copy, supports_encoder
 from .outpaint import EditorOutpaintJob, placement
 from .upscale import TileJob, positions
+from . import enhance as enhance_presets
 from shared import extra_settings
 from shared.api import _declared_choice_values, apply_media_flag_defaults
 from shared.utils.media_settings import has_wangp_settings, media_settings_stamp, read_media_settings
@@ -3040,6 +3041,9 @@ class StudioService:
                 record["edit_source"] = payload["attachments"]["image_guide"]
             if upscale:
                 record.update(upscale_source=payload["attachments"]["image_guide"], upscale_target=settings["resolution"])
+            if isinstance(payload.get("_enhance"), dict):
+                record["edit_source"] = payload["_enhance"].get("source")
+                record["task_name"] = "Enhance quality"
             with self._lock:
                 self._ensure_storage_initialized_locked()
                 self._jobs[job_id] = record
@@ -3136,6 +3140,9 @@ class StudioService:
                     ]
                     if any(clean_meta):
                         sources["image_ref_meta"] = clean_meta
+                if isinstance(payload.get("_enhance"), dict):
+                    sources = {"task": "Enhance quality", "image_refs": payload["attachments"]["image_refs"],
+                               "enhance": payload["_enhance"]}
                 if payload.get("prompt_parts"):
                     sources["prompt_parts"] = payload["prompt_parts"]
                     sources["effective_prompt"] = prompt
@@ -3237,6 +3244,19 @@ class StudioService:
                         if f"{img.width}x{img.height}" != target:
                             size_warning = f"Completed at {img.width}x{img.height}. Requested {target}."
                 if success and sources:
+                    enhance_info = sources.get("enhance") if isinstance(sources.get("enhance"), dict) else None
+                    if enhance_info and float(enhance_info.get("strength") or 100) < 100:
+                        for filename in files:
+                            try:
+                                out_path = self.resolve_safe_file(filename)
+                                if _kind_from_suffix(out_path) == "image":
+                                    enhance_presets.blend_with_source(
+                                        out_path,
+                                        self.resolve_safe_file(str(enhance_info.get("source") or "")),
+                                        float(enhance_info["strength"]) / 100.0,
+                                    )
+                            except Exception as error:
+                                print(f"[Studio] Enhance strength blend skipped: {error}")
                     for filename in files:
                         try:
                             path = self.resolve_safe_file(filename)
@@ -3714,6 +3734,20 @@ class StudioService:
                     if has_wangp_settings(raw_self) and raw_self.get("model_type") and self._session().get_model_def(raw_self["model_type"]):
                         break
                     return {"kind": recipe_kind, "recipe": {**spec, "source_missing": True}, "source_missing": True}
+        enhance_meta = sources.get("enhance") if isinstance(sources.get("enhance"), dict) else None
+        if enhance_meta and enhance_meta.get("preset"):
+            source = self._restore_source(path, enhance_meta.get("source"), ("image",))
+            return {
+                "kind": "enhance",
+                "media_type": "image",
+                "task": "Enhance quality",
+                "preset": enhance_meta["preset"],
+                "preset_label": enhance_meta.get("preset_label") or enhance_meta["preset"],
+                "engine": enhance_meta.get("engine") or "",
+                "engine_label": enhance_meta.get("engine_label") or enhance_meta.get("engine") or "",
+                "strength": float(enhance_meta.get("strength", 100)),
+                "source": source,
+            }
         if pp and pp.get("process_id"):
             source = self._restore_source(path, pp.get("source"), ("image", "video"))
             if kind == "video" and source.get("path") == source.get("name") and source.get("path"):
@@ -4344,7 +4378,7 @@ class StudioService:
         extra = pp_catalog.task_parameters(process, normalized)
         return process, saved_params, value, extra, normalized.get("seed", -1)
 
-    def postprocess(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def postprocess(self, payload: dict[str, Any], enhance: dict[str, Any] | None = None) -> dict[str, Any]:
         from postprocessing import catalog as pp_catalog
 
         name = str(payload.get("path") or "")
@@ -4391,7 +4425,9 @@ class StudioService:
             "edit_source": name if kind in ("image", "video", "audio") else None,
             "model_name": label,
             "media_type": kind,
-            "prompt": f"{label}: {path.name}"[:160],
+            "prompt": (f"Enhance quality · {enhance['preset_label']} · {enhance['engine_label']}: {path.name}"
+                       if enhance else f"{label}: {path.name}")[:160],
+            **({"task_name": "Enhance quality"} if enhance else {}),
             "status": "queued",
             "phase": "queued",
             "status_text": "Queued",
@@ -4401,7 +4437,8 @@ class StudioService:
             "created_at": time.time(),
         }
         pp_sources = {
-            "task": "Post-process",
+            "task": "Enhance quality" if enhance else "Post-process",
+            **({"enhance": enhance, "image_refs": [name]} if enhance else {}),
             "postprocess": {
                 "process_id": process_id,
                 "label": label,
@@ -4457,6 +4494,128 @@ class StudioService:
         self.publish({"type": "job", "job": copy.deepcopy(record)})
         threading.Thread(target=self._watch_job, args=(job_id, handle, pp_sources), name=f"StudioPP-{job_id}", daemon=True).start()
         return {"jobs": [copy.deepcopy(record)]}
+
+
+    def _enhance_quality_availability(self) -> dict[str, dict[str, Any]]:
+        """Download/availability badges per enhance engine; never downloads."""
+        availability: dict[str, dict[str, Any]] = {}
+        try:
+            processes = self.list_postprocesses().get("image") or []
+        except Exception:
+            processes = []
+        edit_models = {
+            engine["model_type"]
+            for preset in enhance_presets.PRESETS
+            for engine in preset["engines"]
+            if engine["kind"] == "edit"
+        }
+        lora_models = {
+            engine["model_type"]
+            for preset in enhance_presets.PRESETS
+            for engine in preset["engines"]
+            if engine["kind"] == "edit" and engine.get("loras")
+        }
+        model_status: dict[str, str] = {}
+        lora_files: dict[str, list[str]] = {}
+        try:
+            session = self._session()
+            for record in session.list_model_metadata(include_availability=True) or []:
+                model_type = str(record.get("model_type") or "")
+                if model_type in edit_models:
+                    model_status[model_type] = str((record.get("availability") or {}).get("status") or "")
+            for model_type in lora_models:
+                try:
+                    lora_files[model_type] = list(session.list_loras(model_type).get("loras") or [])
+                except Exception:
+                    lora_files[model_type] = []
+        except Exception:
+            pass
+        for preset in enhance_presets.PRESETS:
+            for engine in preset["engines"]:
+                if engine["kind"] == "restorer":
+                    proc = enhance_presets.match_processor(processes, engine)
+                    if proc is None:
+                        availability[engine["id"]] = {"available": False, "download_needed": None,
+                                                      "note": "Processor not enabled in WanGP."}
+                    else:
+                        availability[engine["id"]] = {
+                            "available": True,
+                            "download_needed": proc.get("download_needed"),
+                            "download_size_bytes": proc.get("download_size_bytes"),
+                        }
+                else:
+                    status = model_status.get(engine["model_type"], "")
+                    missing_loras = [
+                        spec["match"] for spec in engine.get("loras") or []
+                        if not any(spec["match"].casefold() in str(f).casefold()
+                                   for f in lora_files.get(engine["model_type"], []))
+                    ]
+                    if status in ("missing", "partial"):
+                        availability[engine["id"]] = {"available": True, "download_needed": True,
+                                                      "note": "Model download needed."}
+                    elif missing_loras:
+                        availability[engine["id"]] = {"available": False, "download_needed": None,
+                                                      "note": "Missing LoRA: " + ", ".join(missing_loras)}
+                    else:
+                        availability[engine["id"]] = {"available": True, "download_needed": False if status else None}
+        return availability
+
+    def enhance_quality_catalog(self) -> dict[str, Any]:
+        return enhance_presets.public_catalog(self._enhance_quality_availability())
+
+    def enhance_quality(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Enhance quality: same-size cleanup via a preset engine."""
+        name = str(payload.get("path") or "")
+        revision = str(payload.get("revision") or "")
+        preset = enhance_presets.find_preset(str(payload.get("preset") or "realistic"))
+        engine = enhance_presets.find_engine(preset, str(payload.get("engine") or "") or None)
+        try:
+            strength = float(payload.get("strength", 100))
+        except (TypeError, ValueError):
+            raise ValueError("Strength must be a number.") from None
+        if not 10 <= strength <= 100:
+            raise ValueError("Strength must be between 10 and 100 percent.")
+        path, kind = self._gallery_media(name, revision, allowed_kinds=("image",))
+        info = {
+            "preset": preset["id"], "preset_label": preset["label"],
+            "engine": engine["id"], "engine_label": engine["label"],
+            "strength": strength, "source": name,
+        }
+        if engine["kind"] == "restorer":
+            processes = self.list_postprocesses().get("image") or []
+            proc = enhance_presets.match_processor(processes, engine)
+            if proc is None:
+                raise ValueError(f"{engine['label']} processor is not enabled in WanGP.")
+            parameters = {}
+            for param in proc.get("parameters") or ():
+                if param.get("name") == "multiplier":
+                    parameters["multiplier"] = 1
+            return self.postprocess(
+                {"path": name, "revision": revision, "process_id": proc["id"], "parameters": parameters},
+                enhance=info,
+            )
+        session = self._session()
+        installed = list(session.list_loras(engine["model_type"]).get("loras") or [])
+        loras = []
+        for spec in engine.get("loras") or []:
+            match = next((f for f in installed if spec["match"].casefold() in str(f).casefold()), None)
+            if match is None:
+                raise ValueError(f"Missing LoRA for {engine['label']}: {spec['match']}")
+            loras.append({"file": match, "multiplier": spec.get("multiplier", 1.0)})
+        return self.generate({
+            "model_type": engine["model_type"],
+            "task_name": "AI Edit",
+            "prompt": preset["prompt"],
+            "negative_prompt": preset.get("negative_prompt") or "",
+            "attachments": {"image_refs": [name]},
+            "edit_size": "source",
+            "seed": -1,
+            "batch_size": 1,
+            "quality": "balanced",
+            "loras": loras,
+            "advanced_overrides": {"num_inference_steps": engine["steps"]} if engine.get("steps") else {},
+            "_enhance": info,
+        })
 
     def list_gallery_page(self, limit: int = 60, query: str = "", kind: str = "all") -> dict[str, Any]:
         out_root = self.outputs_dir()

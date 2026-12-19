@@ -197,6 +197,14 @@ class PostprocessRequest(BaseModel):
     parameters: dict[str, Any] = Field(default_factory=dict)
 
 
+class EnhanceQualityRequest(BaseModel):
+    path: str
+    revision: str
+    preset: str = Field(default="realistic", pattern="^(realistic|animation|cgi)$")
+    engine: str = Field(default="", max_length=64)
+    strength: float = Field(default=100, ge=10, le=100)
+
+
 def _same_origin(headers) -> bool:
     """CSRF guard: a browser Origin, when present, must match the Host.
 
@@ -427,6 +435,14 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
     @app.post("/api/postprocess")
     async def postprocess(request: PostprocessRequest):
         return await submit(service.postprocess, request)
+
+    @app.get("/api/enhance-quality/catalog")
+    async def enhance_quality_catalog():
+        return await run_in_threadpool(service.enhance_quality_catalog)
+
+    @app.post("/api/enhance-quality")
+    async def enhance_quality(request: EnhanceQualityRequest):
+        return await submit(service.enhance_quality, request)
 
     @app.get("/api/file")
     def media_file(path: str, download: bool = False):

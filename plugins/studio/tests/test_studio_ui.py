@@ -3751,3 +3751,57 @@ class StudioBrowserTests(TestCase):
         self.assertEqual(page.locator("#upscale-cards .upscale-card").nth(1).get_attribute("aria-selected"), "true")
         page.keyboard.press("Escape")
         self.assertFalse(self.errors)
+
+    def test_enhance_quality_submenus_submit_and_no_dialog(self):
+        Image.new("RGB", (64, 64), "#556677").save(Path(self.service.outputs_dir()) / "enhance_src.png")
+        page = self.page
+        self.service.publish({"type": "gallery", "image": "enhance_src.png"})
+        self.assertEqual(page.locator("#enhance-dialog").count(), 0)
+        submitted = []
+        self.service.enhance_quality_catalog = lambda: {
+            "presets": [
+                {
+                    "id": "realistic",
+                    "label": "Realistic",
+                    "best": "Cleaner photo, same size.",
+                    "engines": [
+                        {"id": "faithful", "label": "Faithful & fast", "best": "Fast", "default": True,
+                         "download_needed": False, "available": True, "note": ""},
+                        {"id": "cleanest", "label": "Cleanest", "best": "Sharp", "default": False,
+                         "download_needed": None, "available": False, "note": "Processor not enabled"},
+                    ],
+                },
+                {
+                    "id": "animation",
+                    "label": "Animation",
+                    "best": "Clean lines.",
+                    "engines": [
+                        {"id": "animation_fibo", "label": "Clean animation", "best": "Crisp", "default": True,
+                         "download_needed": True, "download_size_bytes": 1024, "available": True, "note": ""},
+                    ],
+                },
+            ]
+        }
+        self.service.enhance_quality = lambda payload: (submitted.append(dict(payload)) or {"jobs": []})
+
+        page.wait_for_function("document.querySelector('.media-card.selected')?.textContent.includes('enhance_src.png')")
+        page.locator("#image-enhance-menu .menu-trigger").click()
+        eq_btn = page.locator("#image-enhance-menu .enhance-quality-sub-wrap > button")
+        eq_btn.click()
+        page.wait_for_function("document.querySelectorAll('#image-enhance-menu .enhance-quality-sub [data-enhance-preset]').length === 2")
+        # Adjust inline strength slider without closing the menu.
+        slider = page.locator("#image-enhance-menu .enhance-menu-strength input[type='range']")
+        slider.fill("75")
+        slider.dispatch_event("input")
+        # Open Realistic submenu and check disabled state for unavailable engine.
+        page.locator("#image-enhance-menu .enhance-quality-sub [data-enhance-preset='realistic']").click()
+        page.wait_for_function("!document.querySelector('#image-enhance-menu .enhance-quality-sub [data-enhance-engine=\"faithful\"]')?.closest('.menu-sub').classList.contains('hidden')")
+        self.assertTrue(page.locator("#image-enhance-menu .enhance-quality-sub [data-enhance-engine='cleanest']").is_disabled())
+        page.locator("#image-enhance-menu .enhance-quality-sub [data-enhance-engine='faithful']").click()
+        page.wait_for_timeout(150)
+        self.assertEqual(len(submitted), 1)
+        self.assertEqual(submitted[0]["path"], "enhance_src.png")
+        self.assertEqual(submitted[0]["preset"], "realistic")
+        self.assertEqual(submitted[0]["engine"], "faithful")
+        self.assertEqual(submitted[0]["strength"], 75)
+        self.assertFalse(self.errors)

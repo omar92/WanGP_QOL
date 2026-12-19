@@ -3,6 +3,7 @@ const STORAGE_MODELS = 'studio.lastModelByMode.v1';
 const STORAGE_THEME = 'studio.theme.v1';
 const STORAGE_PROMPT_HISTORY = 'studio.promptHistory.v1';
 const STORAGE_POSTPROCESS_LAST = 'studio.postprocess.last.v1';
+const STORAGE_ENHANCE_STRENGTH = 'studio.enhance.strength.v1';
 const STORAGE_JOB_RECOVERY = 'studio.jobRecovery.v1';
 
 const STANDARD_RES = {
@@ -2753,7 +2754,7 @@ function openCardContextMenu(item, x, y) {
   closeActionMenus();
   closeCardContextMenu();
   const menu = $('card-context-menu');
-  const canRestore = Boolean(item.settings?.model_type || item.lineage?.postprocess || item.lineage?.has_crop);
+  const canRestore = Boolean(item.settings?.model_type || item.lineage?.postprocess || item.lineage?.enhance || item.lineage?.has_crop);
   const canRemix = Boolean(item.settings?.prompt || item.settings?.seed != null);
   const canCompareSrc = Boolean(item.lineage?.source && item.lineage?.source_exists && ['image', 'video'].includes(item.kind));
   const hasSource = Boolean(item.lineage?.source || item.lineage?.source_name);
@@ -2800,6 +2801,7 @@ function openCardContextMenu(item, x, y) {
       { label: 'Remove Background', disabled: !canMatting, fn: () => openEditor(item, 'Remove Background') },
       { label: 'Layer Decomposition', disabled: !canLayers, fn: () => openEditor(item, 'Layer Decomposition') },
       { head: 'Enhance' },
+      { label: 'Enhance quality', customSub: (subEl) => renderEnhanceQualitySubmenu(subEl, () => item, closeCardContextMenu) },
       { label: 'Upscale & Post-Process', fn: () => openUpscaleDialog(item) },
       { label: 'AI Upscale', disabled: !canAiUpscale, fn: () => sendImageToAiUpscale(item) },
       { head: 'Use in' },
@@ -2885,6 +2887,31 @@ function openCardContextMenu(item, x, y) {
       sub.className = 'menu-popover menu-sub hidden';
       sub.setAttribute('role', 'menu');
       for (const child of row.sub) {
+        if (child.customSub) {
+          const cwrap = document.createElement('div');
+          cwrap.className = 'menu-sub-wrap enhance-quality-sub-wrap';
+          const cbtn = document.createElement('button');
+          cbtn.type = 'button';
+          cbtn.setAttribute('role', 'menuitem');
+          cbtn.setAttribute('aria-haspopup', 'menu');
+          cbtn.setAttribute('aria-expanded', 'false');
+          cbtn.innerHTML = `${escapeHtml(child.label)}<span class="menu-sub-arrow">\u203a</span>`;
+          const csub = document.createElement('div');
+          csub.className = 'menu-popover menu-sub enhance-quality-sub hidden';
+          csub.setAttribute('role', 'menu');
+          const openChildSub = () => {
+            menu.querySelectorAll('.menu-sub').forEach(el => { if (el !== csub && !el.contains(cwrap)) el.classList.add('hidden'); });
+            csub.classList.remove('hidden');
+            cbtn.setAttribute('aria-expanded', 'true');
+            child.customSub(csub);
+            positionSubmenu(cwrap, csub);
+          };
+          cwrap.addEventListener('mouseenter', openChildSub);
+          cbtn.addEventListener('click', (ev) => { ev.stopPropagation(); openChildSub(); });
+          cwrap.append(cbtn, csub);
+          sub.appendChild(cwrap);
+          continue;
+        }
         const cbtn = document.createElement('button');
         cbtn.type = 'button';
         cbtn.setAttribute('role', 'menuitem');
@@ -2898,11 +2925,9 @@ function openCardContextMenu(item, x, y) {
         sub.appendChild(cbtn);
       }
       const openSub = () => {
-        menu.querySelectorAll('.menu-sub').forEach(el => { if (el !== sub) el.classList.add('hidden'); });
+        menu.querySelectorAll('.menu-sub').forEach(el => { if (el !== sub && !el.contains(wrap)) el.classList.add('hidden'); });
         sub.classList.remove('hidden');
-        const r = wrap.getBoundingClientRect();
-        sub.style.left = (r.right + sub.offsetWidth > window.innerWidth ? r.left - sub.offsetWidth : r.right) + 'px';
-        sub.style.top = Math.max(8, Math.min(r.top, window.innerHeight - sub.offsetHeight - 8)) + 'px';
+        positionSubmenu(wrap, sub);
       };
       wrap.addEventListener('mouseenter', openSub);
       btn.addEventListener('click', (ev) => { ev.stopPropagation(); openSub(); });
@@ -3210,12 +3235,14 @@ function renderGallery() {
 }
 
 function updateImageActions(container, item) {
-  const canRestore = Boolean(item.settings?.model_type || item.lineage?.postprocess || item.lineage?.has_crop);
+  const canRestore = Boolean(item.settings?.model_type || item.lineage?.postprocess || item.lineage?.enhance || item.lineage?.has_crop);
   const missingModel = !item.settings?.model_type;
   for (const button of container.querySelectorAll('.restore-image')) {
     button.disabled = !canRestore;
     button.title = item.lineage?.has_crop ? 'Reopen the crop editor with the saved settings' : canRestore
-      ? (item.lineage?.postprocess ? 'Reopen Upscale & Post-Process with the same processor and settings' : 'Load the full model, prompt, task and settings that made this')
+      ? (item.lineage?.enhance ? 'Restore Enhance quality preset and strength'
+        : item.lineage?.postprocess ? 'Reopen Upscale & Post-Process with the same processor and settings'
+        : 'Load the full model, prompt, task and settings that made this')
       : 'No generation or post-process settings in this media. Use Edit instead.';
   }
   for (const button of container.querySelectorAll('[data-image-action="variation"],[data-video-action="variation"],#preview-variation-btn,#lb-variation-btn')) {
@@ -3309,7 +3336,7 @@ function openLightbox(item) {
   $('lightbox-details').innerHTML = `
     ${lin?.task ? `<div><strong>Task:</strong> ${escapeHtml(lin.task)}</div>` : ''}
     ${srcLabel ? `<div><strong>Source:</strong> ${escapeHtml(srcLabel)}</div>` : ''}
-    <div><strong>Model:</strong> ${escapeHtml(s.model_type || lin?.postprocess?.label || 'Unknown')}</div>
+    <div><strong>Model:</strong> ${escapeHtml(s.model_type || lin?.enhance?.engine_label || lin?.postprocess?.label || 'Unknown')}</div>
     ${meshDesc ? `<div><strong>3D Geometry:</strong> ${escapeHtml(meshDesc)}</div>` : ''}
     ${item.viewer_options?.navigation ? `<div><strong>Navigation:</strong> ${escapeHtml(item.viewer_options.navigation)}</div>` : ''}
     ${(item.dimensions || s.resolution) ? `<div><strong>Dimensions:</strong> ${escapeHtml(item.dimensions || s.resolution)}</div>` : ''}
@@ -3434,6 +3461,25 @@ async function recoverGeneration(id, retry, adjustment) {
       return;
     }
     return openUpscaleDialog(saved.item, saved.preset, saved.action || 'upscale');
+  }
+  if (saved.kind === 'enhance') {
+    if (retry) {
+      submitting = true;
+      try {
+        const res = await api('api/enhance-quality', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(saved.payload),
+        });
+        recordLocalJobRecovery(res.jobs, saved);
+        for (const job of res.jobs || []) upsertJob(job);
+        toast('Enhance queued.');
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        submitting = false;
+      }
+      return;
+    }
+    return openEnhanceQualityMenu(saved.item, saved.preset);
   }
   if (saved.kind === 'cut') {
     if (retry) {
@@ -4446,6 +4492,14 @@ async function imageAction(button, isVariation = false, explicitItem = null, for
     } else if (data.kind === 'crop_video') {
       if (isVariation) return toast('Open the source to create a variation.');
       await openCut(data.recipe, data.recipe);
+    } else if (data.kind === 'enhance' && !isVariation) {
+      if ($('lightbox').open) $('lightbox').close();
+      const srcPath = data.source && !data.source.missing ? data.source.path : null;
+      const srcItem = srcPath ? state.gallery.find(g => g.path === srcPath) || (data.source.revision ? data.source : null) : null;
+      const target = srcItem || item;
+      const label = [data.preset_label, data.engine_label].filter(Boolean).join(' · ') || 'Enhance quality';
+      await openEnhanceQualityMenu(target, { preset: data.preset, engine: data.engine, strength: data.strength });
+      toast(`Restored ${label} (${Math.round(Number(data.strength ?? 100))}%). Pick a method to run again.`);
     } else if (data.kind === 'postprocess' && !isVariation) {
       if ($('lightbox').open) $('lightbox').close();
       const srcPath = data.source && !data.source.missing ? data.source.path : null;
@@ -4516,13 +4570,19 @@ function bindEvents() {
   document.addEventListener('mouseover', (e) => {
     const wrap = e.target.closest('.action-menu .menu-sub-wrap');
     if (!wrap) return;
-    const sub = wrap.querySelector('.menu-sub');
+    const sub = wrap.querySelector(':scope > .menu-sub');
+    if (!sub) return;
+    if (wrap.classList.contains('enhance-quality-sub-wrap')) {
+      const inLightbox = Boolean(wrap.closest('#lightbox'));
+      renderEnhanceQualitySubmenu(sub, () => (inLightbox ? state.lightboxItem : previewItem), closeActionMenus);
+    }
     if (!sub.classList.contains('hidden')) return;
-    document.querySelectorAll('.action-menu .menu-sub').forEach(el => el.classList.add('hidden'));
+    document.querySelectorAll('.action-menu .menu-sub').forEach(el => {
+      if (el !== sub && !el.contains(wrap)) el.classList.add('hidden');
+    });
     sub.classList.remove('hidden');
-    const r = wrap.getBoundingClientRect();
-    sub.style.left = (r.right + sub.offsetWidth > window.innerWidth ? r.left - sub.offsetWidth : r.right) + 'px';
-    sub.style.top = Math.max(8, Math.min(r.top, window.innerHeight - sub.offsetHeight - 8)) + 'px';
+    wrap.querySelector(':scope > button')?.setAttribute('aria-expanded', 'true');
+    positionSubmenu(wrap, sub);
   });
   document.querySelectorAll('.image-actions > button[data-image-action="variation"], .image-actions > button[data-video-action="variation"]')
     .forEach(btn => btn.onclick = () => imageAction(btn, true));
@@ -7180,14 +7240,23 @@ function setupActionMenus() {
     const subBtn = e.target.closest('.action-menu .menu-sub-wrap > button');
     if (subBtn) {
       e.stopPropagation();
-      const sub = subBtn.parentElement.querySelector('.menu-sub');
+      const wrap = subBtn.parentElement;
+      const sub = wrap.querySelector(':scope > .menu-sub');
+      if (!sub) return;
+      if (wrap.classList.contains('enhance-quality-sub-wrap')) {
+        const inLightbox = Boolean(wrap.closest('#lightbox'));
+        renderEnhanceQualitySubmenu(sub, () => (inLightbox ? state.lightboxItem : previewItem), closeActionMenus);
+      }
       const opening = sub.classList.contains('hidden');
-      document.querySelectorAll('.action-menu .menu-sub').forEach(el => el.classList.add('hidden'));
+      document.querySelectorAll('.action-menu .menu-sub').forEach(el => {
+        if (el !== sub && !el.contains(wrap)) el.classList.add('hidden');
+      });
       if (opening) {
         sub.classList.remove('hidden');
-        const r = subBtn.getBoundingClientRect();
-        sub.style.left = (r.right + sub.offsetWidth > window.innerWidth ? r.left - sub.offsetWidth : r.right) + 'px';
-        sub.style.top = Math.max(8, Math.min(r.top, window.innerHeight - sub.offsetHeight - 8)) + 'px';
+        subBtn.setAttribute('aria-expanded', 'true');
+        positionSubmenu(wrap, sub);
+      } else {
+        subBtn.setAttribute('aria-expanded', 'false');
       }
       return;
     }
@@ -9447,6 +9516,228 @@ function processorParameters(box, files) {
       else params[name] = el.value;
     }
     return params;
+}
+
+
+// Enhance quality: same-size cleanup presets exposed as cascading submenus.
+let enhanceQualityCatalog = null;
+let enhanceQualityCatalogAt = 0;
+let enhanceQualityLoading = null;
+let enhanceQualityStrength = (() => {
+  try {
+    const raw = Number(localStorage.getItem(STORAGE_ENHANCE_STRENGTH));
+    return Number.isFinite(raw) && raw >= 10 && raw <= 100 ? raw : 100;
+  } catch { return 100; }
+})();
+
+function setEnhanceQualityStrength(value) {
+  const clamped = Math.max(10, Math.min(100, Math.round(Number(value) || 100)));
+  enhanceQualityStrength = clamped;
+  try { localStorage.setItem(STORAGE_ENHANCE_STRENGTH, String(clamped)); } catch {}
+  document.querySelectorAll('.enhance-menu-strength input[type="range"]').forEach(input => {
+    input.value = String(clamped);
+  });
+  document.querySelectorAll('.enhance-menu-strength-val').forEach(el => {
+    el.textContent = clamped + '%';
+  });
+}
+
+function positionSubmenu(anchor, sub) {
+  const r = anchor.getBoundingClientRect();
+  const left = r.right + sub.offsetWidth > window.innerWidth ? r.left - sub.offsetWidth : r.right;
+  const top = Math.max(8, Math.min(r.top, window.innerHeight - sub.offsetHeight - 8));
+  sub.style.left = left + 'px';
+  sub.style.top = top + 'px';
+}
+
+async function loadEnhanceQualityCatalog(force = false) {
+  if (!force && enhanceQualityCatalog && (Date.now() - enhanceQualityCatalogAt) < 15000) {
+    return enhanceQualityCatalog;
+  }
+  if (!enhanceQualityLoading) {
+    enhanceQualityLoading = api('api/enhance-quality/catalog', { cache: 'no-store' })
+      .then(data => {
+        enhanceQualityCatalog = data;
+        enhanceQualityCatalogAt = Date.now();
+        return data;
+      })
+      .finally(() => { enhanceQualityLoading = null; });
+  }
+  return enhanceQualityLoading;
+}
+
+function enhanceEngineBadgeHtml(engine) {
+  if (engine.available === false) {
+    return '<span class="enhance-menu-badge unavailable">' + escapeHtml(engine.note || 'Unavailable') + '</span>';
+  }
+  if (engine.download_needed === true) {
+    return '<span class="enhance-menu-badge download">' + escapeHtml(postprocessDownloadLabel(engine)) + '</span>';
+  }
+  if (engine.download_needed === false) {
+    return '<span class="enhance-menu-badge installed">Installed</span>';
+  }
+  return '';
+}
+
+function buildEnhanceStrengthRow() {
+  const box = document.createElement('div');
+  box.className = 'enhance-menu-strength';
+  box.setAttribute('role', 'presentation');
+  box.innerHTML =
+    '<div class="enhance-menu-strength-row"><span>Strength</span><strong class="enhance-menu-strength-val">' +
+    enhanceQualityStrength + '%</strong></div>' +
+    '<input type="range" min="10" max="100" step="5" value="' + enhanceQualityStrength +
+    '" aria-label="Enhance quality strength">';
+  const input = box.querySelector('input');
+  const stop = (ev) => ev.stopPropagation();
+  box.addEventListener('click', stop);
+  box.addEventListener('pointerdown', stop);
+  box.addEventListener('keydown', stop);
+  input.addEventListener('input', () => setEnhanceQualityStrength(input.value));
+  return box;
+}
+
+function renderEnhanceQualitySubmenu(container, getItem, onClose, highlightPreset = '') {
+  const populate = (catalog) => {
+    const presets = catalog?.presets || [];
+    if (!presets.length) {
+      container.innerHTML = '<div class="enhance-menu-note">Enhance presets are unavailable. Restart WanGP to load them.</div>';
+      return;
+    }
+    const nodes = presets.map(preset => {
+      const wrap = document.createElement('div');
+      wrap.className = 'menu-sub-wrap';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('role', 'menuitem');
+      btn.setAttribute('aria-haspopup', 'menu');
+      btn.setAttribute('aria-expanded', 'false');
+      btn.title = preset.best || '';
+      btn.dataset.enhancePreset = preset.id;
+      btn.innerHTML = '<span>' + escapeHtml(preset.label) + '</span><span class="menu-sub-arrow">\u203a</span>';
+      const sub = document.createElement('div');
+      sub.className = 'menu-popover menu-sub enhance-quality-sub hidden';
+      sub.setAttribute('role', 'menu');
+      sub.setAttribute('aria-label', preset.label + ' enhance methods');
+      for (const engine of preset.engines || []) {
+        const ebtn = document.createElement('button');
+        ebtn.type = 'button';
+        ebtn.className = 'enhance-menu-engine';
+        ebtn.setAttribute('role', 'menuitem');
+        ebtn.dataset.enhanceEngine = engine.id;
+        ebtn.disabled = engine.available === false;
+        ebtn.title = [engine.best, engine.note].filter(Boolean).join(' ');
+        ebtn.innerHTML =
+          '<span class="enhance-menu-engine-label">' + escapeHtml(engine.label) + '</span>' +
+          enhanceEngineBadgeHtml(engine);
+        ebtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          if (ebtn.disabled) return;
+          const item = typeof getItem === 'function' ? getItem() : null;
+          if (typeof onClose === 'function') onClose();
+          runEnhanceQuality(item, preset.id, engine, enhanceQualityStrength);
+        });
+        sub.appendChild(ebtn);
+      }
+      if (preset.best) {
+        const note = document.createElement('div');
+        note.className = 'enhance-menu-note';
+        note.textContent = preset.best;
+        sub.appendChild(note);
+      }
+      const openPresetSub = () => {
+        container.querySelectorAll('.menu-sub').forEach(el => {
+          if (el !== sub && !el.contains(wrap)) el.classList.add('hidden');
+        });
+        container.querySelectorAll(':scope > .menu-sub-wrap > button').forEach(b => {
+          b.setAttribute('aria-expanded', b === btn ? 'true' : 'false');
+        });
+        sub.classList.remove('hidden');
+        positionSubmenu(wrap, sub);
+      };
+      wrap.addEventListener('mouseenter', openPresetSub);
+      btn.addEventListener('click', (ev) => { ev.stopPropagation(); openPresetSub(); });
+      wrap.append(btn, sub);
+      if (highlightPreset && preset.id === highlightPreset) {
+        requestAnimationFrame(openPresetSub);
+      }
+      return wrap;
+    });
+    const sep = document.createElement('div');
+    sep.className = 'menu-sep';
+    sep.setAttribute('role', 'separator');
+    container.replaceChildren(...nodes, sep, buildEnhanceStrengthRow());
+  };
+
+  if (enhanceQualityCatalog) {
+    populate(enhanceQualityCatalog);
+    if ((Date.now() - enhanceQualityCatalogAt) >= 15000) {
+      loadEnhanceQualityCatalog(true).then(data => {
+        if (!container.classList.contains('hidden')) populate(data);
+      }).catch(() => {});
+    }
+    return;
+  }
+  container.innerHTML = '<div class="menu-head">Loading presets&hellip;</div>';
+  loadEnhanceQualityCatalog().then(data => {
+    populate(data);
+    const parentWrap = container.closest('.menu-sub-wrap');
+    if (parentWrap && !container.classList.contains('hidden')) positionSubmenu(parentWrap, container);
+  }).catch(err => {
+    container.innerHTML = '<div class="enhance-menu-note">' + escapeHtml(err.message || 'Could not load enhance presets.') + '</div>';
+  });
+}
+
+async function runEnhanceQuality(item, presetId, engine, strength = enhanceQualityStrength) {
+  if (!item || item.kind !== 'image') return;
+  const payload = {
+    path: item.path,
+    revision: item.revision,
+    preset: presetId,
+    engine: engine?.id || '',
+    strength: Number(strength),
+  };
+  try {
+    const res = await api('api/enhance-quality', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    recordLocalJobRecovery(res.jobs, {
+      kind: 'enhance',
+      payload,
+      item: { path: item.path, revision: item.revision, name: item.name, kind: item.kind, dimensions: item.dimensions },
+      preset: { preset: payload.preset, engine: payload.engine, strength: payload.strength },
+    });
+    for (const job of res.jobs || []) upsertJob(job);
+    if ($('lightbox').open) $('lightbox').close();
+    toast('Enhance queued.');
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+async function openEnhanceQualityMenu(item, preset = null) {
+  if (!item || item.kind !== 'image') return false;
+  if (preset?.strength != null) setEnhanceQualityStrength(preset.strength);
+  if (previewItem?.path !== item.path && typeof preview === 'function') preview(item);
+  closeActionMenus();
+  const menu = $('image-enhance-menu');
+  if (!menu) return false;
+  const trigger = menu.querySelector('.menu-trigger');
+  const popover = menu.querySelector('.menu-popover');
+  const eqWrap = menu.querySelector('.enhance-quality-sub-wrap');
+  const eqSub = eqWrap?.querySelector(':scope > .menu-sub');
+  if (!trigger || !popover || !eqWrap || !eqSub) return false;
+  popover.classList.remove('hidden');
+  trigger.setAttribute('aria-expanded', 'true');
+  positionMenuPopover(trigger, popover);
+  await loadEnhanceQualityCatalog().catch(() => null);
+  renderEnhanceQualitySubmenu(eqSub, () => previewItem, closeActionMenus, preset?.preset || '');
+  eqSub.classList.remove('hidden');
+  eqWrap.querySelector(':scope > button')?.setAttribute('aria-expanded', 'true');
+  positionSubmenu(eqWrap, eqSub);
+  return true;
 }
 
 function setupUpscaleDialog() {
