@@ -143,11 +143,14 @@ TASKS = {
     "char_swap": "Character Swap",
     "style_transfer": "Style Transfer",
     "ai_upscale": "AI Upscale",
+    "outpaint": "Outpaint",
     "t2v": "Text to video",
     "i2v": "Animate an image",
     "upscale": "Standard Upscale",
     "interpolate": "Frame Interpolation",
+    "soundtrack": "Create audio for video",
     "grab_frame": "Grab Frame",
+    "enhance_prompt": "Enhance prompt",
 }
 VALUES = ("text", "image", "size", "seed")
 IDENT = re.compile(r"[a-zA-Z0-9_-]{1,64}")
@@ -251,6 +254,26 @@ def graph_order(graph, draft=False):
                     pct = float(local.get("percent", 50))
                     check(0 <= pct <= 100, "Frame percent must be between 0 and 100.")
                 check("media" in links, f"{label} — connect a video.")
+            elif t == "enhance_prompt":
+                kind = "text"
+                ports = {"prompt": "text"}
+                check(local.get("mode", "image") in ("image", "video"), "Choose image or video prompt mode.")
+                check("prompt" in links or str(local.get("prompt") or "").strip(), f"{label} — enter a prompt to enhance.")
+            elif t == "soundtrack":
+                kind = "video"
+                ports = {"media": "video", "prompt": "text", "negative_prompt": "text", "seed": "seed"}
+                check(local.get("model_type"), f"{label} — choose a soundtrack model.")
+                check(local.get("soundtrack_mode", "replace") in ("auto", "mix", "replace"), "Choose a soundtrack mode.")
+                vol = float(local.get("soundtrack_volume", 35))
+                check(0 <= vol <= 100, "Soundtrack volume must be between 0 and 100.")
+                check("media" in links, f"{label} — connect a video.")
+            elif t == "outpaint":
+                ports = {"media": "media", "prompt": "text", "negative_prompt": "text", "seed": "seed"}
+                check(local.get("model_type"), f"{label} — choose an outpaint model.")
+                check(local.get("video_outpaint_mode", "ratio") in ("ratio", "margins"), "Choose ratio or margins outpaint mode.")
+                if local.get("video_outpaint_mode", "ratio") == "ratio":
+                    check(local.get("video_outpaint_ratio", "16:9") in ("16:9", "9:16", "1:1", "4:3", "2.39:1"), "Choose a target aspect ratio.")
+                check("media" in links, f"{label} — connect an image or video.")
             elif t == "remove_bg":
                 kind = "image"
                 ports = {"image_guide": "image", "seed": "seed"}
@@ -462,6 +485,27 @@ class Pipelines:
             if t == "grab_frame":
                 kinds[node["id"]] = "image"
                 continue
+            if t == "enhance_prompt":
+                kinds[node["id"]] = "text"
+                continue
+            if t == "soundtrack":
+                kinds[node["id"]] = "video"
+                model = models.get(local["model_type"])
+                check(
+                    model and model.get("capabilities", {}).get("soundtrack"),
+                    "Soundtrack — incompatible model.",
+                )
+                continue
+            if t == "outpaint":
+                src_kind = kinds[node["links"]["media"]]
+                kinds[node["id"]] = src_kind
+                model = models.get(local["model_type"])
+                need_cap = "video_outpaint" if src_kind == "video" else "image_outpaint"
+                check(
+                    model and model["media_type"] == src_kind and model["capabilities"].get(need_cap),
+                    "Outpaint — incompatible model.",
+                )
+                continue
             if t == "interpolate":
                 kinds[node["id"]] = "video"
                 if processes is None:
@@ -560,7 +604,9 @@ class Pipelines:
                 keep.update(run.results)
         for entry in (self.folder / "last" / pid).glob("*.json"):
             if entry.stem not in keep:
-                discard_step(self.service.outputs_dir(), read_json(entry)["prefix"])
+                saved = read_json(entry)
+                if saved.get("prefix"):
+                    discard_step(self.service.outputs_dir(), saved["prefix"])
                 entry.unlink(missing_ok=True)
 
     def start(self, run, retry=False):
@@ -657,6 +703,8 @@ class Run:
         self.job["attempt"] += 1
 
     def valid(self, record):
+        if "text" in record and isinstance(record.get("text"), str):
+            return True
         try:
             path = self.service.resolve_safe_file(record["file"])
             return path.stem == record["prefix"] and fingerprint(path) == record["digest"]
@@ -676,6 +724,38 @@ class Run:
                 "media": local.get("media"),
                 "position": local.get("position", "last"),
                 "percent": float(local.get("percent", 50)),
+            }
+        if t == "enhance_prompt":
+            return {
+                "prompt": str(local.get("prompt") or ""),
+                "mode": local.get("mode", "image"),
+                "model_type": local.get("model_type") or "",
+                "instruction": str(local.get("instruction") or ""),
+            }
+        if t == "soundtrack":
+            return {
+                "media": local.get("media"),
+                "model_type": local.get("model_type"),
+                "prompt": str(local.get("prompt") or ""),
+                "negative_prompt": str(local.get("negative_prompt") or ""),
+                "seed": self.seed(key, local.get("seed", -1)),
+                "soundtrack_mode": local.get("soundtrack_mode", "replace"),
+                "soundtrack_volume": int(local.get("soundtrack_volume", 35)),
+            }
+        if t == "outpaint":
+            src = self.service.resolve_safe_file(local["media"])
+            src_kind = _kind_from_suffix(src)
+            slot = "video_guide" if src_kind == "video" else "image_guide"
+            return {
+                "model_type": local["model_type"],
+                "task_name": "Outpaint a video" if src_kind == "video" else "Outpaint image",
+                "prompt": str(local.get("prompt") or ""),
+                "negative_prompt": str(local.get("negative_prompt") or ""),
+                "seed": self.seed(key, local.get("seed", -1)),
+                "video_outpaint_mode": local.get("video_outpaint_mode", "ratio"),
+                "video_outpaint_ratio": local.get("video_outpaint_ratio", "16:9"),
+                "video_outpaint_margins": local.get("video_outpaint_margins", "0 0 50 50"),
+                "attachments": {slot: local["media"]},
             }
         payload = {
             k: local[k]
@@ -760,6 +840,73 @@ class Run:
 
     def step(self, node, session, previous, models):
         payload = self.payload(node)
+        if node["type"] == "enhance_prompt":
+            signature = digest(["enhance_prompt", payload])
+            if not self.retry_step and previous.get("signature") == signature and self.valid(previous):
+                return previous, "Reused"
+            self.retry_step = False
+            mode = payload.get("mode", "image")
+            mt = payload.get("model_type") or next(
+                (k for k, m in models.items() if m.get("media_type") == mode and m.get("availability", {}).get("status") == "available"),
+                next((k for k, m in models.items() if m.get("media_type") == mode), ""),
+            )
+            check(mt, "Select a model for Prompt Enhancer.")
+            prompt_text = payload["prompt"]
+            if payload.get("instruction"):
+                prompt_text = f"{prompt_text}\n({payload['instruction']})"
+            enhanced = self.service.enhance({
+                "model_type": mt,
+                "task_name": "Text to video" if mode == "video" else "Text to image",
+                "prompt": prompt_text,
+            })["prompt"]
+            return {"signature": signature, "text": enhanced}, "Completed"
+        if node["type"] == "soundtrack":
+            from .service import _soundtrack_model
+            from .soundtrack import SoundtrackJob
+
+            src = self.service.resolve_safe_file(payload["media"])
+            model = models.get(payload["model_type"], {})
+            signature = digest(["soundtrack", payload, fingerprint(src), model.get("availability")])
+            if not self.retry_step and previous.get("signature") == signature and self.valid(previous):
+                return previous, "Reused"
+            self.retry_step = False
+            method = _soundtrack_model(payload["model_type"])["method"]
+            revision = str(src.stat().st_mtime_ns)
+            meta = self.service._probe_media_meta(src)
+            prefix = "studioPipe_" + uuid.uuid4().hex
+            root = self.service.outputs_dir()
+            dest = root / (prefix + ".mp4")
+            callbacks = self.service._job_callbacks(self.id, "video")
+            sj = SoundtrackJob(
+                session, root, uuid.uuid4().hex, src, revision, meta, method,
+                {
+                    "prompt": payload["prompt"],
+                    "negative_prompt": payload["negative_prompt"],
+                    "seed": payload["seed"],
+                    "soundtrack_mode": payload["soundtrack_mode"],
+                    "soundtrack_volume": payload["soundtrack_volume"],
+                },
+                callbacks, self.service._ffmpeg_bin(),
+            )
+            self.handle = sj
+            try:
+                result = sj.result()
+                if self.cancelled.is_set():
+                    raise InterruptedError()
+                check(result.success, " ".join(map(str, getattr(result, "errors", []) or [])) or "Soundtrack generation failed.")
+                shutil.copyfile(sj.video, dest)
+                return {
+                    "signature": signature,
+                    "file": dest.name,
+                    "prefix": dest.stem,
+                    "digest": fingerprint(dest),
+                }, "Completed"
+            except Exception:
+                discard_step(root, prefix)
+                raise
+            finally:
+                sj.close()
+                self.handle = None
         prepared = prepare_step(self.service, node, payload, session)
         settings, kind, source = prepared
         files = (
@@ -919,7 +1066,7 @@ class Run:
                             "Confirm the processor download before running.",
                         )
             for node in self.steps:
-                if node["id"] in self.results or node["type"] in ("upscale", "interpolate", "grab_frame"):
+                if node["id"] in self.results or node["type"] in ("upscale", "interpolate", "grab_frame", "enhance_prompt", "soundtrack"):
                     continue
                 local = node["local"]
                 model = models[local["model_type"]]
@@ -967,16 +1114,20 @@ class Run:
                 record, status = self.step(node, session, old, models)
                 if status != "Reused":
                     write_json(file, record)
-                    if old:
+                    if old and old.get("prefix"):
                         discard_step(svc.outputs_dir(), old["prefix"])
                 self.results[key] = record
-                self.resolved[key] = record["file"]
-                if record["file"].lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
-                    from PIL import Image
+                if "text" in record:
+                    self.resolved[key] = record["text"]
+                    states[key] = {"state": status}
+                else:
+                    self.resolved[key] = record["file"]
+                    if record["file"].lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+                        from PIL import Image
 
-                    with Image.open(svc.resolve_safe_file(record["file"])) as still:
-                        svc._job_callbacks(self.id, "image").on_preview(SimpleNamespace(image=still))
-                states[key] = {"state": status, "path": record["file"]}
+                        with Image.open(svc.resolve_safe_file(record["file"])) as still:
+                            svc._job_callbacks(self.id, "image").on_preview(SimpleNamespace(image=still))
+                    states[key] = {"state": status, "path": record["file"]}
                 self.update(pipeline_steps=copy.deepcopy(states), status_text=status)
                 active = None
             if self.cancelled.is_set():

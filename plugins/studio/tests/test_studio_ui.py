@@ -604,6 +604,31 @@ class StudioBrowserTests(TestCase):
         self.assertTrue(editor.evaluate("e => e.scrollWidth <= e.clientWidth + 1"))
         self.assertFalse(self.errors)
 
+    def test_pipeline_phase2b_nodes(self):
+        page = self.page
+        self.service.list_postprocesses = lambda: dict(video=[], image=[])
+        editor = page.locator("#pipeline-editor")
+        page.click("#pipelines")
+        editor.locator(".pipe-starter").first.wait_for()
+        editor.locator(".pipe-starter").nth(0).click()
+        editor.locator(".pipe-lib-group").first.wait_for()
+        lib = editor.locator(".pipe-library")
+        for label in ("Add Soundtrack", "Outpaint", "Prompt Enhancer"):
+            lib.get_by_role("button", name=label, exact=True).wait_for()
+
+        lib.get_by_role("button", name="Add Soundtrack", exact=True).click()
+        editor.locator(".pipe-inspect").get_by_label("Audio mode").select_option("mix")
+        editor.locator(".pipe-inspect").get_by_label("Volume (0–100)").wait_for()
+
+        lib.get_by_role("button", name="Outpaint", exact=True).click()
+        editor.locator('.pipe-inspect label.pipe-field:has(span:text-is("Outpaint mode")) select').select_option("margins")
+        editor.locator(".pipe-inspect").get_by_label("Margins (top bottom left right)").wait_for()
+
+        lib.get_by_role("button", name="Prompt Enhancer", exact=True).click()
+        editor.locator(".pipe-inspect").get_by_label("Mode").select_option("video")
+        editor.locator(".pipe-inspect").get_by_label("Guidance (optional)").wait_for()
+        self.assertFalse(self.errors)
+
     def test_pipeline_phase2a_nodes(self):
         page = self.page
         interp = dict(id="rife2x", label="RIFE 2x", type="temporal_upsampling", download_needed=False, parameters=[])

@@ -1716,6 +1716,107 @@ class StudioTests(TestCase):
             self.assertNotIn("image_start",self.session.submit_task.call_args.args[0])
             self.assertEqual(calls.count("still"),1)
 
+    def test_pipeline_phase2b_soundtrack_outpaint_prompt(self):
+        import time
+        from shared.tinyvae.media import encode_video
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            service = StudioService(session_override=self.session, outputs_dir_override=folder)
+            clip = encode_video([Image.new("RGB", (96, 64), c) for c in ("red", "green")], 6, lambda: False)
+            img_def = dict(
+                metadata=dict(model_type="img_m", main_output=["image"], media_inputs={}),
+                image_outputs=True, no_lora=True, resolution_budget="1024x1024", inpaint_support=True,
+                video_guide_outpainting=[1, 2],
+            )
+            vid_def = dict(
+                metadata=dict(model_type="vid_m", main_output=["video"], media_inputs={}),
+                video_outputs=True, no_lora=True, resolution_budget="1024x1024",
+            )
+            self.session.get_model_def.side_effect = lambda m: vid_def if m == "vid_m" else img_def
+            service.list_catalog = lambda: {"models": [
+                dict(model_type="img_m", media_type="image", availability=dict(status="available"),
+                     capabilities=dict(text=True, image_outpaint=True)),
+                dict(model_type="vid_m", media_type="video", availability=dict(status="available"),
+                     capabilities=dict(text=True)),
+                dict(model_type="studio_mmaudio", media_type="audio", availability=dict(status="available"),
+                     capabilities=dict(soundtrack=True)),
+            ]}
+
+            enhance_calls = []
+            def fake_enhance(payload):
+                enhance_calls.append(payload)
+                return {"prompt": "Enhanced: " + payload["prompt"]}
+            service.enhance = fake_enhance
+
+            task_calls = []
+            def submit_task(settings, callbacks):
+                task_calls.append(settings)
+                is_vid = settings.get("image_mode") != 1
+                ext = ".mp4" if is_vid else ".png"
+                out = root / (settings["output_filename"] + ext)
+                if is_vid:
+                    out.write_bytes(clip.video)
+                else:
+                    Image.new("RGB", (128, 128), (20, 40, 60)).save(out)
+                return SimpleNamespace(result=lambda: SimpleNamespace(success=True, generated_files=[str(out)]))
+            self.session.submit_task.side_effect = submit_task
+
+            def run(graph, values=None):
+                job = service.pipelines.command(dict(action="test", graph=graph, values=values or {}))
+                for _ in range(200):
+                    cur = next(x for x in service.list_jobs() if x["id"] == job["id"])
+                    if cur["status"] in ("done", "error", "cancelled"):
+                        return cur
+                    time.sleep(.02)
+                self.fail("Pipeline timed out")
+
+            # 1. Prompt Enhancer text-step caching + Outpaint image
+            g1 = dict(id="p2b_enh", name="Enhance Outpaint", nodes=[
+                dict(id="p", type="input.text"),
+                dict(id="ep", type="enhance_prompt", local=dict(mode="image", instruction="cinematic"), links=dict(prompt="p")),
+                dict(id="gen", type="t2i", local=dict(model_type="img_m", seed=11), links=dict(prompt="ep")),
+                dict(id="op", type="outpaint", local=dict(model_type="img_m", seed=12, video_outpaint_mode="ratio", video_outpaint_ratio="16:9"),
+                     links=dict(media="gen", prompt="ep")),
+                dict(id="out", type="out.image", links=dict(media="op")),
+            ])
+            r1 = run(g1, {"p": "a cabin"})
+            self.assertEqual(r1["status"], "done", r1)
+            self.assertEqual(len(enhance_calls), 1)
+            self.assertEqual(len(task_calls), 2)
+            self.assertTrue(task_calls[0]["prompt"].startswith("Enhanced: a cabin"))
+            # Repeat unchanged -> text step AND both image steps reused!
+            r2 = run(g1, {"p": "a cabin"})
+            self.assertEqual(r2["status"], "done", r2)
+            self.assertEqual(len(enhance_calls), 1)
+            self.assertEqual(len(task_calls), 2)
+
+            # 2. Add Soundtrack with mocked SoundtrackJob
+            g_snd = dict(id="p2b_snd", name="Soundtrack Flow", nodes=[
+                dict(id="v", type="t2v", local=dict(model_type="vid_m", seed=1, prompt="Ocean")),
+                dict(id="s", type="soundtrack", local=dict(model_type="studio_mmaudio", prompt="Waves", soundtrack_mode="mix", soundtrack_volume=40, seed=2),
+                     links=dict(media="v")),
+                dict(id="out", type="out.video", links=dict(media="s")),
+            ])
+            class FakeSoundtrackJob:
+                def __init__(self, session, rdir, jid, source, rev, meta, method, settings, cb, ffmpeg):
+                    self.video = rdir / ("fake_snd_" + jid + ".mp4")
+                    self.video.write_bytes(clip.video)
+                    self.method = method
+                    self.settings = settings
+                def result(self):
+                    return SimpleNamespace(success=True, generated_files=[str(self.video)], errors=[])
+                def close(self):
+                    self.video.unlink(missing_ok=True)
+            with patch("plugins.studio.service._soundtrack_model", return_value={"method": "mmaudio"}), \
+                 patch("plugins.studio.soundtrack.SoundtrackJob", FakeSoundtrackJob):
+                rs = run(g_snd)
+                self.assertEqual(rs["status"], "done", rs)
+                self.assertTrue(Path(rs["outputs"][0]).is_file())
+                # Unchanged repeat reuses soundtrack output
+                rs2 = run(g_snd)
+                self.assertEqual(rs2["status"], "done", rs2)
+                self.assertEqual(rs2["outputs"], rs["outputs"])
+
     def test_pipeline_phase2a_media_and_edit_nodes(self):
         import time
         from postprocessing import catalog

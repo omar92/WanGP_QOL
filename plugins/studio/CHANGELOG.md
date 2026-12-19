@@ -4,6 +4,14 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.70.0 (2026-12-19)
+
+### Pipelines Phase 2B — Soundtrack, Outpaint & Prompt Enhancer Nodes
+
+- Added **Add Soundtrack** (`soundtrack`, using `SoundtrackJob` with `replace` / `mix` / `auto` audio modes and volume control), **Outpaint** (`outpaint`, image/video canvas expansion via target aspect ratio or custom margins), and **Prompt Enhancer** (`enhance_prompt`, `text → text` via `service.enhance()`).
+- Added text-step result caching in `Run.valid()` / `Run.step()` / `Run.execute()` so unchanged `Prompt Enhancer` steps are reused without invalidating downstream GPU steps.
+- Added backend regression `test_pipeline_phase2b_soundtrack_outpaint_prompt` and Playwright UI test `test_pipeline_phase2b_nodes`.
+
 ## v0.69.0 (2026-12-19)
 
 ### Pipelines Phase 2A — Media & Specialist Edit Nodes

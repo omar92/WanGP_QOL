@@ -3,9 +3,10 @@ const $ = id => document.getElementById(id);
 const uid = () => 'n' + crypto.getRandomValues(new Uint32Array(3)).join('_');
 const clone = structuredClone;
 const names = {t2i:'Text to Image',i2i:'Image to Image',ai_edit:'AI Edit',remove_bg:'Remove Background',
-  char_swap:'Character Swap',style_transfer:'Style Transfer',ai_upscale:'AI Upscale',
+  char_swap:'Character Swap',style_transfer:'Style Transfer',ai_upscale:'AI Upscale',outpaint:'Outpaint',
   t2v:'Text to Video',i2v:'Image to Video',upscale:'Standard Upscale',interpolate:'Frame Interpolation',
-  grab_frame:'Grab Frame',combine:'Combine Text','out.image':'Image Output','out.video':'Video Output'};
+  soundtrack:'Add Soundtrack',grab_frame:'Grab Frame',enhance_prompt:'Prompt Enhancer',
+  combine:'Combine Text','out.image':'Image Output','out.video':'Video Output'};
 const MODEL_NODES = ['t2i','i2i','ai_edit','remove_bg','char_swap','style_transfer','ai_upscale','t2v','i2v'];
 const types = ['image','text','size','seed'];
 for (const k of types) {
@@ -17,8 +18,8 @@ const mediaUrl = path => 'api/file?path='+encodeURIComponent(path);
 const fileKind = g => g.nodes.find(n => n.type.startsWith('out.'))?.type.split('.')[1];
 function stepChain(g) {
   const short = {t2i:'Image',i2i:'Image',ai_edit:'AI Edit',remove_bg:'Cutout',char_swap:'Swap',
-    style_transfer:'Style',ai_upscale:'AI Upscale',t2v:'Video',i2v:'Video',upscale:'Upscale',
-    interpolate:'Interpolate',grab_frame:'Frame',combine:'Combine'};
+    style_transfer:'Style',ai_upscale:'AI Upscale',outpaint:'Outpaint',t2v:'Video',i2v:'Video',upscale:'Upscale',
+    interpolate:'Interpolate',soundtrack:'Soundtrack',grab_frame:'Frame',enhance_prompt:'Enhance',combine:'Combine'};
   const seen = new Set(), out = [];
   function walk(n) {
     if (!n || seen.has(n.id)) return;
@@ -139,6 +140,8 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
   }
   refresh().catch(err);
   function compatible(t) {
+    if (t==='soundtrack') return state.models.filter(m=>m.capabilities?.soundtrack);
+    if (t==='outpaint') return state.models.filter(m=>m.capabilities?.image_outpaint||m.capabilities?.video_outpaint);
     const remembered=state.lastModelByMode[{t2i:'Text to image',i2i:'Image to image',ai_edit:'AI Edit',
       remove_bg:'Remove Background',char_swap:'Character Swap',style_transfer:'Style Transfer',
       ai_upscale:'AI Upscale',t2v:'Text to video',i2v:'Animate an image'}[t]];
@@ -170,6 +173,15 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       if (type==='i2i') local.image_edit_mode=m?.image_edit_modes?.[0]?.value||'';
     }
     if (type==='grab_frame') Object.assign(local,{position:'last',percent:50});
+    if (type==='enhance_prompt') Object.assign(local,{mode:'image',prompt:'',instruction:'',model_type:''});
+    if (type==='soundtrack') {
+      const m=compatible('soundtrack').find(m=>m.availability?.status==='available')||compatible('soundtrack')[0];
+      Object.assign(local,{model_type:m?.model_type||'',prompt:'',negative_prompt:'',seed:-1,soundtrack_mode:'replace',soundtrack_volume:35});
+    }
+    if (type==='outpaint') {
+      const m=compatible('outpaint').find(m=>m.availability?.status==='available')||compatible('outpaint')[0];
+      Object.assign(local,{model_type:m?.model_type||'',prompt:'',negative_prompt:'',seed:-1,video_outpaint_mode:'ratio',video_outpaint_ratio:'16:9',video_outpaint_margins:'0 0 50 50'});
+    }
     if (type==='combine') Object.assign(local,{parts:['',''],separator:' '});
     if (type.endsWith('.seed')) local.value=-1;
     if (type.endsWith('.size')) local.value={...defaultSize};
@@ -384,8 +396,8 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     const search=el('input',lib);search.placeholder='Find a node';search.type='search';
     const libGroups=[
       ['Inputs',['input.image','input.text','input.size','input.seed']],
-      ['Processing',['t2i','i2i','ai_edit','remove_bg','char_swap','style_transfer','ai_upscale','t2v','i2v','upscale','interpolate']],
-      ['Utilities',['grab_frame','combine','fixed.image','fixed.text','fixed.size','fixed.seed']],
+      ['Processing',['t2i','i2i','ai_edit','remove_bg','char_swap','style_transfer','ai_upscale','outpaint','t2v','i2v','upscale','interpolate','soundtrack']],
+      ['Utilities',['grab_frame','enhance_prompt','combine','fixed.image','fixed.text','fixed.size','fixed.seed']],
       ['Outputs',['out.image','out.video']],
     ];
     for (const [heading,keys] of libGroups) {
@@ -469,10 +481,10 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
 
   function kind(n) {
     if (!n) return '';
-    if (n.type==='upscale') return kind(node(n.links.media))||'media';
-    if (n.type==='interpolate') return 'video';
+    if (n.type==='upscale'||n.type==='outpaint') return kind(node(n.links.media))||'media';
+    if (n.type==='interpolate'||n.type==='soundtrack') return 'video';
     if (n.type==='grab_frame') return 'image';
-    if (n.type==='combine') return 'text';
+    if (n.type==='combine'||n.type==='enhance_prompt') return 'text';
     if (n.type.includes('.')) return n.type.split('.')[1];
     return n.type.endsWith('v')?'video':'image';
   }
@@ -482,6 +494,9 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     if(t.startsWith('out.'))return {media:kind(n)};
     if(t==='upscale')return {media:'media'};
     if(t==='interpolate'||t==='grab_frame')return {media:'video'};
+    if(t==='enhance_prompt')return {prompt:'text'};
+    if(t==='soundtrack')return {media:'video',prompt:'text',negative_prompt:'text',seed:'seed'};
+    if(t==='outpaint')return {media:'media',prompt:'text',negative_prompt:'text',seed:'seed'};
     if(t==='remove_bg'||t==='ai_upscale')return {image_guide:'image',seed:'seed'};
     if(t==='char_swap'||t==='style_transfer')return {image_guide:'image',ref0:'image',prompt:'text',seed:'seed'};
     if(t==='combine')return Object.fromEntries(n.local.parts.map((_,i)=>['part'+i,'text']));
@@ -594,6 +609,14 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
         if(!n.links.media)issues.push({nodeId:n.id,text:n.label+' — connect a video.'});
       }else if(t==='grab_frame'){
         if(!n.links.media)issues.push({nodeId:n.id,text:n.label+' — connect a video.'});
+      }else if(t==='enhance_prompt'){
+        if(!n.links.prompt&&!String(l.prompt||'').trim())issues.push({nodeId:n.id,text:n.label+' — enter a prompt to enhance.'});
+      }else if(t==='soundtrack'){
+        if(!modelOf(n))issues.push({nodeId:n.id,text:n.label+' — choose a soundtrack model.'});
+        if(!n.links.media)issues.push({nodeId:n.id,text:n.label+' — connect a video.'});
+      }else if(t==='outpaint'){
+        if(!modelOf(n))issues.push({nodeId:n.id,text:n.label+' — choose an outpaint model.'});
+        if(!n.links.media)issues.push({nodeId:n.id,text:n.label+' — connect an image or video.'});
       }else if(t==='fixed.image'&&!l.value){
         issues.push({nodeId:n.id,text:n.label+' — choose a fixed image.'});
       }
@@ -970,6 +993,25 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
         const pf=bind(inspector,'Percent (0–100)',n.local,'percent','number');
         pf.min=0;pf.max=100;pf.step=1;
       }
+    }else if(n.type==='enhance_prompt'){
+      bind(inspector,'Mode',n.local,'mode',[['image','Image prompt'],['video','Video prompt']]);
+      bind(inspector,'Guidance (optional)',n.local,'instruction','textarea');
+    }else if(n.type==='soundtrack'){
+      const models=compatible('soundtrack');
+      bind(inspector,'Soundtrack model',n.local,'model_type',[['','Select model…'],...models.map(m=>[m.model_type,m.name+' · '+m.availability?.status])]);
+      bind(inspector,'Audio mode',n.local,'soundtrack_mode',[['replace','Replace audio'],['mix','Mix with original'],['auto','Auto']],true);
+      if(n.local.soundtrack_mode==='mix'){
+        const vf=bind(inspector,'Volume (0–100)',n.local,'soundtrack_volume','number');
+        vf.min=0;vf.max=100;vf.step=5;
+      }
+    }else if(n.type==='outpaint'){
+      const models=compatible('outpaint');
+      bind(inspector,'Outpaint model',n.local,'model_type',[['','Select model…'],...models.map(m=>[m.model_type,m.name+' · '+m.availability?.status])]);
+      bind(inspector,'Outpaint mode',n.local,'video_outpaint_mode',[['ratio','Target aspect ratio'],['margins','Custom margins']],true);
+      if((n.local.video_outpaint_mode||'ratio')==='ratio')
+        bind(inspector,'Target aspect',n.local,'video_outpaint_ratio',['16:9','9:16','1:1','4:3','2.39:1']);
+      else
+        bind(inspector,'Margins (top bottom left right)',n.local,'video_outpaint_margins');
     }else if(n.type==='upscale'){
       const list=processors(kind(n));
       const proc=list.find(p=>p.id===n.local.process_id);
