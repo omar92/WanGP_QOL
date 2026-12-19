@@ -1,6 +1,6 @@
 # Studio Pipelines — active Phase 1 plan
 
-**In review · v0.64.1 · 19 December 2026 · Studio Dev** · [Design and walkthrough](PIPELINES-DESIGN.md) · [Main tracker](ROADMAP.md#development-tracker)
+**Published · v0.68.0 · 19 December 2026 · Studio Dev** · [Design and walkthrough](PIPELINES-DESIGN.md) · [Main tracker](ROADMAP.md#development-tracker)
 
 Build a custom task by linking normal Studio operations. Let the creator choose what appears in Studio. A runner can supply a portrait and motion prompt, then watch the finished video take shape without opening the editor.
 
@@ -15,10 +15,10 @@ Build a custom task by linking normal Studio operations. Let the creator choose 
 
 | Milestone | Status | Exit check |
 |---|---|---|
-| 1A · Foundation | In review | Ordinary composer checks passed. Native Lanczos files confirmed the source-derived naming convention. [File handoff](PIPELINES-DESIGN.md#intermediate-files) now tested with those names in isolated image and video sessions. |
-| 1B · Editor | In review | Browser checks covered editing, connections, drafts, exposing fields, Combine Text, undo and form preview. Check model-specific settings against additional installed models. |
-| 1C · Execution | In review | Simulated all six operations, last-result reuse, failed-step retry and cancellation. Verify native previews, timing and encoded results. |
-| 1D · Studio integration | In review | Studio publication, disable, History restore, repeated Generate and narrow layouts exercised. Verify the full native round trip after restart. |
+| 1A · Foundation | Published | Ordinary composer checks passed. Native Lanczos files confirmed the source-derived naming convention. [File handoff](PIPELINES-DESIGN.md#intermediate-files) now tested with those names in isolated image and video sessions. |
+| 1B · Editor | Published | Browser checks covered editing, connections, drafts, exposing fields, Combine Text, undo and form preview. Check model-specific settings against additional installed models. |
+| 1C · Execution | Published | Simulated all six operations, last-result reuse, failed-step retry and cancellation. GPU smoke 19 Dec 2026 (Generate a larger image starter, fixed seed): run 1 completed in 86.6s, unchanged run 2 all steps Reused in 6.8s with the same output file, changed-prompt run 3 reran both steps. Omar also tested himself. |
+| 1D · Studio integration | Published | Studio publication, disable, History restore, repeated Generate and narrow layouts exercised. Native round trip verified after restart; published as Studio v0.68.0 (public 6b3fcff) including AI Edit node and UI/UX polish v0.66-v0.68. |
 
 ### 1A — Foundation
 
