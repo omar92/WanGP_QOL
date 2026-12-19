@@ -211,7 +211,12 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
   function close() {
     if (!dirty() || confirm('Discard unsaved changes?')) dialog.close();
   }
-  dialog.oncancel=e=>{e.preventDefault();close();};
+  dialog.oncancel=e=>{
+    e.preventDefault();
+    if (currentView==='edit' && connected) {connected='';draw();message('Connection cancelled');return;}
+    if (currentView==='edit' && selected) {selected=null;draw();inspect();return;}
+    close();
+  };
   $('pipelines').onclick=()=>library().catch(err);
   async function library() {
     if (dialog.open && dirty() && !confirm('Discard unsaved changes?')) return;
@@ -346,6 +351,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       orig.classList.add('pipe-edit-orig');
     }
     button(bar,'Undo',()=>undo(history,future));button(bar,'Redo',()=>undo(future,history));
+    button(bar,'Tidy',tidy);
     button(bar,'Fit',fit);
     for (const [name,factor] of [['−',.8],['+',1.25]]) {
       button(bar,name,()=>{
@@ -373,6 +379,10 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       if (Object.hasOwn(names,t)) add(t,...point(e));
     };
     stage.onpointerdown=startDrag;
+    stage.addEventListener('pointermove',e=>{
+      if(!connected)return;
+      drawLiveWire(point(e));
+    });
     stage.onwheel=e=>{
       e.preventDefault();const p=point(e),old=zoom;
       zoom=Math.max(.2,Math.min(2,zoom*(e.deltaY<0?1.12:.89)));
@@ -465,48 +475,139 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       selected=n.id;connected='';
     });
   }
+  function tidy(){
+    if(!graph.nodes.length)return;
+    const depth=new Map();
+    const visiting=new Set();
+    function level(n){
+      if(depth.has(n.id))return depth.get(n.id);
+      if(visiting.has(n.id))return 0;
+      visiting.add(n.id);
+      const parents=Object.values(n.links||{}).map(node).filter(Boolean);
+      const d=parents.length?Math.max(...parents.map(level))+1:0;
+      visiting.delete(n.id);
+      depth.set(n.id,d);
+      return d;
+    }
+    for(const n of graph.nodes)level(n);
+    const maxCol=Math.max(0,...depth.values());
+    for(const n of graph.nodes)if(n.type.startsWith('out.'))depth.set(n.id,maxCol);
+    const cols=new Map();
+    for(const n of graph.nodes){
+      const c=depth.get(n.id)||0;
+      if(!cols.has(c))cols.set(c,[]);
+      cols.get(c).push(n);
+    }
+    change(()=>{
+      for(const [c,list] of [...cols.entries()].sort((a,b)=>a[0]-b[0])){
+        list.sort((a,b)=>a.y-b.y||a.x-b.x);
+        list.forEach((n,row)=>{n.x=c*260;n.y=row*260;});
+      }
+    });
+    fit();
+  }
+  function nodeCat(n){
+    if(n.type.startsWith('input.'))return 'input';
+    if(n.type.startsWith('fixed.'))return 'fixed';
+    if(n.type.startsWith('out.'))return 'output';
+    if(n.type==='combine')return 'utility';
+    return 'process';
+  }
   function draw() {
     canvas.replaceChildren();
     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
     canvas.append(svg);
     if(!graph.nodes.length)el('p',canvas,'Add a node from the library to begin.','pipe-empty');
+    const hasOutput=graph.nodes.some(n=>n.type.startsWith('out.'));
+    const used=hasOutput?new Set(reachable(graph).map(n=>n.id)):null;
     for(const n of graph.nodes) {
       const card=el('article',canvas,null,'pipe-card');
       card.dataset.id=n.id;card.id='pipe-node-'+n.id;
+      card.dataset.cat=nodeCat(n);
       card.style.left=n.x+'px';card.style.top=n.y+'px';
       card.classList.toggle('chosen',n.id===selected);
+      const isUnused=Boolean(used&&!used.has(n.id));
+      card.classList.toggle('pipe-unused',isUnused);
       card.tabIndex=0;
       card.onkeydown=e=>{if(e.key==='Enter'&&e.target===card){selected=n.id;draw();inspect();}};
       el('strong',card,n.label);
       el('small',card,[names[n.type],modelOf(n)?.name||n.local.process_id].filter(Boolean).join(' · '));
+      if(isUnused)el('small',card,'Unused','pipe-meta');
       if(['i2i','t2i','ai_edit','i2v','t2v'].includes(n.type)&&!modelOf(n))el('small',card,'Choose a model','pipe-error');
       for(const [port,type] of Object.entries(ports(n))) {
-        const b=button(card,(n.links[port]?'● ':'○ ')+portLabel(port),()=>{
+        const linked=Boolean(n.links[port]);
+        const portRow=el('div',card,null,'pipe-in-row');
+        const b=button(portRow,(linked?'● ':'○ ')+portLabel(port),()=>{
           if(connected)connect(n,port,connected);
           else {selected=n.id;draw();inspect();inspector.querySelector('[data-port="'+port+'"]')?.focus();}
         },'pipe-in');
         b.dataset.port=port;
-        if(connected)b.disabled=!valid(node(connected),n,type);
+        b.dataset.type=type;
+        if(connected){
+          const ok=valid(node(connected),n,type);
+          b.disabled=!ok;
+          b.classList.toggle('can-connect',ok);
+        }
+        if(linked&&!connected){
+          const x=button(portRow,'×',()=>connect(n,port,''),'pipe-unwire');
+          x.title='Disconnect '+portLabel(port);
+          x.setAttribute('aria-label','Disconnect '+portLabel(port));
+        }
       }
-      if(!n.type.startsWith('out.'))button(card,kind(n)+' ●',()=>{
-        connected=connected===n.id?'':n.id;draw();
-        message(connected?'Select a highlighted input to connect':'Connection cancelled');
-      },'pipe-out');
+      if(!n.type.startsWith('out.')){
+        const outBtn=button(card,kind(n)+' ●',()=>{
+          connected=connected===n.id?'':n.id;draw();
+          message(connected?'Select a highlighted input to connect':'Connection cancelled');
+        },'pipe-out');
+        outBtn.dataset.type=kind(n);
+      }
       el('small',card,'','pipe-state');
     }
     lines();progress();
   }
+  function offsetY(nodeEl,stop){
+    let y=nodeEl.offsetHeight/2;
+    for(let p=nodeEl;p&&p!==stop;p=p.offsetParent)y+=p.offsetTop;
+    return y;
+  }
+  function drawLiveWire(pt){
+    const svg=canvas?.firstChild;if(!svg)return;
+    svg.querySelector('.pipe-wire-live')?.remove();
+    const src=node(connected),from=$('pipe-node-'+connected)?.querySelector('.pipe-out');
+    if(!src||!from)return;
+    const x=src.x+206,y=src.y+offsetY(from,$('pipe-node-'+connected));
+    const bend=Math.max(24,Math.min(120,Math.abs(pt[0]-x)*.5));
+    const line=document.createElementNS(svg.namespaceURI,'path');
+    line.setAttribute('class','pipe-wire-live');
+    line.setAttribute('data-type',kind(src));
+    line.setAttribute('d','M'+x+' '+y+' C'+(x+bend)+' '+y+' '+(pt[0]-bend)+' '+pt[1]+' '+pt[0]+' '+pt[1]);
+    svg.append(line);
+  }
   function lines() {
     const svg=canvas.firstChild;svg.replaceChildren();
     for(const n of graph.nodes)for(const [key,id] of Object.entries(n.links)) {
-      const src=node(id),from=$('pipe-node-'+id)?.querySelector('.pipe-out');
-      const to=$('pipe-node-'+n.id).querySelector('[data-port="'+key+'"]');
+      const src=node(id),srcCard=$('pipe-node-'+id),dstCard=$('pipe-node-'+n.id);
+      const from=srcCard?.querySelector('.pipe-out');
+      const to=dstCard?.querySelector('[data-port="'+key+'"]');
       if(!from||!to)continue;
-      const x=src.x+206,y=src.y+from.offsetTop+13,b=n.y+to.offsetTop+13;
-      const line=document.createElementNS(svg.namespaceURI,'path');
+      const x=src.x+206,y=src.y+offsetY(from,srcCard),b=n.y+offsetY(to,dstCard);
       const bend=Math.max(22,Math.min(100,(n.x-x)*.5));
-      line.setAttribute('d','M'+x+' '+y+' C'+(x+bend)+' '+y+' '+(n.x-bend)+' '+b+' '+n.x+' '+b);
-      svg.append(line);
+      const d='M'+x+' '+y+' C'+(x+bend)+' '+y+' '+(n.x-bend)+' '+b+' '+n.x+' '+b;
+      const wireType=to.dataset.type||kind(src);
+      const hit=document.createElementNS(svg.namespaceURI,'path');
+      hit.setAttribute('class','pipe-wire-hit');
+      hit.setAttribute('d',d);
+      const titleEl=document.createElementNS(svg.namespaceURI,'title');
+      titleEl.textContent='Click to disconnect '+portLabel(key);
+      hit.append(titleEl);
+      const line=document.createElementNS(svg.namespaceURI,'path');
+      line.setAttribute('class','pipe-wire');
+      line.setAttribute('data-type',wireType);
+      line.setAttribute('d',d);
+      const onClick=e=>{e.stopPropagation();connect(n,key,'');};
+      hit.addEventListener('click',onClick);
+      line.addEventListener('click',onClick);
+      svg.append(hit,line);
     }
   }
   function bind(parent,label,obj,key,opts,redraw=false) {
@@ -861,6 +962,32 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     if((e.ctrlKey||e.metaKey)&&['z','y'].includes(e.key.toLowerCase())){
       e.preventDefault();e.stopPropagation();
       if(e.shiftKey||e.key==='y')undo(future,history);else undo(history,future);
+      return;
+    }
+    if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='d'&&selected){
+      const n=node(selected);if(!n)return;
+      e.preventDefault();e.stopPropagation();
+      change(()=>{const copy={...clone(n),id:uid(),x:n.x+35,y:n.y+90};graph.nodes.push(copy);selected=copy.id;});
+      return;
+    }
+    if((e.key==='Delete'||e.key==='Backspace')&&selected){
+      const n=node(selected);if(!n)return;
+      e.preventDefault();e.stopPropagation();
+      change(()=>{
+        graph.nodes=graph.nodes.filter(a=>a!==n);
+        for(const a of graph.nodes)for(const k in a.links)if(a.links[k]===n.id)delete a.links[k];
+        selected=null;
+      });
+      return;
+    }
+    if(e.key==='f'||e.key==='F'||e.key==='0'){e.preventDefault();fit();return;}
+    if(e.key==='+'||e.key==='='){
+      e.preventDefault();const old=zoom;zoom=Math.min(2,zoom*1.25);
+      pan=pan.map((v,i)=>v+(v-(i?stage.clientHeight:stage.clientWidth)/2)*(zoom/old-1));transform();return;
+    }
+    if(e.key==='-'){
+      e.preventDefault();const old=zoom;zoom=Math.max(.2,zoom*.8);
+      pan=pan.map((v,i)=>v+(v-(i?stage.clientHeight:stage.clientWidth)/2)*(zoom/old-1));transform();
     }
   });
   return {options,leave,select,restore,progress,jobButtons,active:()=>!!runner};

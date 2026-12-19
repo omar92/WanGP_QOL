@@ -472,6 +472,71 @@ class StudioBrowserTests(TestCase):
         self.assertEqual(len(self.service.pipelines.library()), 1)
         self.assertFalse(self.errors)
 
+    def test_pipeline_phase_b_canvas_ergonomics(self):
+        page = self.page
+        proc = dict(id="large", label="Enlarge", type="spatial_upsampling", download_needed=False,
+                    parameters=[dict(name="multiplier", type="number", enum=[2, 4], default=2)])
+        self.service.list_postprocesses = lambda: dict(video=[proc], image=[proc])
+        editor = page.locator("#pipeline-editor")
+        def click(name):
+            editor.get_by_role("button", name=name, exact=True).click()
+
+        page.click("#pipelines")
+        editor.locator(".pipe-starter").first.wait_for()
+        editor.locator(".pipe-starter").nth(4).click()
+        editor.locator(".pipe-card strong", has_text="AI Edit").wait_for()
+
+        # Typed ports, wires, and category headers.
+        self.assertGreater(editor.locator('.pipe-in[data-type="image"]').count(), 0)
+        self.assertGreater(editor.locator('.pipe-in[data-type="text"]').count(), 0)
+        self.assertGreater(editor.locator('.pipe-wire[data-type="image"]').count(), 0)
+        self.assertEqual(editor.locator('.pipe-card[data-cat="output"]').count(), 1)
+        self.assertEqual(editor.locator('.pipe-card[data-cat="input"]').count(), 2)
+
+        # Direct disconnect via wire click marks upstream node as Unused.
+        before_wires = editor.locator(".pipe-wire").count()
+        editor.locator('.pipe-wire-hit').first.dispatch_event("click")
+        page.wait_for_function(f"document.querySelectorAll('#pipeline-editor .pipe-wire').length === {before_wires - 1}")
+        self.assertGreaterEqual(editor.locator(".pipe-card.pipe-unused").count(), 1)
+        editor.locator(".pipe-unused .pipe-meta", has_text="Unused").first.wait_for()
+
+        # Undo restores the wire and clears Unused.
+        click("Undo")
+        self.assertEqual(editor.locator(".pipe-wire").count(), before_wires)
+        self.assertEqual(editor.locator(".pipe-card.pipe-unused").count(), 0)
+
+        # Progressive Escape: cancels wiring -> deselects node -> closes editor.
+        editor.locator('.pipe-card[data-cat="input"]', has_text="Source image").locator(".pipe-out").click()
+        page.wait_for_function("document.querySelectorAll('#pipeline-editor .pipe-in.can-connect').length >= 1")
+        page.keyboard.press("Escape")
+        self.assertTrue(editor.evaluate("e => e.open"))
+        self.assertEqual(editor.locator(".pipe-in.can-connect").count(), 0)
+        editor.locator(".pipe-card strong", has_text="AI Edit").click()
+        editor.locator(".pipe-card.chosen").wait_for()
+        page.keyboard.press("Escape")
+        self.assertTrue(editor.evaluate("e => e.open"))
+        self.assertEqual(editor.locator(".pipe-card.chosen").count(), 0)
+
+        # Ctrl+D duplicates selected node, Delete removes it.
+        before_cards = editor.locator(".pipe-card").count()
+        editor.locator(".pipe-card strong", has_text="Edit instruction").click()
+        editor.locator(".pipe-card.chosen").focus()
+        page.keyboard.press("Control+d")
+        page.wait_for_function(f"document.querySelectorAll('#pipeline-editor .pipe-card').length === {before_cards + 1}")
+        page.locator(".pipe-card.chosen").focus()
+        page.keyboard.press("Delete")
+        page.wait_for_function(f"document.querySelectorAll('#pipeline-editor .pipe-card').length === {before_cards}")
+
+        # Tidy layout arranges nodes cleanly into topological columns without error.
+        click("Tidy")
+        self.assertFalse(self.errors)
+
+        # Close via Escape (after discarding? undo made it dirty, so accept confirm or undo first).
+        page.on("dialog", lambda d: d.accept())
+        page.keyboard.press("Escape")
+        page.wait_for_function("!$('pipeline-editor').open")
+        self.assertFalse(self.errors)
+
     def test_download_sizes(self):
         page = self.page
         page.evaluate("""() => {

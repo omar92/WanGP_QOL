@@ -4,6 +4,17 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.67.0 (2026-12-19)
+
+### Pipelines UI/UX — Phase B: Canvas & Wiring Ergonomics
+
+- Color-coded ports and SVG Bezier wires by data type (`image`, `video`, `text`, `size`, `seed`, `media`) for both dark and light themes, with a live dashed preview wire and `.can-connect` highlights while wiring.
+- Added direct wire disconnect on the canvas (wide hover hit-path on wires plus an inline `×` button beside connected inputs).
+- Added progressive **Escape** handling (cancel wiring → deselect node → close editor) and canvas shortcuts (`Ctrl+D` duplicate, `Delete`/`Backspace` remove, `F`/`0` fit, `+`/`-` zoom).
+- Added one-click **Tidy** topological auto-layout in the editor toolbar (undoable).
+- Added subtle category accent headers on node cards (`input`, `fixed`, `process`, `utility`, `output`) and dimmed unreachable nodes with an `Unused` tag while keeping `.pipe-state` dedicated to run progress.
+- Added Playwright regression `test_pipeline_phase_b_canvas_ergonomics`.
+
 ## v0.66.0 (2026-12-19)
 
 ### Pipelines UI/UX — Phase A: Identity, Publishing Clarity & Library Home
