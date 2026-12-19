@@ -308,3 +308,20 @@ The [extended proposal](PIPELINES-DESIGN-REFERENCE.md) and [former milestone pla
 See [the editor controls](README.md#editing-and-previewing-steps) and [manual checks](PIPELINES-ROADMAP.md#phase-3). Draft test requests may include `until` to execute only a target and its dependencies, or `force` to ignore a step’s cache during a full run. Preview jobs retain intermediate results and skip final History publication. Step states include elapsed seconds. Flattening records child step owners and labels for the parent canvas. Published child revisions are checked before expansion. Bundle import creates unpublished drafts with fresh IDs and rolls back newly written records on a write error.
 
 Node `group` controls movement. Exposed inputs use `section`, `help` and optional `show_if` pointing to a reachable Toggle Input. A hidden field ignores submitted values. The graph’s optional `cover` is a local History image and is removed during export.
+
+## Phase 4A–G UI/UX architecture (`v0.74.0`)
+
+The editor UI is modularized strictly inside `plugins/studio/web/js/`:
+
+- `pipelines-icons.js` — inline SVG icons inheriting `currentColor` for dark (Studio mint) and light themes.
+- `pipelines-prefs.js` — `localStorage` preferences (sidebar widths/collapse, card density, snap-to-grid, minimap, follow-step, drawer height, library view/sort/filter, recents, per-pipeline viewports), kept strictly separate from graph JSON.
+- `pipelines-graph.js` — pure helpers for starter graphs (9 total), `groupBounds`, `tidyLayout`, `alignNodes`, `distributeNodes`, `remapNodes`, `diffPipeline`, and `bezierPath`.
+- `pipelines-canvas.js` — context menu popover, quick-add / compatible next-node search popover, and optional minimap renderer.
+- `pipelines-views.js` — large media viewer (zoom/video/before-after compare slider), publish summary modal, starter chain diagrams, and conflict recovery banner.
+- `pipelines.js` — editor shell, redesigned node cards, Inspector tabs (`Settings`/`Preview`/`Info`) & model cards, wiring/marquee/multi-select/group interactions, execution drawer, Form Builder, and debounced conflict-safe draft autosave.
+
+Backend additions (`pipelines.py`, `api.py`):
+
+- `step_sig_parts()` / `explain_step_rerun()` record compact per-category digests alongside the step cache signature to explain actual reruns (`Changed: prompt`, `Forced regenerate`, `Retried after failure`, `Previous result file missing or changed`, `No previous result`) without false predictions.
+- `POST /api/pipelines/save-intermediate` (`action: "save_intermediate"`) verifies job ownership, step existence/completion, and safe file location inside `outputs_dir()` before copying to `PipelineStep_<uuid>.<ext>` with sidecars and `.studio-sources` metadata.
+- `draft_rev` optimistic concurrency on `action: "save"` (`expected_draft_rev`) returns HTTP `409` (`ConflictError`) when another save updated the draft, never auto-publishing or overwriting run snapshots. `action: "favorite"` toggles library favorite status independently of graph content.

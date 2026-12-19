@@ -372,6 +372,64 @@ def digest(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True, default=str, ensure_ascii=False).encode()).hexdigest()
 
 
+class ConflictError(ValueError):
+    """Raised when a draft save conflicts with a newer server revision."""
+
+    def __init__(self, message, payload=None):
+        super().__init__(message)
+        self.payload = payload or {}
+
+
+def step_sig_parts(node_type, payload, settings=None, weight_revs=None, file_fps=None, model=None):
+    """Build compact per-category digests to explain why a step actually reran."""
+    model = model or {}
+    settings = settings or {}
+    parts = {
+        "model": digest([payload.get("model_type"), payload.get("process_id"), model.get("availability"), model.get("base_model_type")]),
+        "prompt": digest([payload.get("prompt"), payload.get("negative_prompt"), payload.get("instruction")]),
+        "seed": digest(payload.get("seed")),
+        "files": digest(file_fps or []),
+        "weights": digest(weight_revs if weight_revs is not None else []),
+        "size": digest([payload.get("aspect"), payload.get("resolution_tier"), payload.get("image_framing"), payload.get("edit_size"), payload.get("upscale_scale")]),
+    }
+    other_payload = {
+        k: v for k, v in payload.items()
+        if k not in ("model_type", "process_id", "prompt", "negative_prompt", "instruction", "seed", "aspect", "resolution_tier", "image_framing", "edit_size", "upscale_scale", "attachments", "media")
+    }
+    parts["settings"] = digest([node_type, other_payload, settings])
+    return parts
+
+
+def explain_step_rerun(previous, current_parts, *, force=False, retry=False, file_valid=True):
+    """Explain the actual runtime reason a step ran instead of reusing cache."""
+    if force:
+        return "Forced regenerate", ["forced"]
+    if retry:
+        return "Retried after failure", ["retry"]
+    if not previous:
+        return "No previous result", []
+    if not file_valid:
+        return "Previous result file missing or changed", ["cache_file"]
+    prev_parts = previous.get("sig_parts")
+    if isinstance(prev_parts, dict) and isinstance(current_parts, dict):
+        labels = {
+            "prompt": "prompt",
+            "model": "model",
+            "seed": "seed",
+            "files": "input media",
+            "size": "size",
+            "weights": "weights",
+            "settings": "settings",
+        }
+        changed = [k for k in ("prompt", "model", "files", "seed", "size", "settings", "weights") if prev_parts.get(k) != current_parts.get(k)]
+        if changed:
+            human = ", ".join(labels.get(k, k) for k in changed[:4])
+            if len(changed) > 4:
+                human += f" +{len(changed) - 4} more"
+            return f"Changed: {human}", changed
+    return "Inputs or settings changed", []
+
+
 def fingerprint(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -586,9 +644,72 @@ class Pipelines:
         with self.lock:
             return [read_json(p) for p in self.folder.glob("*.json") if not p.is_symlink()]
 
+    def dependents_of(self, pid):
+        """Return saved pipelines whose draft or published graph references pid."""
+        found = []
+        for parent in self.library():
+            if parent.get("id") == pid:
+                continue
+            branches = []
+            for branch in ("draft", "published"):
+                for item in (parent.get(branch) or {}).get("nodes", []):
+                    if item.get("type") == "pipeline" and (item.get("local") or {}).get("pipeline_id") == pid:
+                        branches.append(branch)
+                        break
+            if branches:
+                name = (parent.get("draft") or parent.get("published") or {}).get("name") or parent.get("id")
+                found.append({"id": parent["id"], "name": name, "branches": branches})
+        return found
+
     def command(self, data):
         with self.lock:
             action = data["action"]
+            if action == "save_intermediate":
+                job_id = str(data.get("job_id") or data.get("job") or "")
+                step_id = str(data.get("step_id") or data.get("step") or "")
+                check(bool(re.fullmatch(r"[0-9a-f]{32}", job_id)), "Invalid job identifier.")
+                check(bool(step_id), "Choose a completed step.")
+                with self.service._lock:
+                    job = self.service._jobs.get(job_id)
+                    check(job and job.get("pipeline_id"), "Pipeline job not found.")
+                    step_info = (job.get("pipeline_steps") or {}).get(step_id)
+                    check(isinstance(step_info, dict) and step_info.get("path"), "Step has no saved media result.")
+                    check(step_info.get("state") in ("Completed", "Reused", "Skipped"), "Step result is not ready to save.")
+                    rel_path = step_info["path"]
+                    step_label = (job.get("pipeline_labels") or {}).get(step_id) or step_id
+                    pipeline_id = job["pipeline_id"]
+                    pipeline_name = job.get("model_name") or "Pipeline"
+                source = self.service.resolve_safe_file(rel_path)
+                root = self.service.outputs_dir().resolve()
+                check(source.is_file() and not source.is_symlink(), "Intermediate result is no longer available.")
+                check(root in source.resolve().parents, "Intermediate result is outside the outputs folder.")
+                kind = _kind_from_suffix(source)
+                check(kind in ("image", "video"), "Only image and video results can be saved to History.")
+                dest = root / ("PipelineStep_" + uuid.uuid4().hex + source.suffix)
+                temp = root / ("." + dest.name)
+                try:
+                    shutil.copyfile(source, temp)
+                    for sidecar in (source.with_suffix(".json"), Path(str(source) + ".json")):
+                        if sidecar.is_file() and not sidecar.is_symlink():
+                            shutil.copyfile(sidecar, root / sidecar.name.replace(source.stem, dest.stem))
+                    temp.replace(dest)
+                    snapshot_path = self.folder / "runs" / (job_id + ".json")
+                    meta = {
+                        "task": f"{pipeline_name} · {step_label}",
+                        "pipeline_intermediate": {
+                            "job_id": job_id,
+                            "pipeline_id": pipeline_id,
+                            "step_id": step_id,
+                            "step_label": step_label,
+                        },
+                    }
+                    if snapshot_path.is_file() and not snapshot_path.is_symlink():
+                        meta["pipeline_snapshot"] = job_id
+                    self.service._save_sources(dest, meta)
+                finally:
+                    temp.unlink(missing_ok=True)
+                self.service.publish({"type": "gallery", "image": dest.name})
+                return {"path": dest.name, "name": dest.name, "kind": kind}
             if action == "retry":
                 run = self.failed.get(data["job"])
                 check(run, "Retry unavailable. Start a new run.")
@@ -680,8 +801,45 @@ class Pipelines:
             record = read_json(path)
             if action in ("save", "publish"):
                 graph_order(graph, draft=True)
+                has_expected_rev = "expected_draft_rev" in data
+                expected_rev = data.get("expected_draft_rev") or None
+                expected_exists = bool(data.get("expected_exists"))
+                if has_expected_rev or expected_exists:
+                    server_rev = record.get("draft_rev") or None
+                    if not record:
+                        if expected_rev or expected_exists:
+                            raise ConflictError(
+                                "This draft was deleted elsewhere. Choose whether to reload the library or overwrite it.",
+                                {
+                                    "deleted": True,
+                                    "server_draft": None,
+                                    "server_draft_rev": None,
+                                    "server_updated_at": None,
+                                },
+                            )
+                    elif expected_rev != server_rev:
+                        raise ConflictError(
+                            "This draft was updated elsewhere. Choose whether to load the server copy or overwrite it.",
+                            {
+                                "deleted": False,
+                                "server_draft": record.get("draft"),
+                                "server_draft_rev": server_rev,
+                                "server_updated_at": record.get("updated_at"),
+                            },
+                        )
+                    elif not expected_exists and not expected_rev:
+                        raise ConflictError(
+                            "A draft with this ID already exists. Choose whether to load the server copy or overwrite it.",
+                            {
+                                "deleted": False,
+                                "server_draft": record.get("draft"),
+                                "server_draft_rev": server_rev,
+                                "server_updated_at": record.get("updated_at"),
+                            },
+                        )
                 self.keep_images(graph)
-                record.update(id=pid, draft=graph)
+                now = time.time()
+                record.update(id=pid, draft=graph, draft_rev=uuid.uuid4().hex, updated_at=now)
                 if action == "publish":
                     self.validate(graph)
                     # Record the old child version in parents made before revision tracking.
@@ -697,10 +855,18 @@ class Pipelines:
                                         changed = True
                             if changed:
                                 write_json(self.folder / (identifier(parent["id"]) + ".json"), parent)
-                    record.update(published=graph, enabled=True, revision=uuid.uuid4().hex)
+                    record.update(published=graph, enabled=True, revision=uuid.uuid4().hex, published_at=now)
                 write_json(path, record)
                 if pid not in self.running:
                     self.prune(pid, record)
+                return record
+            if action == "favorite":
+                check(bool(record), "Save this pipeline first.")
+                if "favorite" in data:
+                    record["favorite"] = bool(data["favorite"])
+                else:
+                    record["favorite"] = not bool(record.get("favorite"))
+                write_json(path, record)
                 return record
             if action == "toggle":
                 check(record.get("published"), "Publish first.")
@@ -722,12 +888,124 @@ class Pipelines:
                 if subs:
                     out["subpipelines"] = subs
                 return out
-            if action == "delete":
+            if action == "discard_draft":
                 check(pid not in self.running, "Wait for the current run to finish.")
+                check(bool(record), "Pipeline not found.")
+                check(bool(record.get("published")), "No published revision to restore.")
+                has_expected_rev = "expected_draft_rev" in data
+                expected_rev = data.get("expected_draft_rev") or None
+                server_rev = record.get("draft_rev") or None
+                if has_expected_rev and expected_rev != server_rev:
+                    raise ConflictError(
+                        "This draft was updated elsewhere. Reload the library before discarding changes.",
+                        {
+                            "deleted": False,
+                            "server_draft": record.get("draft"),
+                            "server_draft_rev": server_rev,
+                            "server_updated_at": record.get("updated_at"),
+                        },
+                    )
+                record["draft"] = copy.deepcopy(record["published"])
+                record["draft_rev"] = uuid.uuid4().hex
+                record["updated_at"] = time.time()
+                write_json(path, record)
+                self.prune(pid, record)
+                return record
+            if action == "delete_draft":
+                check(pid not in self.running, "Wait for the current run to finish.")
+                if not record:
+                    raise ConflictError(
+                        "This draft was already deleted elsewhere.",
+                        {"deleted": True, "server_draft": None, "server_draft_rev": None, "server_updated_at": None},
+                    )
+                if record.get("published"):
+                    raise ConflictError(
+                        "This draft has been published elsewhere and cannot be deleted as a draft. Refresh the library to manage the published pipeline.",
+                        {
+                            "deleted": False,
+                            "published": True,
+                            "server_draft": record.get("draft"),
+                            "server_draft_rev": record.get("draft_rev") or None,
+                            "server_revision": record.get("revision") or None,
+                            "server_updated_at": record.get("updated_at"),
+                        },
+                    )
+                check("expected_draft_rev" in data, "Refresh the library and retry deleting this draft.")
+                expected_rev = data.get("expected_draft_rev") or None
+                server_rev = record.get("draft_rev") or None
+                if expected_rev != server_rev:
+                    raise ConflictError(
+                        "This draft was updated elsewhere. Refresh the library before deleting it.",
+                        {
+                            "deleted": False,
+                            "server_draft": record.get("draft"),
+                            "server_draft_rev": server_rev,
+                            "server_updated_at": record.get("updated_at"),
+                        },
+                    )
+                dependents = self.dependents_of(pid)
+                if dependents:
+                    dep_ids = {d["id"] for d in dependents}
+                    raw_confirmed = data.get("confirmed_dependent_ids")
+                    confirmed_ids = {x for x in raw_confirmed if isinstance(x, str)} if isinstance(raw_confirmed, list) else set()
+                    if data.get("confirm_dependents") is not True or not dep_ids.issubset(confirmed_ids):
+                        names = ", ".join(d["name"] for d in dependents)
+                        raise ConflictError(
+                            f"This draft is referenced by: {names}. Confirm deletion to proceed.",
+                            {"dependents": dependents, "has_dependents": True},
+                        )
                 self.forget_failed(pid)
                 self.prune(pid, {})
                 path.unlink(missing_ok=True)
-                return {"id": pid}
+                return {"id": pid, "deleted": True, "dependents": dependents}
+            if action == "delete":
+                check(pid not in self.running, "Wait for the current run to finish.")
+                check(
+                    "expected_draft_rev" in data and "expected_revision" in data,
+                    "Refresh the library and reconfirm before deleting this pipeline.",
+                )
+                if not record:
+                    raise ConflictError(
+                        "This pipeline was already deleted elsewhere.",
+                        {
+                            "deleted": True,
+                            "server_draft": None,
+                            "server_draft_rev": None,
+                            "server_revision": None,
+                            "server_updated_at": None,
+                        },
+                    )
+                server_draft_rev = record.get("draft_rev") or None
+                server_pub_rev = record.get("revision") or None
+                if (
+                    (data.get("expected_draft_rev") or None) != server_draft_rev
+                    or (data.get("expected_revision") or None) != server_pub_rev
+                ):
+                    raise ConflictError(
+                        "This pipeline was updated elsewhere. Refresh the library and reconfirm before deleting it.",
+                        {
+                            "deleted": False,
+                            "server_draft": record.get("draft"),
+                            "server_draft_rev": server_draft_rev,
+                            "server_revision": server_pub_rev,
+                            "server_updated_at": record.get("updated_at"),
+                        },
+                    )
+                dependents = self.dependents_of(pid)
+                if dependents:
+                    dep_ids = {d["id"] for d in dependents}
+                    raw_confirmed = data.get("confirmed_dependent_ids")
+                    confirmed_ids = {x for x in raw_confirmed if isinstance(x, str)} if isinstance(raw_confirmed, list) else set()
+                    if data.get("confirm_dependents") is not True or not dep_ids.issubset(confirmed_ids):
+                        names = ", ".join(d["name"] for d in dependents)
+                        raise ConflictError(
+                            f"This pipeline is referenced by: {names}. Confirm deletion to proceed.",
+                            {"dependents": dependents, "has_dependents": True},
+                        )
+                self.forget_failed(pid)
+                self.prune(pid, {})
+                path.unlink(missing_ok=True)
+                return {"id": pid, "deleted": True, "dependents": dependents}
             check(action in ("test", "run"), "Unknown pipeline command.")
             if action == "run":
                 check(
@@ -970,6 +1248,7 @@ class Run:
         self.handle = None
         self.snapshot = graph
         self.force = set()
+        self._last_step_meta = {"reason": "", "changed_keys": []}
         self.steps = [n for n in order if n["type"] in TASKS]
         self.job = {
             "id": self.id,
@@ -1202,9 +1481,16 @@ class Run:
     def step(self, node, session, previous, models):
         payload = self.payload(node)
         if node["type"] == "enhance_prompt":
+            sig_parts = step_sig_parts("enhance_prompt", payload)
             signature = digest(["enhance_prompt", payload])
-            if node["id"] not in self.force and not self.retry_step and previous.get("signature") == signature and self.valid(previous):
+            file_ok = self.valid(previous) if previous else False
+            if node["id"] not in self.force and not self.retry_step and previous.get("signature") == signature and file_ok:
+                self._last_step_meta = {"reason": "Matched previous inputs & settings", "changed_keys": []}
                 return previous, "Reused"
+            reason, changed_keys = explain_step_rerun(
+                previous, sig_parts, force=node["id"] in self.force, retry=self.retry_step, file_valid=file_ok
+            )
+            self._last_step_meta = {"reason": reason, "changed_keys": changed_keys}
             self.retry_step = False
             mode = payload.get("mode", "image")
             mt = payload.get("model_type") or next(
@@ -1220,7 +1506,7 @@ class Run:
                 "task_name": "Text to video" if mode == "video" else "Text to image",
                 "prompt": prompt_text,
             })["prompt"]
-            return {"signature": signature, "text": enhanced}, "Completed"
+            return {"signature": signature, "sig_parts": sig_parts, "text": enhanced}, "Completed"
         if node["type"] == "soundtrack":
             from .service import SOUNDTRACK_TASK, _soundtrack_methods
             from .soundtrack import SoundtrackJob
@@ -1229,9 +1515,17 @@ class Run:
                 payload, task_name=SOUNDTRACK_TASK, attachments={"video_source": payload["media"]},
                 soundtrack_download=self.download,
             ))
-            signature = digest(["soundtrack", payload, fingerprint(src), model.get("availability")])
-            if node["id"] not in self.force and not self.retry_step and previous.get("signature") == signature and self.valid(previous):
+            src_fp = fingerprint(src)
+            sig_parts = step_sig_parts("soundtrack", payload, audio_settings, [], [src_fp], model)
+            signature = digest(["soundtrack", payload, src_fp, model.get("availability")])
+            file_ok = self.valid(previous) if previous else False
+            if node["id"] not in self.force and not self.retry_step and previous.get("signature") == signature and file_ok:
+                self._last_step_meta = {"reason": "Matched previous inputs & settings", "changed_keys": []}
                 return previous, "Reused"
+            reason, changed_keys = explain_step_rerun(
+                previous, sig_parts, force=node["id"] in self.force, retry=self.retry_step, file_valid=file_ok
+            )
+            self._last_step_meta = {"reason": reason, "changed_keys": changed_keys}
             self.retry_step = False
             method = _soundtrack_methods()[payload["model_type"]]
             prefix = "studioPipe_" + uuid.uuid4().hex
@@ -1253,6 +1547,7 @@ class Run:
                 shutil.copyfile(sj.video, dest)
                 return {
                     "signature": signature,
+                    "sig_parts": sig_parts,
                     "file": dest.name,
                     "prefix": dest.stem,
                     "digest": fingerprint(dest),
@@ -1275,18 +1570,27 @@ class Run:
             ]
         )
         model = models.get(payload.get("model_type"), {})
+        w_revs = weight_revisions(session, settings)
+        file_fps = [fingerprint(f) for f in files]
+        sig_parts = step_sig_parts(node["type"], payload, settings, w_revs, file_fps, model)
         signature = digest(
             [
                 settings,
                 payload,
-                weight_revisions(session, settings),
-                [fingerprint(f) for f in files],
+                w_revs,
+                file_fps,
                 model.get("availability"),
                 model.get("base_model_type"),
             ]
         )
-        if node["id"] not in self.force and not self.retry_step and previous.get("signature") == signature and self.valid(previous):
+        file_ok = self.valid(previous) if previous else False
+        if node["id"] not in self.force and not self.retry_step and previous.get("signature") == signature and file_ok:
+            self._last_step_meta = {"reason": "Matched previous inputs & settings", "changed_keys": []}
             return previous, "Reused"
+        reason, changed_keys = explain_step_rerun(
+            previous, sig_parts, force=node["id"] in self.force, retry=self.retry_step, file_valid=file_ok
+        )
+        self._last_step_meta = {"reason": reason, "changed_keys": changed_keys}
         self.retry_step = False
         if node["type"] == "grab_frame":
             prefix = "studioPipe_" + uuid.uuid4().hex
@@ -1301,6 +1605,7 @@ class Run:
                 )
                 return {
                     "signature": signature,
+                    "sig_parts": sig_parts,
                     "file": dest.name,
                     "prefix": dest.stem,
                     "digest": fingerprint(dest),
@@ -1371,6 +1676,7 @@ class Run:
             )
             return {
                 "signature": signature,
+                "sig_parts": sig_parts,
                 "file": path.name,
                 "prefix": path.stem,
                 "digest": fingerprint(path),
@@ -1552,6 +1858,11 @@ class Run:
                             svc._job_callbacks(self.id, "image").on_preview(SimpleNamespace(image=still))
                     states[key] = {"state": status, "path": record["file"]}
                 states[key]["seconds"] = round(time.monotonic() - started, 2)
+                step_meta = getattr(self, "_last_step_meta", None) or {}
+                if step_meta.get("reason"):
+                    states[key]["reason"] = step_meta["reason"]
+                if step_meta.get("changed_keys"):
+                    states[key]["changed_keys"] = step_meta["changed_keys"]
                 self.update(pipeline_steps=copy.deepcopy(states), status_text=status)
                 active = None
             if self.cancelled.is_set():

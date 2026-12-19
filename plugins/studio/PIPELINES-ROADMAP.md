@@ -83,4 +83,24 @@ Revisit multi-result caching, version browsing, minimap, auto-layout enhancement
 3. Export a parent with a local child image, import it and check that all copies are drafts. Republish a child and confirm its parent asks for review.
 4. Drag a named group, Shift-drag one member, expand child timing details, choose a thumbnail and toggle a conditional section. Check standalone and embedded layouts.
 
+## Phase 4
+
+**v0.74.0 · In review** — Implemented Studio Pipelines Phase 4A–G UI/UX redesign:
+
+| Milestone | Status | Scope |
+|---|---|---|
+| 4A · Shell & header | In review | Clean header, `Graph`/`Studio Form`/`Run` view switcher, overflow menu, floating zoom/fit/tidy/snap/minimap bar, resizable/collapsible sidebars, fullscreen, persistent prefs separate from graph JSON (`pipelines-prefs.js`) |
+| 4B · Cards & wires | In review | Redesigned cards with SVG icons (`pipelines-icons.js`), model/effective summaries, status/timing pills, inline previews, density modes, geometry-aligned cubic bezier wires with wide hit targets |
+| 4C · Inspector | In review | Sticky actions, `Settings`/`Preview`/`Info` tabs, collapsible preserved sections & scroll, searchable compatible model cards, compact linked chips, override indicators |
+| 4D · Wiring & layout | In review | Drag/click wiring, drag-to-blank compatible next-node menu, insert-on-wire, path highlight, double-click quick-add, context menus, marquee/multi-select, copy/paste/group/align/distribute, collapsible colored group frames, tidy, optional minimap |
+| 4E · Execution drawer & viewer | In review | Expandable/resizable drawer, follow step, actual rerun/reuse explanations (`sig_parts` / `explain_step_rerun`), large viewer with zoom/video/before-after compare, `Use as fixed input`, server-verified **Save to History** (`POST /api/pipelines/save-intermediate`) |
+| 4F · Library & Form Builder | In review | Visual thumbnails, search, favorites, filters, sort, grid/list, recents, 9 starters with chain diagrams, drag-reorder Studio Form builder with live preview |
+| 4G · Autosave & publish diff | In review | Debounced draft autosave with `draft_rev` conflict recovery (HTTP `409` banner), publish change/dependency summary modal, actionable inline validation |
+
+Targeted checks completed: `py_compile`, `node --check` on all 6 JS modules, and `test_pipeline_phase4_rerun_reason_save_intermediate_and_draft_conflict`. Full Playwright UI, theme, responsive, embedded, and manual verification pending.
+
+## Draft Management (v0.75.0)
+
+**v0.75.0 · In review** — Separated **Templates & Drafts** (**All**, **Studio Templates**, **My Drafts** filters with counts and persisted selection) from **Published pipelines**. Added **Studio Template** badges with **Use Template** independent copying, trash deletion with confirmation modal on user drafts (grid & list views, recents cleanup, active-run & autosave guards), `action: "discard_draft"` published revision recovery, and `dependents_of()` delete warnings (`confirm_dependents`).
+
 The [earlier roadmap](PIPELINES-ROADMAP-REFERENCE.md) and [extended design](PIPELINES-DESIGN-REFERENCE.md) preserve the previous proposal for future discussion. They do not add requirements to Phase 1 or Phase 2.

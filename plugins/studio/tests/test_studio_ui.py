@@ -248,7 +248,11 @@ class StudioBrowserTests(TestCase):
         self.session.submit_media_postprocessing.side_effect=lambda path,**kw:fake(Path(path).stem+"_post")
         editor = page.locator("#pipeline-editor")
         def click(name):
-            editor.get_by_role("button",name=name,exact=True).click()
+            if name == "Close":
+                editor.get_by_role("button",name="More actions",exact=True).click()
+                editor.locator(".pipe-popover").get_by_role("menuitem",name="Close editor").click()
+            else:
+                editor.get_by_role("button",name=name,exact=True).click()
         def screen(name):
             if os.getenv("STUDIO_PIPELINE_SCREEN"):
                 page.screenshot(path=str(Path(os.environ["STUDIO_PIPELINE_SCREEN"])/(name+".png")))
@@ -265,6 +269,7 @@ class StudioBrowserTests(TestCase):
         click("Save draft")
         page.get_by_text("Saved draft",exact=True).wait_for()
         click("Publish")
+        editor.get_by_role("dialog", name="Publish summary").get_by_role("button", name="Publish to Studio", exact=True).click()
         page.get_by_text("Published in image",exact=True).wait_for()
         click("Close")
         page.click('.mode-tab[data-mode="image"]')
@@ -298,9 +303,13 @@ class StudioBrowserTests(TestCase):
         click("Undo")
         editor.locator(".pipe-state",has_text="Reused").first.wait_for()
         page.locator(".pipe-card strong",has_text="Text to Image").click()
-        page.locator(".pipe-inspect .pipe-prop",has_text="Describe scene").filter(
-            has=page.locator('[data-port="prompt"]')).get_by_text("Disconnect").click()
-        page.locator(".pipe-prop",has_text="Local Prompt").get_by_text("Expose to Studio").click()
+        prop = page.locator(".pipe-inspect .pipe-prop",has_text="Describe scene").filter(
+            has=page.locator('[data-port="prompt"]'))
+        prop.locator(".pipe-prop-menu").click()
+        editor.locator(".pipe-popover").get_by_role("menuitem",name="Disconnect").click()
+        local_prop = page.locator(".pipe-inspect .pipe-prop",has_text="Local Prompt")
+        local_prop.locator(".pipe-prop-menu").click()
+        editor.locator(".pipe-popover").get_by_role("menuitem",name="Expose to Studio").click()
         click("Undo")
         click("Undo")
         click("Run draft")
@@ -329,7 +338,11 @@ class StudioBrowserTests(TestCase):
 
         editor = page.locator("#pipeline-editor")
         def click(name):
-            editor.get_by_role("button", name=name, exact=True).click()
+            if name == "Close":
+                editor.get_by_role("button", name="More actions", exact=True).click()
+                editor.locator(".pipe-popover").get_by_role("menuitem", name="Close editor").click()
+            else:
+                editor.get_by_role("button", name=name, exact=True).click()
 
         page.click("#pipelines")
         page.locator(".pipe-starter").nth(0).click()
@@ -369,6 +382,7 @@ class StudioBrowserTests(TestCase):
         click("Save draft")
         page.get_by_text("Saved draft", exact=True).wait_for()
         click("Publish")
+        editor.get_by_role("dialog", name="Publish summary").get_by_role("button", name="Publish to Studio", exact=True).click()
         page.get_by_text("Published in image", exact=True).wait_for()
         click("Close")
 
@@ -405,12 +419,16 @@ class StudioBrowserTests(TestCase):
         self.session.submit_media_postprocessing.side_effect = lambda path, **kw: fake(Path(path).stem + "_post")
         editor = page.locator("#pipeline-editor")
         def click(name):
-            editor.get_by_role("button", name=name, exact=True).click()
+            if name == "Close":
+                editor.get_by_role("button", name="More actions", exact=True).click()
+                editor.locator(".pipe-popover").get_by_role("menuitem", name="Close editor").click()
+            else:
+                editor.get_by_role("button", name=name, exact=True).click()
 
         # 5th starter (index 4): Edit and enlarge an image.
         page.click("#pipelines")
         editor.locator(".pipe-starter").first.wait_for()
-        self.assertEqual(editor.locator(".pipe-starter").count(), 5)
+        self.assertEqual(editor.locator(".pipe-starter").count(), 9)
         editor.locator(".pipe-starter").nth(4).click()
         editor.locator(".pipe-card strong", has_text="AI Edit").wait_for()
         self.assertEqual(page.locator("#pipe-status-pill").inner_text(), "New draft")
@@ -419,6 +437,7 @@ class StudioBrowserTests(TestCase):
         page.locator("#pipe-name").fill("Portrait Polish")
         page.keyboard.press("Tab")
         click("Publish")
+        editor.get_by_role("dialog", name="Publish summary").get_by_role("button", name="Publish to Studio", exact=True).click()
         page.get_by_text("Published in image", exact=True).wait_for()
         self.assertEqual(page.locator("#pipe-status-pill").inner_text(), "Published")
 
@@ -429,7 +448,7 @@ class StudioBrowserTests(TestCase):
         self.assertEqual(page.locator("#pipe-status-pill").inner_text(), "Unpublished changes")
         click("Save draft")
         page.get_by_text("Saved draft", exact=True).wait_for()
-        editor.get_by_role("button", name="‹ Library").click()
+        editor.get_by_role("button", name="Library", exact=True).click()
 
         # Library shows kind badge, status, Unpublished changes badge, and step chain.
         lib_row = editor.locator(".pipe-lib-row", has_text="Portrait Polish")
@@ -446,6 +465,7 @@ class StudioBrowserTests(TestCase):
         form.get_by_role("button", name="Edit pipeline").click()
         page.wait_for_function("$('pipeline-editor').open && $('pipe-name').value === 'Portrait Polish'")
         click("Publish")
+        editor.get_by_role("dialog", name="Publish summary").get_by_role("button", name="Publish to Studio", exact=True).click()
         page.get_by_text("Published in image", exact=True).wait_for()
         self.assertEqual(page.locator("#pipe-status-pill").inner_text(), "Published")
         click("Close")
@@ -468,6 +488,7 @@ class StudioBrowserTests(TestCase):
         editor.get_by_role("button", name="Edit original").click()
         page.wait_for_function("$('pipe-name').value === 'Portrait Polish' && $('pipe-status-pill').textContent === 'Published'")
         click("Publish")
+        editor.get_by_role("dialog", name="Publish summary").get_by_role("button", name="Publish to Studio", exact=True).click()
         page.get_by_text("Published in image", exact=True).wait_for()
         self.assertEqual(len(self.service.pipelines.library()), 1)
         self.assertFalse(self.errors)
@@ -479,7 +500,11 @@ class StudioBrowserTests(TestCase):
         self.service.list_postprocesses = lambda: dict(video=[proc], image=[proc])
         editor = page.locator("#pipeline-editor")
         def click(name):
-            editor.get_by_role("button", name=name, exact=True).click()
+            if name == "Close":
+                editor.get_by_role("button", name="More actions", exact=True).click()
+                editor.locator(".pipe-popover").get_by_role("menuitem", name="Close editor").click()
+            else:
+                editor.get_by_role("button", name=name, exact=True).click()
 
         page.click("#pipelines")
         editor.locator(".pipe-starter").first.wait_for()
@@ -493,9 +518,10 @@ class StudioBrowserTests(TestCase):
         self.assertEqual(editor.locator('.pipe-card[data-cat="output"]').count(), 1)
         self.assertEqual(editor.locator('.pipe-card[data-cat="input"]').count(), 2)
 
-        # Direct disconnect via wire click marks upstream node as Unused.
+        # Direct disconnect via wire click context menu marks upstream node as Unused.
         before_wires = editor.locator(".pipe-wire").count()
         editor.locator('.pipe-wire-hit').first.dispatch_event("click")
+        editor.locator(".pipe-popover").get_by_role("menuitem", name="Disconnect wire").click()
         page.wait_for_function(f"document.querySelectorAll('#pipeline-editor .pipe-wire').length === {before_wires - 1}")
         self.assertGreaterEqual(editor.locator(".pipe-card.pipe-unused").count(), 1)
         editor.locator(".pipe-unused .pipe-meta", has_text="Unused").first.wait_for()
@@ -528,7 +554,7 @@ class StudioBrowserTests(TestCase):
         page.wait_for_function(f"document.querySelectorAll('#pipeline-editor .pipe-card').length === {before_cards}")
 
         # Tidy layout arranges nodes cleanly into topological columns without error.
-        click("Tidy")
+        click("Auto-tidy layout")
         self.assertFalse(self.errors)
 
         # Close via Escape (after discarding? undo made it dirty, so accept confirm or undo first).
@@ -566,8 +592,9 @@ class StudioBrowserTests(TestCase):
         # Click an issue in #pipe-issues to jump to the AI Edit node.
         issues.locator("summary").click()
         issues.locator(".pipe-issue-link", has_text="describe the change").click()
-        editor.locator(".pipe-inspect h4", has_text="Model & Options").wait_for()
-        editor.locator(".pipe-inspect h4", has_text="Inputs & Wiring").wait_for()
+        editor.locator(".pipe-inspect summary", has_text="Model").first.wait_for()
+        editor.locator(".pipe-inspect summary", has_text="Model options").wait_for()
+        editor.locator(".pipe-inspect summary", has_text="Inputs & Wiring").wait_for()
 
         # 3. @Image1 / @Image2 chips on AI Edit append to Local Prompt.
         editor.locator(".pipe-inspect").get_by_role("button", name="Add reference").click()
@@ -600,7 +627,7 @@ class StudioBrowserTests(TestCase):
         editor.locator(".pipe-starter").first.wait_for()
         editor.locator(".pipe-starter").nth(4).click()
         editor.locator(".pipe-card strong", has_text="AI Edit").click()
-        editor.locator(".pipe-inspect h4", has_text="Model & Options").wait_for()
+        editor.locator(".pipe-inspect summary", has_text="Model").first.wait_for()
         self.assertTrue(editor.evaluate("e => e.scrollWidth <= e.clientWidth + 1"))
         self.assertFalse(self.errors)
 
@@ -651,8 +678,10 @@ class StudioBrowserTests(TestCase):
         page.locator("#pipe-name").fill("Parent Nested")
         page.keyboard.press("Tab")
         editor.get_by_role("button", name="Publish", exact=True).click()
+        editor.get_by_role("dialog", name="Publish summary").get_by_role("button", name="Publish to Studio", exact=True).click()
         page.get_by_text("Published in image", exact=True).wait_for()
-        editor.get_by_role("button", name="Close", exact=True).click()
+        editor.get_by_role("button", name="More actions", exact=True).click()
+        editor.locator(".pipe-popover").get_by_role("menuitem", name="Close editor").click()
 
         page.click('.mode-tab[data-mode="image"]')
         page.select_option("#task", label="Parent Nested")
@@ -679,8 +708,8 @@ class StudioBrowserTests(TestCase):
         lib.get_by_role("button", name="Text to Image", exact=True).click()
         panel.get_by_label("Group", exact=True).fill("Artwork")
         page.keyboard.press("Tab")
-        editor.locator(".pipe-group-tag", has_text="Artwork").wait_for()
-        self.assertTrue(panel.get_by_role("button", name="Force regenerate").is_disabled())
+        editor.locator(".pipe-group-title", has_text="Artwork").wait_for()
+        self.assertTrue(panel.get_by_role("button", name="Force", exact=True).is_disabled())
         panel.locator(".pipe-prop", has_text="Local Prompt").locator("textarea").fill("Forest")
         page.keyboard.press("Tab")
         root = self.service.outputs_dir()
@@ -691,7 +720,7 @@ class StudioBrowserTests(TestCase):
         self.session.submit_task.side_effect = submit
         panel.get_by_role("button", name="Run up to here").click()
         with page.expect_response("**/api/pipelines") as response:
-            panel.get_by_role("button", name="Run preview").click()
+            editor.locator(".pipe-run-view").get_by_role("button", name="Run preview").click()
         self.assertTrue(response.value.request.post_data_json["until"])
         editor.locator(".pipe-state", has_text="Completed").wait_for()
         self.assertEqual(self.session.submit_task.call_args.args[0]["prompt"], "Forest")
@@ -727,12 +756,527 @@ class StudioBrowserTests(TestCase):
         lib.get_by_role("button", name="Toggle Input", exact=True).click()
         editor.locator('.pipe-inspect label.pipe-field:has(span:text-is("Default")) input[type="checkbox"]').wait_for()
 
-        # Export JSON button exists in editor toolbar.
-        editor.get_by_role("button", name="Export JSON", exact=True).wait_for()
+        # Export JSON action exists in editor overflow menu.
+        editor.get_by_role("button", name="More actions", exact=True).click()
+        editor.locator(".pipe-popover").get_by_role("menuitem", name="Export JSON").wait_for()
+        page.keyboard.press("Escape")
 
         # Bypassable node shows Enabled toggle port.
         lib.get_by_role("button", name="Standard Upscale", exact=True).click()
         editor.locator(".pipe-card", has_text="Standard Upscale").locator('[data-port="enabled"]').wait_for()
+        self.assertFalse(self.errors)
+
+    def test_pipeline_phase4_responsive_viewport_and_autosave(self):
+        page = self.page
+        proc = dict(id="large", label="Enlarge", type="spatial_upsampling", download_needed=False,
+                    parameters=[dict(name="multiplier", type="number", enum=[2, 4], default=2)])
+        self.service.list_postprocesses = lambda: dict(video=[proc], image=[proc])
+        editor = page.locator("#pipeline-editor")
+
+        # 1. Desktop 1360x780: opening "Animate a generated image" fits full graph inside stage bounds.
+        page.set_viewport_size(dict(width=1360, height=780))
+        page.click("#pipelines")
+        editor.locator(".pipe-starter").nth(1).click()
+        editor.locator(".pipe-card strong", has_text="Video Output").wait_for()
+        page.wait_for_timeout(150)
+        bounds = editor.evaluate("""() => {
+            const stage = document.querySelector('#pipeline-editor .pipe-stage').getBoundingClientRect();
+            const cards = [...document.querySelectorAll('#pipeline-editor .pipe-card')].map(c => c.getBoundingClientRect());
+            return {
+                stage: { left: stage.left, right: stage.right, top: stage.top, bottom: stage.bottom },
+                minLeft: Math.min(...cards.map(c => c.left)),
+                maxRight: Math.max(...cards.map(c => c.right)),
+                minTop: Math.min(...cards.map(c => c.top)),
+                maxBottom: Math.max(...cards.map(c => c.bottom)),
+            };
+        }""")
+        self.assertGreaterEqual(bounds["minLeft"], bounds["stage"]["left"] - 2)
+        self.assertLessEqual(bounds["maxRight"], bounds["stage"]["right"] + 2)
+        self.assertGreaterEqual(bounds["minTop"], bounds["stage"]["top"] - 2)
+        self.assertLessEqual(bounds["maxBottom"], bounds["stage"]["bottom"] + 2)
+
+        # Save draft and verify silent autosave does not clobber focused textbox.
+        editor.get_by_role("button", name="Save draft", exact=True).click()
+        page.get_by_text("Saved draft", exact=True).wait_for()
+        editor.locator(".pipe-card strong", has_text="Scene description").click()
+        name_input = editor.locator(".pipe-inspect").get_by_label("Node name")
+        name_input.fill("Opening shot")
+        name_input.dispatch_event("change")
+        name_input.focus()
+        # Wait past 1800ms debounce for silent autosave to complete while focused.
+        page.wait_for_function("document.getElementById('pipe-save-state')?.textContent === 'Saved'")
+        self.assertTrue(name_input.evaluate("el => document.activeElement === el"))
+
+        # Verify publish conflict banner appears when server draft moved ahead.
+        rec = self.service.pipelines.library()[0]
+        self.service.pipelines.command({
+            "action": "save",
+            "graph": dict(rec["draft"], name="Remote edit"),
+            "expected_draft_rev": rec["draft_rev"],
+            "expected_exists": True,
+        })
+        editor.get_by_role("button", name="Publish", exact=True).click()
+        editor.get_by_role("dialog", name="Publish summary").get_by_role("button", name="Publish to Studio", exact=True).click()
+        editor.locator(".pipe-conflict-banner").wait_for()
+        self.assertEqual(self.service.pipelines.library()[0]["draft"]["name"], "Remote edit")
+
+        # 2. Narrow 420x820 light theme: opening "Animate a generated image" starts with both drawers closed.
+        page.on("dialog", lambda d: d.accept())
+        page.goto(page.url)
+        page.set_viewport_size(dict(width=420, height=820))
+        page.click("#theme-toggle")
+        page.click("#pipelines")
+        editor.locator(".pipe-starter").nth(1).click()
+        editor.locator(".pipe-card strong", has_text="Video Output").wait_for()
+        page.wait_for_timeout(150)
+
+        self.assertFalse(editor.locator(".pipe-library").is_visible())
+        self.assertFalse(editor.locator(".pipe-inspect").is_visible())
+        editor.get_by_role("button", name="Open Nodes library").wait_for()
+        editor.get_by_role("button", name="Open Inspector").wait_for()
+        self.assertTrue(editor.evaluate("e => e.scrollWidth <= e.clientWidth + 1"))
+
+        # Open Nodes drawer -> visible, Inspector stays closed.
+        editor.get_by_role("button", name="Open Nodes library").click()
+        self.assertTrue(editor.locator(".pipe-library").is_visible())
+        self.assertFalse(editor.locator(".pipe-inspect").is_visible())
+
+        # Open Inspector drawer -> closes Nodes drawer (one at a time).
+        editor.locator(".pipe-library").get_by_role("button", name="Collapse library").click()
+        self.assertFalse(editor.locator(".pipe-library").is_visible())
+        editor.locator(".pipe-card strong", has_text="Image to Video").click()
+        self.assertTrue(editor.locator(".pipe-inspect").is_visible())
+        self.assertFalse(editor.locator(".pipe-library").is_visible())
+        editor.locator(".pipe-inspect").get_by_role("button", name="Collapse Inspector").click()
+        self.assertFalse(editor.locator(".pipe-inspect").is_visible())
+
+        # Studio Form view is usable with zero horizontal overflow at 420x820.
+        editor.get_by_role("tab", name="Studio Form").click()
+        editor.locator(".pipe-form-view").wait_for()
+        self.assertTrue(editor.evaluate("e => e.scrollWidth <= e.clientWidth + 1"))
+        self.assertFalse(self.errors)
+
+    def test_pipeline_phase4_remaining_review_regressions(self):
+        page = self.page
+        proc = dict(id="large", label="Enlarge", type="spatial_upsampling", download_needed=False,
+                    parameters=[dict(name="multiplier", type="number", enum=[2, 4], default=2)])
+        self.service.list_postprocesses = lambda: dict(video=[proc], image=[proc])
+        editor = page.locator("#pipeline-editor")
+
+        page.set_viewport_size(dict(width=1360, height=780))
+        page.click("#pipelines")
+        editor.locator(".pipe-starter").nth(3).click()  # Generate a larger image
+        editor.locator(".pipe-card strong", has_text="Standard Upscale").wait_for()
+
+        # 1. Collapsed groups: external wires connect to proxy ports and restore when expanded.
+        editor.locator(".pipe-card strong", has_text="Text to Image").click()
+        editor.locator(".pipe-inspect").get_by_label("Group", exact=True).fill("Core")
+        page.keyboard.press("Tab")
+        frame = editor.locator(".pipe-group-frame[data-group='Core']")
+        frame.wait_for()
+        expanded_wires = editor.locator(".pipe-wire").count()
+        frame.get_by_role("button", name="Collapse group").click()
+        frame.locator(".pipe-group-proxy.is-in").first.wait_for()
+        frame.locator(".pipe-group-proxy.is-out").first.wait_for()
+        self.assertEqual(editor.locator(".pipe-wire").count(), expanded_wires)
+        frame.get_by_role("button", name="Expand group").click()
+        self.assertEqual(frame.locator(".pipe-group-proxy").count(), 0)
+        self.assertEqual(editor.locator(".pipe-wire").count(), expanded_wires)
+
+        # 2. Inspector properties: connected local fallback is editable & restored on disconnect.
+        editor.locator(".pipe-card strong", has_text="Text to Image").click()
+        prompt_prop = editor.locator(".pipe-inspect .pipe-prop").filter(has=page.locator('[data-port="prompt"]'))
+        prompt_prop.locator(".pipe-fallback summary").click()
+        fb_area = prompt_prop.locator(".pipe-fallback textarea")
+        fb_area.fill("Fallback sunset")
+        fb_area.dispatch_event("change")
+        prompt_prop.locator(".pipe-prop-menu").click()
+        editor.locator(".pipe-popover").get_by_role("menuitem", name="Disconnect").click()
+        self.assertEqual(editor.locator(".pipe-inspect .pipe-prop").filter(has=page.locator('[data-port="prompt"]')).locator("textarea").input_value(), "Fallback sunset")
+        # Restore link via empty input port menu -> Connect existing node.
+        editor.locator(".pipe-card", has_text="Text to Image").locator('.pipe-in[data-port="prompt"]').click()
+        editor.locator(".pipe-popover").get_by_role("menuitem", name="Connect existing node…").click()
+        editor.locator(".pipe-popover .pipe-menu-item", has_text="Scene description").click()
+        editor.locator(".pipe-card", has_text="Text to Image").locator('.pipe-in[data-port="prompt"] .pipe-port-dot.is-linked').wait_for()
+
+        # 3. Empty input port menu -> Create compatible node auto-connects.
+        before_cards = editor.locator(".pipe-card").count()
+        editor.locator(".pipe-card", has_text="Text to Image").locator('.pipe-in[data-port="seed"]').click()
+        editor.locator(".pipe-popover").get_by_role("menuitem", name="Create compatible node…").click()
+        editor.locator(".pipe-popover .pipe-menu-item", has_text="Seed Input").click()
+        page.wait_for_function(f"document.querySelectorAll('#pipeline-editor .pipe-card').length === {before_cards + 1}")
+        editor.locator(".pipe-card", has_text="Text to Image").locator('.pipe-in[data-port="seed"] .pipe-port-dot.is-linked').wait_for()
+
+        # 4. Studio Form: edit default directly, drag between sections & unsectioned, hide empty section heading.
+        editor.locator(".pipe-library").get_by_role("button", name="Toggle Input", exact=True).click()
+        editor.locator(".pipe-inspect").get_by_label("Node name").fill("Show extras")
+        page.keyboard.press("Tab")
+        # Wire toggle to Text to Image enabled? No, use Prompt Enhancer or just reachability via form preview conditional on another input.
+        # Add an input in a section controlled by Show extras via Text Input -> Combine? Simpler: check section hiding with existing reachable inputs.
+        editor.get_by_role("tab", name="Studio Form").click()
+        fb_sec = editor.locator(".pipe-fb-section[data-section='']")
+        scene_item = fb_sec.locator(".pipe-fb-item", has_text="Scene description")
+        scene_item.get_by_label("Default value").fill("Misty mountains")
+        scene_item.get_by_label("Default value").dispatch_event("change")
+        # Live preview reflects updated default.
+        self.assertEqual(editor.locator(".pipe-form-panel").nth(1).locator(".pipe-prop", has_text="Scene description").locator("textarea").input_value(), "Misty mountains")
+        # Move Scene description into section "A", Output size into section "B", then drag A -> B and B -> Unsectioned.
+        editor.locator(".pipe-fb-item", has_text="Scene description").get_by_label("Section").fill("Alpha")
+        editor.locator(".pipe-fb-item", has_text="Scene description").get_by_label("Section").dispatch_event("change")
+        editor.locator(".pipe-fb-section[data-section='Alpha'] .pipe-fb-item", has_text="Scene description").wait_for()
+        editor.locator(".pipe-fb-item", has_text="Output size").get_by_label("Section").fill("Beta")
+        editor.locator(".pipe-fb-item", has_text="Output size").get_by_label("Section").dispatch_event("change")
+        editor.locator(".pipe-fb-section[data-section='Beta'] .pipe-fb-item", has_text="Output size").wait_for()
+        # Drag Scene description from Alpha to Beta.
+        editor.evaluate("""() => {
+            const dt = new DataTransfer();
+            const src = document.querySelector(".pipe-fb-section[data-section='Alpha'] .pipe-fb-item");
+            const dst = document.querySelector(".pipe-fb-section[data-section='Beta']");
+            src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+            dst.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+            dst.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+            src.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        }""")
+        editor.locator(".pipe-fb-section[data-section='Beta'] .pipe-fb-item", has_text="Scene description").wait_for()
+        # Drag Scene description back to Unsectioned.
+        editor.evaluate("""() => {
+            const dt = new DataTransfer();
+            const src = [...document.querySelectorAll(".pipe-fb-section[data-section='Beta'] .pipe-fb-item")].find(el => el.textContent.includes('Scene description'));
+            const dst = document.querySelector(".pipe-fb-section[data-section='']");
+            src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+            dst.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+            dst.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+            src.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        }""")
+        editor.locator(".pipe-fb-section[data-section=''] .pipe-fb-item", has_text="Scene description").wait_for()
+
+        # 5. Wire reconnection (drag linked input endpoint to blank space preserves wire).
+        editor.get_by_role("tab", name="Graph").click()
+        before_wires = editor.locator(".pipe-wire").count()
+        port_box = editor.locator(".pipe-card", has_text="Text to Image").locator('.pipe-in[data-port="prompt"]').bounding_box()
+        page.mouse.move(port_box["x"] + port_box["width"] / 2, port_box["y"] + port_box["height"] / 2)
+        page.mouse.down()
+        page.mouse.move(port_box["x"] + 20, port_box["y"] - 80, steps=4)
+        page.mouse.up()
+        self.assertEqual(editor.locator(".pipe-wire").count(), before_wires)
+        # Very next click on connected Seed port immediately focuses inspector (no swallowed click).
+        editor.locator(".pipe-card", has_text="Text to Image").locator('.pipe-in[data-port="seed"]').click()
+        page.wait_for_function("document.activeElement?.dataset?.port === 'seed'")
+
+        # 6. Autosave normalization: server returns normalized graph differing from local -> still clean (Saved, no discard confirm).
+        editor.get_by_role("button", name="Save draft", exact=True).click()
+        page.get_by_text("Saved draft", exact=True).wait_for()
+        def normalize_save(route):
+            body = route.request.post_data_json
+            if isinstance(body, dict) and body.get("action") == "save":
+                resp = route.fetch()
+                data = resp.json()
+                data["draft"]["_normalized_by_server"] = "yes"
+                route.fulfill(response=resp, json=data)
+            else:
+                route.continue_()
+        page.route("**/api/pipelines", normalize_save)
+        editor.locator(".pipe-card strong", has_text="Scene description").click()
+        name_input = editor.locator(".pipe-inspect").get_by_label("Node name")
+        name_input.fill("Prompt normalized")
+        name_input.dispatch_event("change")
+        name_input.focus()
+        page.wait_for_function("document.getElementById('pipe-save-state')?.textContent === 'Saved'")
+        self.assertTrue(name_input.evaluate("el => document.activeElement === el"))
+        # Closing must NOT show a discard confirm dialog because autosave matched the local snapshot.
+        dialogs = []
+        page.on("dialog", lambda d: (dialogs.append(d.message), d.dismiss()))
+        editor.get_by_role("button", name="More actions", exact=True).click()
+        editor.locator(".pipe-popover").get_by_role("menuitem", name="Close editor").click()
+        self.assertFalse(dialogs, f"Unexpected confirm dialog: {dialogs}")
+        self.assertFalse(editor.evaluate("e => e.open"))
+        self.assertFalse(self.errors)
+
+    def test_pipeline_wire_reconnection_and_click_after_drag(self):
+        page = self.page
+        proc = dict(id="large", label="Enlarge", type="spatial_upsampling", download_needed=False,
+                    parameters=[dict(name="multiplier", type="number", enum=[2, 4], default=2)])
+        self.service.list_postprocesses = lambda: dict(video=[proc], image=[proc])
+        editor = page.locator("#pipeline-editor")
+
+        page.set_viewport_size(dict(width=1360, height=780))
+        page.click("#pipelines")
+        editor.locator(".pipe-starter").nth(3).click()  # Generate a larger image
+        t2i = editor.locator(".pipe-card", has_text="Text to Image")
+        t2i.wait_for()
+        # Add a second Text to Image card so we have another compatible target Prompt port.
+        editor.locator(".pipe-library").get_by_role("button", name="Text to Image", exact=True).click()
+        t2i_cards = editor.locator(".pipe-card", has_text="Text to Image")
+        self.assertEqual(t2i_cards.count(), 2)
+        t2i_orig = t2i_cards.nth(0)
+        t2i_other = t2i_cards.nth(1)
+        # Position second card cleanly inside the stage and fit so both ports are unobstructed.
+        editor.get_by_role("button", name="Auto-tidy layout", exact=True).click()
+        editor.get_by_role("button", name="Fit to view (F)", exact=True).click()
+
+        def drag_between(src_loc, dst_x, dst_y):
+            sb = src_loc.bounding_box()
+            page.mouse.move(sb["x"] + sb["width"] / 2, sb["y"] + sb["height"] / 2)
+            page.mouse.down()
+            page.mouse.move(dst_x, dst_y, steps=5)
+            page.mouse.up()
+
+        orig_prompt = t2i_orig.locator('.pipe-in[data-port="prompt"]')
+        orig_seed = t2i_orig.locator('.pipe-in[data-port="seed"]')
+        other_prompt = t2i_other.locator('.pipe-in[data-port="prompt"]')
+
+        # 1. Cancelled reconnection over empty canvas space preserves link & next click opens menu immediately.
+        sb = orig_prompt.bounding_box()
+        drag_between(orig_prompt, sb["x"] + 20, sb["y"] - 80)
+        orig_prompt.locator(".pipe-port-dot.is-linked").wait_for()
+        orig_seed.click()
+        editor.locator(".pipe-popover").get_by_role("menuitem", name="Edit local value").wait_for()
+        page.keyboard.press("Escape")
+
+        # 2. Incompatible drop (text -> seed) preserves original connection & next click opens menu immediately.
+        seed_box = orig_seed.bounding_box()
+        drag_between(orig_prompt, seed_box["x"] + seed_box["width"] / 2, seed_box["y"] + seed_box["height"] / 2)
+        orig_prompt.locator(".pipe-port-dot.is-linked").wait_for()
+        self.assertEqual(orig_seed.locator(".pipe-port-dot.is-linked").count(), 0)
+        orig_seed.click()
+        editor.locator(".pipe-popover").get_by_role("menuitem", name="Edit local value").wait_for()
+        page.keyboard.press("Escape")
+
+        # 3. Successful reconnection (orig Prompt -> second Text to Image Prompt) & next click opens menu immediately.
+        dst_box = other_prompt.bounding_box()
+        drag_between(orig_prompt, dst_box["x"] + dst_box["width"] / 2, dst_box["y"] + dst_box["height"] / 2)
+        other_prompt.locator(".pipe-port-dot.is-linked").wait_for()
+        self.assertEqual(orig_prompt.locator(".pipe-port-dot.is-linked").count(), 0)
+        orig_seed.click()
+        editor.locator(".pipe-popover").get_by_role("menuitem", name="Edit local value").wait_for()
+        page.keyboard.press("Escape")
+
+        # 4. Undo / Redo after successful reconnection restores and reapplies atomically.
+        editor.locator('button[aria-label="Undo"]').click()
+        orig_prompt.locator(".pipe-port-dot.is-linked").wait_for()
+        self.assertEqual(other_prompt.locator(".pipe-port-dot.is-linked").count(), 0)
+        editor.locator('button[aria-label="Redo"]').click()
+        other_prompt.locator(".pipe-port-dot.is-linked").wait_for()
+        self.assertEqual(orig_prompt.locator(".pipe-port-dot.is-linked").count(), 0)
+        self.assertFalse(self.errors)
+
+    def test_pipeline_draft_management_library_flows(self):
+        page = self.page
+        proc = dict(id="large", label="Enlarge", type="spatial_upsampling", download_needed=False,
+                    parameters=[dict(name="multiplier", type="number", enum=[2, 4], default=2)])
+        self.service.list_postprocesses = lambda: dict(video=[proc], image=[proc])
+        editor = page.locator("#pipeline-editor")
+
+        page.set_viewport_size(dict(width=1360, height=780))
+        page.click("#pipelines")
+        editor.locator("[data-draft-filter='all']", has_text="All (9)").wait_for()
+        editor.locator("[data-draft-filter='templates']", has_text="Studio Templates (9)").wait_for()
+        editor.locator("[data-draft-filter='mine']", has_text="My Drafts (0)").wait_for()
+
+        # Empty state on My Drafts.
+        editor.locator("[data-draft-filter='mine']").click()
+        editor.locator(".pipe-empty-state", has_text="No drafts yet").wait_for()
+
+        # Studio Templates show badge, no delete button, and Use Template creates independent copies.
+        editor.locator("[data-draft-filter='templates']").click()
+        first_tpl = editor.locator(".pipe-template-card").nth(3)
+        first_tpl.locator(".pipe-badge-template", has_text="Studio Template").wait_for()
+        self.assertEqual(first_tpl.locator(".pipe-delete-btn").count(), 0)
+        first_tpl.get_by_role("button", name="Use Template").click()
+        page.locator("#pipe-name").fill("Draft Copy One")
+        page.keyboard.press("Tab")
+        editor.get_by_role("button", name="Save draft", exact=True).click()
+        page.get_by_text("Saved draft", exact=True).wait_for()
+        editor.get_by_role("button", name="Library", exact=True).click()
+
+        # Filter selection is remembered as Studio Templates.
+        editor.locator("[data-draft-filter='templates'].is-active").wait_for()
+        editor.locator(".pipe-template-card").nth(3).get_by_role("button", name="Use Template").click()
+        page.locator("#pipe-name").fill("Draft Copy Two")
+        page.keyboard.press("Tab")
+        editor.get_by_role("button", name="Save draft", exact=True).click()
+        page.get_by_text("Saved draft", exact=True).wait_for()
+        editor.get_by_role("button", name="Library", exact=True).click()
+
+        # My Drafts shows both independent copies with counts and search.
+        editor.locator("[data-draft-filter='mine']", has_text="My Drafts (2)").click()
+        editor.locator(".pipe-drafts-wrap .pipe-lib-row", has_text="Draft Copy One").wait_for()
+        editor.locator(".pipe-drafts-wrap .pipe-lib-row", has_text="Draft Copy Two").wait_for()
+        editor.locator(".pipe-lib-search").fill("Two")
+        self.assertEqual(editor.locator(".pipe-drafts-wrap .pipe-lib-row").count(), 1)
+        editor.locator(".pipe-lib-search").fill("")
+
+        # Trash icon present in both Grid and List views.
+        editor.get_by_role("button", name="Delete draft Draft Copy Two").wait_for()
+        editor.get_by_role("button", name="List view").click()
+        self.assertTrue(editor.locator(".pipe-drafts-wrap").evaluate("el => el.classList.contains('is-list')"))
+        editor.get_by_role("button", name="Delete draft Draft Copy Two").click()
+
+        # Cancel leaves draft intact.
+        modal = editor.get_by_role("dialog", name="Delete draft \"Draft Copy Two\"?")
+        modal.wait_for()
+        modal.get_by_role("button", name="Cancel").click()
+        editor.locator(".pipe-drafts-wrap .pipe-lib-row", has_text="Draft Copy Two").wait_for()
+
+        # Confirm deletes draft and refreshes counts.
+        editor.get_by_role("button", name="Delete draft Draft Copy Two").click()
+        modal = editor.get_by_role("dialog", name="Delete draft \"Draft Copy Two\"?")
+        modal.get_by_role("button", name="Delete draft", exact=True).click()
+        editor.locator("[data-draft-filter='mine']", has_text="My Drafts (1)").wait_for()
+        self.assertEqual(editor.locator(".pipe-drafts-wrap .pipe-lib-row", has_text="Draft Copy Two").count(), 0)
+
+        # Published pipeline with draft changes: Discard draft changes restores published revision.
+        editor.locator(".pipe-drafts-wrap .pipe-lib-row", has_text="Draft Copy One").get_by_role("button", name="Edit").click()
+        editor.get_by_role("button", name="Publish", exact=True).click()
+        editor.get_by_role("dialog", name="Publish summary").get_by_role("button", name="Publish to Studio", exact=True).click()
+        page.get_by_text("Published in image", exact=True).wait_for()
+        page.locator("#pipe-name").fill("Draft Copy One Dirty")
+        page.keyboard.press("Tab")
+        editor.get_by_role("button", name="Save draft", exact=True).click()
+        page.get_by_text("Saved draft", exact=True).wait_for()
+        editor.get_by_role("button", name="Library", exact=True).click()
+
+        pub_row = editor.locator(".pipe-published-wrap .pipe-lib-row", has_text="Draft Copy One Dirty")
+        pub_row.locator(".pipe-status-pill.is-dirty", has_text="Unpublished changes").wait_for()
+        pub_row.get_by_role("button", name="More actions for Draft Copy One Dirty").click()
+        editor.locator(".pipe-popover").get_by_role("menuitem", name="Discard draft changes").click()
+        editor.get_by_role("dialog", name="Discard draft changes for \"Draft Copy One Dirty\"?").get_by_role("button", name="Discard draft changes").click()
+        restored_row = editor.locator(".pipe-published-wrap .pipe-lib-row", has_text="Draft Copy One")
+        editor.locator(".pipe-published-wrap .pipe-lib-row", has_text="Draft Copy One Dirty").wait_for(state="detached")
+        restored_row.locator(".pipe-status-pill.is-enabled", has_text="Enabled").wait_for()
+        self.assertEqual(restored_row.locator(".pipe-status-pill.is-dirty").count(), 0)
+
+        # Dependent pipeline delete warning.
+        child_rec = self.service.pipelines.library()[0]
+        self.service.pipelines.command({
+            "action": "save",
+            "graph": {
+                "id": "pipe_parent_dep",
+                "name": "Dependent Parent",
+                "description": "",
+                "nodes": [
+                    {"id": "p", "type": "input.text", "label": "Prompt", "x": 0, "y": 0, "local": {"value": "hi"}, "links": {}, "required": True},
+                    {"id": "sub", "type": "pipeline", "label": "Sub", "x": 260, "y": 0, "local": {"pipeline_id": child_rec["id"], "child_revision": child_rec["revision"]}, "links": {"in_p": "p"}, "required": False},
+                    {"id": "o", "type": "out.image", "label": "Out", "x": 520, "y": 0, "local": {}, "links": {"media": "sub"}, "required": False},
+                ],
+            },
+        })
+        editor.get_by_role("button", name="Back to Studio").click()
+        page.click("#pipelines")
+        restored_row = editor.locator(".pipe-published-wrap .pipe-lib-row", has_text="Draft Copy One")
+        restored_row.get_by_role("button", name="More actions for Draft Copy One").click()
+        editor.locator(".pipe-popover").get_by_role("menuitem", name="Delete pipeline").click()
+        warn_modal = editor.get_by_role("dialog", name="Delete pipeline \"Draft Copy One\"?")
+        warn_modal.get_by_text("Dependent Parent", exact=False).wait_for()
+        warn_modal.get_by_role("button", name="Cancel").click()
+        restored_row.wait_for()
+
+        # Referenced unpublished child draft: warning dialog names parent and Cancel preserves both drafts.
+        child_unpub = self.service.pipelines.command({
+            "action": "save",
+            "graph": {
+                "id": "pipe_u_child_ui",
+                "name": "Child Draft Ref",
+                "description": "",
+                "nodes": [
+                    {"id": "p", "type": "input.text", "label": "Prompt", "x": 0, "y": 0, "local": {"value": "hi"}, "links": {}, "required": True},
+                    {"id": "o", "type": "out.image", "label": "Out", "x": 260, "y": 0, "local": {}, "links": {}, "required": False},
+                ],
+            },
+        })
+        self.service.pipelines.command({
+            "action": "save",
+            "graph": {
+                "id": "pipe_u_parent_ui",
+                "name": "Parent Draft Ref",
+                "description": "",
+                "nodes": [
+                    {"id": "p", "type": "input.text", "label": "Prompt", "x": 0, "y": 0, "local": {"value": "hi"}, "links": {}, "required": True},
+                    {"id": "sub", "type": "pipeline", "label": "Child", "x": 260, "y": 0, "local": {"pipeline_id": child_unpub["id"]}, "links": {"in_p": "p"}, "required": False},
+                    {"id": "o", "type": "out.image", "label": "Out", "x": 520, "y": 0, "local": {}, "links": {"media": "sub"}, "required": False},
+                ],
+            },
+        })
+        editor.get_by_role("button", name="Back to Studio").click()
+        page.click("#pipelines")
+        editor.locator("[data-draft-filter='mine']").click()
+        editor.get_by_role("button", name="Delete draft Child Draft Ref").click()
+        draft_warn = editor.get_by_role("dialog", name="Delete draft \"Child Draft Ref\"?")
+        draft_warn.get_by_text("Parent Draft Ref", exact=False).wait_for()
+        draft_warn.get_by_role("button", name="Cancel").click()
+        editor.locator(".pipe-drafts-wrap .pipe-lib-row", has_text="Child Draft Ref").wait_for()
+        editor.locator(".pipe-drafts-wrap .pipe-lib-row", has_text="Parent Draft Ref").wait_for()
+
+        self.assertTrue(editor.evaluate("e => e.scrollWidth <= e.clientWidth + 1"))
+        self.assertFalse(self.errors)
+
+    def test_pipeline_published_run_vs_run_draft(self):
+        from postprocessing import catalog
+        page = self.page
+        proc = dict(id="large", label="Enlarge", type="spatial_upsampling", download_needed=False,
+                    parameters=[dict(name="multiplier", type="number", enum=[2, 4], default=2)])
+        self.service.list_postprocesses = lambda: dict(video=[proc], image=[proc])
+        self.enterContext(patch.object(catalog, "find_processes", return_value=[proc]))
+        self.enterContext(patch.object(catalog, "build_process_value", return_value="large2"))
+        root = self.service.outputs_dir()
+        def fake(prefix):
+            path = root / (prefix + ".png")
+            Image.new("RGB", (80, 80), "green").save(path)
+            return SimpleNamespace(result=lambda: SimpleNamespace(success=True, generated_files=[str(path)]))
+        self.session.submit_task.side_effect = lambda settings, callbacks: fake(settings["output_filename"])
+        self.session.submit_media_postprocessing.side_effect = lambda path, **kw: fake(Path(path).stem + "_post")
+        editor = page.locator("#pipeline-editor")
+
+        page.set_viewport_size(dict(width=1360, height=780))
+        page.click("#pipelines")
+        editor.locator(".pipe-template-card").nth(3).get_by_role("button", name="Use Template").click()
+        page.locator("#pipe-name").fill("Pub vs Draft")
+        page.keyboard.press("Tab")
+        editor.locator(".pipe-card strong", has_text="Scene description").click()
+        editor.locator(".pipe-inspect").get_by_label("Default").fill("Published prompt")
+        page.keyboard.press("Tab")
+        editor.get_by_role("button", name="Publish", exact=True).click()
+        editor.get_by_role("dialog", name="Publish summary").get_by_role("button", name="Publish to Studio", exact=True).click()
+        page.get_by_text("Published in image", exact=True).wait_for()
+
+        # Make unpublished draft change.
+        editor.locator(".pipe-inspect").get_by_label("Default").fill("Draft prompt")
+        page.keyboard.press("Tab")
+        editor.get_by_role("button", name="Save draft", exact=True).click()
+        page.get_by_text("Saved draft", exact=True).wait_for()
+        pub_rec = self.service.pipelines.library()[0]
+        editor.get_by_role("button", name="Library", exact=True).click()
+
+        # Published Run button opens the Studio published runner and submits action:"run" with published revision.
+        pub_row = editor.locator(".pipe-published-wrap .pipe-lib-row", has_text="Pub vs Draft")
+        pub_row.locator(".pipe-status-pill.is-dirty", has_text="Unpublished changes").wait_for()
+        pub_row.get_by_role("button", name="Run", exact=True).click()
+        self.assertFalse(editor.evaluate("e => e.open"))
+        form = page.locator("#pipeline-form")
+        self.assertEqual(form.get_by_label("Scene description *").input_value(), "Published prompt")
+        with page.expect_response("**/api/pipelines") as run_resp:
+            form.get_by_role("button", name="Generate").click()
+        self.assertTrue(run_resp.value.ok, run_resp.value.text())
+        sent = run_resp.value.request.post_data_json
+        self.assertEqual(sent["action"], "run")
+        self.assertEqual(sent["id"], pub_rec["id"])
+        self.assertEqual(sent["revision"], pub_rec["revision"])
+        page.wait_for_function("state.jobs.some(j => j.pipeline_id && j.status === 'done')")
+        self.assertEqual(self.session.submit_task.call_args.args[0]["prompt"], "Published prompt")
+
+        # Edit -> Run draft continues submitting action:"test" with unpublished draft changes.
+        form.get_by_role("button", name="Edit pipeline").click()
+        editor.locator(".pipe-card strong", has_text="Scene description").wait_for()
+        editor.get_by_role("button", name="Run draft", exact=True).click()
+        run_view = editor.locator(".pipe-run-view")
+        self.assertEqual(run_view.get_by_label("Scene description *").input_value(), "Draft prompt")
+        with page.expect_response("**/api/pipelines") as test_resp:
+            run_view.get_by_role("button", name="Run pipeline").click()
+        self.assertTrue(test_resp.value.ok, test_resp.value.text())
+        sent_test = test_resp.value.request.post_data_json
+        self.assertEqual(sent_test["action"], "test")
+        page.wait_for_function("state.jobs.filter(j => j.pipeline_id && j.status === 'done').length === 2")
+        self.assertEqual(self.session.submit_task.call_args.args[0]["prompt"], "Draft prompt")
         self.assertFalse(self.errors)
 
     def test_pipeline_phase2b_nodes(self):

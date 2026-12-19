@@ -34,6 +34,7 @@ Update the relevant row when work starts, pauses or finishes. Use **Planned**, *
 
 | Phase | User outcome | Status | Version | Verification or remaining work |
 |---|---|---|---|---|
+| [Pipelines Phase 4](PIPELINES-ROADMAP.md#phase-4) | Phase 4A–G UI/UX redesign: mint editor shell, redesigned cards/wires, Inspector tabs & model cards, wiring/groups/minimap, execution drawer & viewer, visual library & form builder, autosave & publish diff | In review | 0.74.0 | Implemented in `v0.74.0` with targeted backend test (`test_pipeline_phase4_rerun_reason_save_intermediate_and_draft_conflict`). Full Playwright & manual verification pending. |
 | [Pipelines Phase 3](PIPELINES-ROADMAP.md#phase-3) | Preview and force controls, groups, child progress, timings, thumbnails and input organization | In review | 0.73.0 | Manual checks pending |
 | [Pipelines Phase 2](PIPELINES-ROADMAP.md#phase-2-plan) | Specialist edit, AI upscale, interpolation, grab frame, soundtrack, outpaint, prompt enhancer, rich inputs, JSON import/export, and nested pipelines | In review | 0.73.0 | [Stabilization](PIPELINES-ROADMAP.md#phase-2e) implemented. Manual checks pending. |
 | [Pipelines Phase 1](PIPELINES-ROADMAP.md) | Publish reusable image and video tasks with custom inputs and standard upscaling | Done | 0.68.0 | [Milestone evidence](PIPELINES-ROADMAP.md#tracking-and-verification) · Closed after verified GPU smoke, native round trip, AI Edit node (`v0.65.0`), and UI/UX polish (`v0.66.0`–`v0.68.0`). |

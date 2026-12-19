@@ -4,6 +4,38 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.75.1 (2026-12-19)
+
+### Studio Pipelines safe draft deletion & published Run fix
+
+- **Dedicated `delete_draft` action**: Added `action: "delete_draft"` in `pipelines.py` that rejects records with a published revision, requires `expected_draft_rev` (supporting legacy `null` revisions), rejects stale/deleted records with HTTP `409` conflict, requires strict `confirm_dependents: true` and matching `confirmed_dependent_ids` when referenced by other pipelines, and preserves running-job checks.
+- **Revision-guarded full deletion**: `action: "delete"` now requires explicit `expected_draft_rev` and `expected_revision` (using `null` for legacy unversioned or unpublished fields), rejects missing/stale revisions without deleting, and requires strict `confirm_dependents: true` plus `confirmed_dependent_ids` covering all current dependents. Both deletion flows refresh the library and explain conflicts via toast.
+- **Published `Run` button fix**: Clicking **Run** on a published pipeline card in the library now opens the Studio published runner (`action: "run"` with `r.published` and `r.revision`) instead of opening `r.draft` and submitting `action: "test"`. **Edit** and **Run draft** continue operating on the draft.
+- **Tests**: Added backend regressions for stale draft deletion after publish/edit, legacy `null` revision deletion, stale full deletion, and UI regression verifying **Run** executes the published revision while **Run draft** executes unpublished changes.
+
+## v0.75.0 (2026-12-19)
+
+### Studio Pipelines draft management & deletion safeguards
+
+- **Draft source filters**: Split the pipeline library into **Templates & Drafts** (with persistent **All**, **Studio Templates**, and **My Drafts** filters, live counts, search across active filter, grid/list layout, and empty states) and a separate **Published pipelines** section (with **Enabled**, **Disabled**, **Unpublished changes**, **Favorites**, **Image**, and **Video** filters).
+- **Studio Templates**: Built-in starters now display a **Studio Template** badge and **Use Template** action that creates an independent editable user draft copy without modifying or deleting the built-in template.
+- **User draft deletion**: Added a discoverable trash button on unpublished draft cards in both grid and list views with a confirmation modal (`openConfirmDialog`) naming the draft, preserving generated media and History, cleaning up recent/viewport/group prefs (`forgetRecent`), blocking deletion during active runs, and preventing pending autosaves from recreating deleted drafts.
+- **Published revision recovery & dependency guards**: Added backend `action: "discard_draft"` (restores `draft` from `published` while preserving `id`, `published`, `revision`, `enabled`, and dependencies) and `dependents_of()` checks on `action: "delete"` (returning HTTP `409` with `dependents` unless `confirm_dependents: true` is passed). Library menus clearly distinguish **Delete draft**, **Discard draft changes**, and **Delete pipeline**.
+- **Tests**: Added backend and Playwright regression tests for draft filtering, template copying, draft deletion/cancellation, `discard_draft` recovery, and dependent-pipeline delete warnings.
+
+## v0.74.0 (2026-12-19)
+
+### Studio Pipelines Phase 4A–G UI/UX redesign
+
+- **4A — Workspace shell**: Clean single-line header (`Library`, inline name, status pill, save state, `Graph` / `Studio Form` / `Run` view switcher, Undo/Redo, `Save draft`, `Run draft`, `Publish`, overflow menu for Export JSON, sidebar toggles, card density, Fullscreen, and Close), floating zoom/fit/tidy/snap/minimap toolbar, resizable & collapsible sidebars, and persistent `localStorage` preferences (`web/js/pipelines-prefs.js`) kept separate from graph JSON.
+- **4B — Node cards & wires**: Redesigned task/input/fixed/utility/output cards with SVG icons (`web/js/pipelines-icons.js`), model & effective-value summaries, status/timing pills, inline previews, `compact` / `normal` / `expanded` density modes, and port-dot aligned cubic bezier wires using actual DOM geometry with large hit targets.
+- **4C — Inspector**: Sticky `Run up to here` / `Force` / Duplicate / Delete actions, `Settings` / `Preview` / `Info` tabs, preserved collapsible sections & scroll position, searchable compatible model cards (Installed/Favorites filters, Recommended badge, availability dots, descriptions), compact linked-field chips, override indicators, and local property controls (`Expose to Studio`, `Create fixed value`, `Go to source`, `Disconnect`).
+- **4D — Wiring, selection & layout**: Drag-and-click wiring, drag output to blank canvas to open compatible next-node menu and auto-connect, wire click menu with `Insert node on wire…`, path hover/selection highlights, double-click canvas quick-add search, node/canvas context menus, Shift-drag marquee & multi-select, `Ctrl+C`/`V`/`D`/`G`/Delete shortcuts (protected inside text fields), movable collapsible named colored group frames, alignment/distribution bar, auto-tidy, optional minimap, all undoable (`web/js/pipelines-graph.js`, `web/js/pipelines-canvas.js`).
+- **4E — Execution drawer & viewer**: Expandable/resizable bottom run drawer with step list, follow mode, live/step previews, actual backend reuse/changed-settings explanations (`sig_parts` / `explain_step_rerun`), large media viewer (`web/js/pipelines-views.js`) with image zoom, video player, before/after compare slider, `Use as fixed input`, and explicit server-verified **Save to History** (`POST /api/pipelines/save-intermediate`, preserving sidecars and `.studio-sources`, rejecting arbitrary/unowned paths).
+- **4F — Visual library & Form Builder**: Thumbnail cards, search, favorites (`action: "favorite"`), filter chips, sort, grid/list toggle, recent strip, overflow menu, 9 starter drafts (original 5 + Portrait enhancement, Cinematic scene, AI editor, Background removal) with visual chain diagrams, plus drag-reorder **Studio Form** builder (labels, sections, help text, placeholders, required, `show_if` conditions) with live runner preview and Reset defaults.
+- **4G — Autosave, conflict recovery & publish summary**: Debounced draft autosave with `draft_rev` optimistic concurrency (`expected_draft_rev`, HTTP `409` conflict banner with Load server copy / Overwrite with mine / Dismiss), never auto-publishing or overwriting run snapshots, publish summary modal detailing added/removed/changed nodes, wire edits, input changes, dependencies, and warnings, and actionable inline validation chips.
+- **Tests**: Added backend regression `test_pipeline_phase4_rerun_reason_save_intermediate_and_draft_conflict` (passed). Full UI/Playwright/manual verification pending.
+
 ## v0.73.0 (2026-12-19)
 
 ### Studio Pipelines stabilization and Phase 3

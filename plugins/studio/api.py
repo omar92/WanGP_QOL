@@ -341,10 +341,22 @@ def create_app(service, *, title: str = "WanGP Studio") -> FastAPI:
 
     @app.post("/api/pipelines")
     def pipeline_action(data: dict[str, Any]):
+        from .pipelines import ConflictError
         try:
             if len(json.dumps(data)) > 2_000_000:
                 raise ValueError("Pipeline configuration too large.")
             return service.pipelines.command(data)
+        except ConflictError as error:
+            return JSONResponse({"detail": str(error), "conflict": True, **error.payload}, status_code=409)
+        except (KeyError, AttributeError, TypeError, ValueError, OSError) as error:
+            raise HTTPException(400, str(error)) from None
+
+    @app.post("/api/pipelines/save-intermediate")
+    def pipeline_save_intermediate(data: dict[str, Any]):
+        try:
+            payload = {k: v for k, v in data.items() if k != "action"}
+            payload["action"] = "save_intermediate"
+            return service.pipelines.command(payload)
         except (KeyError, AttributeError, TypeError, ValueError, OSError) as error:
             raise HTTPException(400, str(error)) from None
 

@@ -5356,3 +5356,566 @@ class StudioTests(TestCase):
                     remux_kw = self.session.submit_audio_remux.call_args.kwargs
                     self.assertEqual(remux_kw["postprocess_audio"], "seedvc_one_speaker")
                     self.assertEqual(remux_kw["replace_voice_sample"], str(wav.resolve()))
+
+    def test_pipeline_phase4_rerun_reason_save_intermediate_and_draft_conflict(self):
+        from plugins.studio.pipelines import ConflictError, explain_step_rerun, step_sig_parts
+
+        base_payload = {"model_type": "m1", "prompt": "a cat", "seed": 42, "aspect": "16:9"}
+        p1 = step_sig_parts("t2i", base_payload, {"steps": 20}, [("w.bin", 1, 1)], ["aaa"], {"availability": {"status": "available"}})
+        p_prompt = step_sig_parts("t2i", dict(base_payload, prompt="a dog"), {"steps": 20}, [("w.bin", 1, 1)], ["aaa"], {"availability": {"status": "available"}})
+        p_seed = step_sig_parts("t2i", dict(base_payload, seed=99), {"steps": 20}, [("w.bin", 1, 1)], ["aaa"], {"availability": {"status": "available"}})
+        p_file = step_sig_parts("t2i", base_payload, {"steps": 20}, [("w.bin", 1, 1)], ["bbb"], {"availability": {"status": "available"}})
+
+        self.assertEqual(explain_step_rerun({}, p1)[0], "No previous result")
+        self.assertEqual(explain_step_rerun({"sig_parts": p1}, p1, force=True)[0], "Forced regenerate")
+        self.assertEqual(explain_step_rerun({"sig_parts": p1}, p1, retry=True)[0], "Retried after failure")
+        self.assertEqual(explain_step_rerun({"sig_parts": p1}, p1, file_valid=False)[0], "Previous result file missing or changed")
+        self.assertIn("prompt", explain_step_rerun({"sig_parts": p1}, p_prompt)[0])
+        self.assertIn("seed", explain_step_rerun({"sig_parts": p1}, p_seed)[0])
+        self.assertIn("input media", explain_step_rerun({"sig_parts": p1}, p_file)[0])
+        self.assertEqual(explain_step_rerun({}, p1, file_valid=True)[1], [])
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            graph = {
+                "id": "pipe_phase4",
+                "name": "Phase 4 Test",
+                "description": "",
+                "nodes": [
+                    {"id": "n1", "type": "input.text", "label": "Prompt", "x": 0, "y": 0, "local": {"value": "hi"}, "links": {}, "required": True},
+                ],
+            }
+            rec1 = service.pipelines.command({"action": "save", "graph": graph})
+            self.assertTrue(rec1.get("draft_rev"))
+            self.assertTrue(rec1.get("updated_at"))
+
+            # Favorite toggle preserves draft content
+            fav = service.pipelines.command({"action": "favorite", "id": "pipe_phase4"})
+            self.assertTrue(fav["favorite"])
+            self.assertEqual(fav["draft"]["name"], "Phase 4 Test")
+
+            # Stale expected_draft_rev raises ConflictError without overwriting
+            rec2 = service.pipelines.command({
+                "action": "save",
+                "graph": dict(graph, name="Updated"),
+                "expected_draft_rev": rec1["draft_rev"],
+            })
+            self.assertNotEqual(rec2["draft_rev"], rec1["draft_rev"])
+            with self.assertRaises(ConflictError) as ctx:
+                service.pipelines.command({
+                    "action": "save",
+                    "graph": dict(graph, name="Stale Overwrite"),
+                    "expected_draft_rev": rec1["draft_rev"],
+                })
+            self.assertEqual(ctx.exception.payload["server_draft"]["name"], "Updated")
+            self.assertEqual(service.pipelines.library()[0]["draft"]["name"], "Updated")
+
+            # save_intermediate verifies job ownership, step state, and path safely
+            step_file = root / "studioPipe_0123456789abcdef0123456789abcdef.png"
+            step_file.write_bytes(_png_bytes())
+            sidecar = step_file.with_suffix(".json")
+            sidecar.write_text('{"prompt":"hi"}', encoding="utf-8")
+            job_id = "a" * 32
+            published_events = []
+            with service._lock:
+                service._jobs[job_id] = {
+                    "id": job_id,
+                    "pipeline_id": "pipe_phase4",
+                    "model_name": "Phase 4 Test",
+                    "pipeline_labels": {"step1": "Generate Still"},
+                    "pipeline_steps": {"step1": {"state": "Completed", "path": step_file.name}},
+                }
+            service.subscribe(published_events.append)
+
+            # Reject arbitrary/invalid job and missing step
+            with self.assertRaises(ValueError):
+                service.pipelines.command({"action": "save_intermediate", "job_id": "not-hex", "step_id": "step1"})
+            with self.assertRaises(ValueError):
+                service.pipelines.command({"action": "save_intermediate", "job_id": job_id, "step_id": "missing"})
+
+            saved = service.pipelines.command({"action": "save_intermediate", "job_id": job_id, "step_id": "step1"})
+            dest = root / saved["path"]
+            self.assertTrue(dest.is_file())
+            self.assertTrue(saved["path"].startswith("PipelineStep_"))
+            self.assertTrue(dest.with_suffix(".json").is_file())
+            self.assertTrue(any(e.get("type") == "gallery" and e.get("image") == saved["path"] for e in published_events))
+            sources = service._read_sources(dest)
+            self.assertEqual(sources["pipeline_intermediate"]["step_id"], "step1")
+            self.assertEqual(sources["pipeline_intermediate"]["job_id"], job_id)
+
+    def test_pipeline_publish_conflicts_and_save_intermediate_action_override(self):
+        from plugins.studio.pipelines import ConflictError, write_json
+
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            client = TestClient(create_app(service))
+            base = {
+                "id": "pipe_pub_conf",
+                "name": "Initial",
+                "description": "",
+                "nodes": [
+                    {"id": "p", "type": "input.text", "label": "Prompt", "x": 0, "y": 0, "local": {"value": "hi"}, "links": {}, "required": True},
+                    {"id": "t", "type": "t2i", "label": "Image", "x": 260, "y": 0, "local": {"model_type": "m1", "prompt": "", "seed": -1, "quality": "balanced"}, "links": {"prompt": "p"}, "required": False},
+                    {"id": "o", "type": "out.image", "label": "Out", "x": 520, "y": 0, "local": {}, "links": {"media": "t"}, "required": False},
+                ],
+            }
+
+            # 1. save-intermediate must not allow overriding action via body
+            rec = service.pipelines.command({"action": "save", "graph": base})
+            resp = client.post(
+                "/api/pipelines/save-intermediate",
+                json={"action": "delete", "id": "pipe_pub_conf", "job_id": "bad", "step_id": "s1"},
+            )
+            self.assertEqual(resp.status_code, 400)
+            self.assertTrue((service.pipelines.folder / "pipe_pub_conf.json").is_file())
+
+            # 2. Publish with stale expected_draft_rev must return 409 and not overwrite
+            rec2 = service.pipelines.command({
+                "action": "save",
+                "graph": dict(base, name="Newer Draft"),
+                "expected_draft_rev": rec["draft_rev"],
+                "expected_exists": True,
+            })
+            pub_stale = client.post(
+                "/api/pipelines",
+                json={
+                    "action": "publish",
+                    "graph": dict(base, name="Stale Publish"),
+                    "expected_draft_rev": rec["draft_rev"],
+                    "expected_exists": True,
+                },
+            )
+            self.assertEqual(pub_stale.status_code, 409)
+            self.assertTrue(pub_stale.json().get("conflict"))
+            self.assertEqual(service.pipelines.library()[0]["draft"]["name"], "Newer Draft")
+
+            # 3. Deleted draft conflict on save & publish
+            service.pipelines.command({
+                "action": "delete",
+                "id": "pipe_pub_conf",
+                "expected_draft_rev": rec2["draft_rev"],
+                "expected_revision": None,
+            })
+            with self.assertRaises(ConflictError) as del_ctx:
+                service.pipelines.command({
+                    "action": "publish",
+                    "graph": base,
+                    "expected_draft_rev": rec2["draft_rev"],
+                    "expected_exists": True,
+                })
+            self.assertTrue(del_ctx.exception.payload.get("deleted"))
+
+            # 4. Legacy unversioned record (no draft_rev)
+            legacy_path = service.pipelines.folder / "pipe_legacy.json"
+            legacy_graph = dict(base, id="pipe_legacy", name="Legacy")
+            write_json(legacy_path, {"id": "pipe_legacy", "draft": legacy_graph, "enabled": False})
+            # Brand-new client colliding with legacy record must conflict
+            with self.assertRaises(ConflictError):
+                service.pipelines.command({
+                    "action": "save",
+                    "graph": dict(legacy_graph, name="Collision"),
+                    "expected_draft_rev": None,
+                    "expected_exists": False,
+                })
+            # Client that opened legacy record can save it when still unversioned
+            upgraded = service.pipelines.command({
+                "action": "save",
+                "graph": dict(legacy_graph, name="Upgraded"),
+                "expected_draft_rev": None,
+                "expected_exists": True,
+            })
+            self.assertTrue(upgraded.get("draft_rev"))
+            # Another stale tab that still thinks it's unversioned now conflicts on publish
+            with self.assertRaises(ConflictError):
+                service.pipelines.command({
+                    "action": "publish",
+                    "graph": dict(legacy_graph, name="Legacy Tab Publish"),
+                    "expected_draft_rev": None,
+                    "expected_exists": True,
+                })
+
+    def test_pipeline_draft_management_discard_and_dependent_delete(self):
+        from plugins.studio.pipelines import ConflictError
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            service.list_catalog = lambda: {
+                "models": [{
+                    "model_type": "m1",
+                    "media_type": "image",
+                    "capabilities": {"text": True},
+                    "availability": {"status": "available"},
+                }],
+            }
+            client = TestClient(create_app(service))
+            media = root / "keep_me.png"
+            media.write_bytes(_png_bytes())
+
+            child_graph = {
+                "id": "pipe_child",
+                "name": "Child Flow",
+                "description": "",
+                "nodes": [
+                    {"id": "p", "type": "input.text", "label": "Prompt", "x": 0, "y": 0, "local": {"value": "v1"}, "links": {}, "required": True},
+                    {"id": "t", "type": "t2i", "label": "Image", "x": 260, "y": 0, "local": {"model_type": "m1", "prompt": "", "seed": -1, "quality": "balanced"}, "links": {"prompt": "p"}, "required": False},
+                    {"id": "o", "type": "out.image", "label": "Out", "x": 520, "y": 0, "local": {}, "links": {"media": "t"}, "required": False},
+                ],
+            }
+            draft_only = dict(child_graph, id="pipe_draft_only", name="Unpublished Draft")
+            service.pipelines.command({"action": "save", "graph": draft_only})
+
+            # discard_draft rejects unpublished drafts.
+            with self.assertRaises(ValueError):
+                service.pipelines.command({"action": "discard_draft", "id": "pipe_draft_only"})
+
+            # Publish child, mark favorite, then edit draft.
+            pub = service.pipelines.command({"action": "publish", "graph": child_graph})
+            service.pipelines.command({"action": "favorite", "id": "pipe_child", "favorite": True})
+            edited = service.pipelines.command({
+                "action": "save",
+                "graph": dict(child_graph, name="Child Flow Draft Edit"),
+                "expected_draft_rev": pub["draft_rev"],
+                "expected_exists": True,
+            })
+            self.assertEqual(edited["draft"]["name"], "Child Flow Draft Edit")
+            self.assertEqual(edited["published"]["name"], "Child Flow")
+
+            # Stale expected_draft_rev on discard_draft raises ConflictError.
+            with self.assertRaises(ConflictError):
+                service.pipelines.command({
+                    "action": "discard_draft",
+                    "id": "pipe_child",
+                    "expected_draft_rev": pub["draft_rev"],
+                })
+
+            # Active run blocks both discard_draft and delete.
+            service.pipelines.running.add("pipe_child")
+            try:
+                with self.assertRaises(ValueError):
+                    service.pipelines.command({"action": "discard_draft", "id": "pipe_child"})
+                with self.assertRaises(ValueError):
+                    service.pipelines.command({"action": "delete", "id": "pipe_child"})
+            finally:
+                service.pipelines.running.discard("pipe_child")
+
+            # Valid discard_draft restores published revision while preserving ID, revision, enabled & favorite.
+            restored = service.pipelines.command({
+                "action": "discard_draft",
+                "id": "pipe_child",
+                "expected_draft_rev": edited["draft_rev"],
+            })
+            self.assertEqual(restored["draft"]["name"], "Child Flow")
+            self.assertEqual(restored["id"], "pipe_child")
+            self.assertEqual(restored["revision"], pub["revision"])
+            self.assertTrue(restored["enabled"])
+            self.assertTrue(restored["favorite"])
+            self.assertNotEqual(restored["draft_rev"], edited["draft_rev"])
+
+            # Create a parent referencing pipe_child -> delete must return 409 without confirm_dependents.
+            parent_graph = {
+                "id": "pipe_parent",
+                "name": "Parent Flow",
+                "description": "",
+                "nodes": [
+                    {"id": "p", "type": "input.text", "label": "Prompt", "x": 0, "y": 0, "local": {"value": "hi"}, "links": {}, "required": True},
+                    {"id": "sub", "type": "pipeline", "label": "Child", "x": 260, "y": 0, "local": {"pipeline_id": "pipe_child", "child_revision": pub["revision"]}, "links": {"in_p": "p"}, "required": False},
+                    {"id": "o", "type": "out.image", "label": "Out", "x": 520, "y": 0, "local": {}, "links": {"media": "sub"}, "required": False},
+                ],
+            }
+            service.pipelines.command({"action": "save", "graph": parent_graph})
+            blocked = client.post(
+                "/api/pipelines",
+                json={
+                    "action": "delete",
+                    "id": "pipe_child",
+                    "expected_draft_rev": restored["draft_rev"],
+                    "expected_revision": restored["revision"],
+                },
+            )
+            self.assertEqual(blocked.status_code, 409)
+            self.assertTrue(blocked.json().get("has_dependents"))
+            self.assertEqual(blocked.json()["dependents"][0]["name"], "Parent Flow")
+            self.assertTrue((service.pipelines.folder / "pipe_child.json").is_file())
+
+            # Truthy non-boolean confirm_dependents ("false", 1) must be rejected with 409.
+            for bad_flag in ("false", 1, False):
+                bad_resp = client.post(
+                    "/api/pipelines",
+                    json={
+                        "action": "delete",
+                        "id": "pipe_child",
+                        "expected_draft_rev": restored["draft_rev"],
+                        "expected_revision": restored["revision"],
+                        "confirm_dependents": bad_flag,
+                        "confirmed_dependent_ids": ["pipe_parent"],
+                    },
+                )
+                self.assertEqual(bad_resp.status_code, 409)
+            self.assertTrue((service.pipelines.folder / "pipe_child.json").is_file())
+
+            # Deleting with a new unconfirmed dependent returns 409 with updated list.
+            parent2 = dict(parent_graph, id="pipe_parent2", name="Parent Flow 2")
+            service.pipelines.command({"action": "save", "graph": parent2})
+            stale_deps = client.post(
+                "/api/pipelines",
+                json={
+                    "action": "delete",
+                    "id": "pipe_child",
+                    "expected_draft_rev": restored["draft_rev"],
+                    "expected_revision": restored["revision"],
+                    "confirm_dependents": True,
+                    "confirmed_dependent_ids": ["pipe_parent"],
+                },
+            )
+            self.assertEqual(stale_deps.status_code, 409)
+            self.assertEqual({d["id"] for d in stale_deps.json()["dependents"]}, {"pipe_parent", "pipe_parent2"})
+            self.assertTrue((service.pipelines.folder / "pipe_child.json").is_file())
+
+            # Deleting with confirm_dependents=True and all confirmed_dependent_ids succeeds.
+            ok = client.post(
+                "/api/pipelines",
+                json={
+                    "action": "delete",
+                    "id": "pipe_child",
+                    "expected_draft_rev": restored["draft_rev"],
+                    "expected_revision": restored["revision"],
+                    "confirm_dependents": True,
+                    "confirmed_dependent_ids": ["pipe_parent", "pipe_parent2"],
+                },
+            )
+            self.assertEqual(ok.status_code, 200)
+            self.assertFalse((service.pipelines.folder / "pipe_child.json").is_file())
+            self.assertTrue(media.is_file())
+
+            # Deleting unpublished draft preserves History media and blocks stale autosave recreate.
+            draft_info = [r for r in service.pipelines.library() if r["id"] == "pipe_draft_only"][0]
+            draft_rec = service.pipelines.command({
+                "action": "delete",
+                "id": "pipe_draft_only",
+                "expected_draft_rev": draft_info["draft_rev"],
+                "expected_revision": None,
+            })
+            self.assertTrue(draft_rec["deleted"])
+            with self.assertRaises(ConflictError) as ctx:
+                service.pipelines.command({
+                    "action": "save",
+                    "graph": draft_only,
+                    "expected_draft_rev": None,
+                    "expected_exists": True,
+                })
+            self.assertTrue(ctx.exception.payload.get("deleted"))
+            self.assertTrue(media.is_file())
+
+    def test_pipeline_safe_delete_draft_and_stale_full_delete(self):
+        from plugins.studio.pipelines import write_json
+
+        with TemporaryDirectory() as directory:
+            service = StudioService(session_override=self.session, outputs_dir_override=directory)
+            service.list_catalog = lambda: {
+                "models": [{
+                    "model_type": "m1",
+                    "media_type": "image",
+                    "capabilities": {"text": True},
+                    "availability": {"status": "available"},
+                }],
+            }
+            client = TestClient(create_app(service))
+            base = {
+                "id": "pipe_safe_del",
+                "name": "Initial Draft",
+                "description": "",
+                "nodes": [
+                    {"id": "p", "type": "input.text", "label": "Prompt", "x": 0, "y": 0, "local": {"value": "v1"}, "links": {}, "required": True},
+                    {"id": "t", "type": "t2i", "label": "Image", "x": 260, "y": 0, "local": {"model_type": "m1", "prompt": "", "seed": -1, "quality": "balanced"}, "links": {"prompt": "p"}, "required": False},
+                    {"id": "o", "type": "out.image", "label": "Out", "x": 520, "y": 0, "local": {}, "links": {"media": "t"}, "required": False},
+                ],
+            }
+
+            # 1. Missing expected_draft_rev is rejected.
+            rec1 = service.pipelines.command({"action": "save", "graph": base})
+            self.assertEqual(client.post("/api/pipelines", json={"action": "delete_draft", "id": "pipe_safe_del"}).status_code, 400)
+
+            # 2. Stale delete_draft after modification returns 409 and preserves newer draft.
+            rec2 = service.pipelines.command({
+                "action": "save",
+                "graph": dict(base, name="Updated Draft"),
+                "expected_draft_rev": rec1["draft_rev"],
+                "expected_exists": True,
+            })
+            stale_mod = client.post(
+                "/api/pipelines",
+                json={"action": "delete_draft", "id": "pipe_safe_del", "expected_draft_rev": rec1["draft_rev"]},
+            )
+            self.assertEqual(stale_mod.status_code, 409)
+            self.assertEqual(service.pipelines.library()[0]["draft"]["name"], "Updated Draft")
+
+            # 3. Active run blocks delete_draft.
+            service.pipelines.running.add("pipe_safe_del")
+            try:
+                blocked_run = client.post(
+                    "/api/pipelines",
+                    json={"action": "delete_draft", "id": "pipe_safe_del", "expected_draft_rev": rec2["draft_rev"]},
+                )
+                self.assertEqual(blocked_run.status_code, 400)
+            finally:
+                service.pipelines.running.discard("pipe_safe_del")
+
+            # 4. Stale delete_draft after publication returns 409 (published: True) and does NOT delete.
+            pub = service.pipelines.command({
+                "action": "publish",
+                "graph": dict(base, name="Published Copy"),
+                "expected_draft_rev": rec2["draft_rev"],
+                "expected_exists": True,
+            })
+            stale_pub = client.post(
+                "/api/pipelines",
+                json={"action": "delete_draft", "id": "pipe_safe_del", "expected_draft_rev": rec2["draft_rev"]},
+            )
+            self.assertEqual(stale_pub.status_code, 409)
+            self.assertTrue(stale_pub.json().get("published"))
+            self.assertTrue((service.pipelines.folder / "pipe_safe_del.json").is_file())
+
+            # 5. Stale full delete (wrong revision or wrong draft_rev) returns 409 and preserves pipeline.
+            stale_full_pub = client.post(
+                "/api/pipelines",
+                json={
+                    "action": "delete",
+                    "id": "pipe_safe_del",
+                    "expected_draft_rev": pub["draft_rev"],
+                    "expected_revision": "wrong_rev",
+                },
+            )
+            self.assertEqual(stale_full_pub.status_code, 409)
+            self.assertTrue((service.pipelines.folder / "pipe_safe_del.json").is_file())
+
+            stale_full_draft = client.post(
+                "/api/pipelines",
+                json={
+                    "action": "delete",
+                    "id": "pipe_safe_del",
+                    "expected_draft_rev": rec1["draft_rev"],
+                    "expected_revision": pub["revision"],
+                },
+            )
+            self.assertEqual(stale_full_draft.status_code, 409)
+            self.assertTrue((service.pipelines.folder / "pipe_safe_del.json").is_file())
+
+            # 6. Safe deletion of an unchanged unpublished draft succeeds.
+            clean_draft = dict(base, id="pipe_clean_del", name="Clean Draft")
+            clean_rec = service.pipelines.command({"action": "save", "graph": clean_draft})
+            ok_del = client.post(
+                "/api/pipelines",
+                json={"action": "delete_draft", "id": "pipe_clean_del", "expected_draft_rev": clean_rec["draft_rev"]},
+            )
+            self.assertEqual(ok_del.status_code, 200)
+            self.assertFalse((service.pipelines.folder / "pipe_clean_del.json").is_file())
+
+            # 7. Legacy unversioned draft (no draft_rev) deletes cleanly with expected_draft_rev=None.
+            legacy_path = service.pipelines.folder / "pipe_legacy_del.json"
+            write_json(legacy_path, {"id": "pipe_legacy_del", "draft": dict(base, id="pipe_legacy_del", name="Legacy"), "enabled": False})
+            legacy_ok = client.post(
+                "/api/pipelines",
+                json={"action": "delete_draft", "id": "pipe_legacy_del", "expected_draft_rev": None},
+            )
+            self.assertEqual(legacy_ok.status_code, 200)
+            self.assertFalse(legacy_path.is_file())
+
+            # 8. Legacy full delete missing expected_draft_rev and/or expected_revision is rejected.
+            self.assertEqual(client.post("/api/pipelines", json={"action": "delete", "id": "pipe_safe_del"}).status_code, 400)
+            self.assertEqual(client.post("/api/pipelines", json={"action": "delete", "id": "pipe_safe_del", "expected_draft_rev": pub["draft_rev"]}).status_code, 400)
+            self.assertEqual(client.post("/api/pipelines", json={"action": "delete", "id": "pipe_safe_del", "expected_revision": pub["revision"]}).status_code, 400)
+            self.assertTrue((service.pipelines.folder / "pipe_safe_del.json").is_file())
+
+            # 9. Unpublished child draft referenced by another draft requires confirm_dependents & preserves revision check.
+            child_draft = dict(base, id="pipe_u_child", name="Unpub Child")
+            child_rec = service.pipelines.command({"action": "save", "graph": child_draft})
+            parent_draft = {
+                "id": "pipe_u_parent",
+                "name": "Unpub Parent",
+                "description": "",
+                "nodes": [
+                    {"id": "p", "type": "input.text", "label": "Prompt", "x": 0, "y": 0, "local": {"value": "hi"}, "links": {}, "required": True},
+                    {"id": "sub", "type": "pipeline", "label": "Child", "x": 260, "y": 0, "local": {"pipeline_id": "pipe_u_child"}, "links": {"in_p": "p"}, "required": False},
+                    {"id": "o", "type": "out.image", "label": "Out", "x": 520, "y": 0, "local": {}, "links": {"media": "sub"}, "required": False},
+                ],
+            }
+            service.pipelines.command({"action": "save", "graph": parent_draft})
+            # Without confirm_dependents -> 409 naming parent; both drafts stay intact.
+            dep_block = client.post(
+                "/api/pipelines",
+                json={"action": "delete_draft", "id": "pipe_u_child", "expected_draft_rev": child_rec["draft_rev"]},
+            )
+            self.assertEqual(dep_block.status_code, 409)
+            self.assertTrue(dep_block.json().get("has_dependents"))
+            self.assertEqual(dep_block.json()["dependents"][0]["name"], "Unpub Parent")
+            self.assertTrue((service.pipelines.folder / "pipe_u_child.json").is_file())
+            self.assertTrue((service.pipelines.folder / "pipe_u_parent.json").is_file())
+
+            # Revision changed between warning and confirmation -> 409 even with confirm_dependents=True.
+            child_rec2 = service.pipelines.command({
+                "action": "save",
+                "graph": dict(child_draft, name="Unpub Child v2"),
+                "expected_draft_rev": child_rec["draft_rev"],
+                "expected_exists": True,
+            })
+            stale_confirm = client.post(
+                "/api/pipelines",
+                json={
+                    "action": "delete_draft",
+                    "id": "pipe_u_child",
+                    "expected_draft_rev": child_rec["draft_rev"],
+                    "confirm_dependents": True,
+                },
+            )
+            self.assertEqual(stale_confirm.status_code, 409)
+            self.assertTrue((service.pipelines.folder / "pipe_u_child.json").is_file())
+            self.assertTrue((service.pipelines.folder / "pipe_u_parent.json").is_file())
+
+            # Truthy non-boolean confirm_dependents ("false", 1) rejected with 409 on delete_draft.
+            for bad_flag in ("false", 1, False):
+                bad_draft = client.post(
+                    "/api/pipelines",
+                    json={
+                        "action": "delete_draft",
+                        "id": "pipe_u_child",
+                        "expected_draft_rev": child_rec2["draft_rev"],
+                        "confirm_dependents": bad_flag,
+                        "confirmed_dependent_ids": ["pipe_u_parent"],
+                    },
+                )
+                self.assertEqual(bad_draft.status_code, 409)
+            self.assertTrue((service.pipelines.folder / "pipe_u_child.json").is_file())
+
+            # New dependent added between warning and confirmation -> 409 with updated dependency list.
+            parent_draft2 = dict(parent_draft, id="pipe_u_parent2", name="Unpub Parent 2")
+            service.pipelines.command({"action": "save", "graph": parent_draft2})
+            stale_draft_deps = client.post(
+                "/api/pipelines",
+                json={
+                    "action": "delete_draft",
+                    "id": "pipe_u_child",
+                    "expected_draft_rev": child_rec2["draft_rev"],
+                    "confirm_dependents": True,
+                    "confirmed_dependent_ids": ["pipe_u_parent"],
+                },
+            )
+            self.assertEqual(stale_draft_deps.status_code, 409)
+            self.assertEqual({d["id"] for d in stale_draft_deps.json()["dependents"]}, {"pipe_u_parent", "pipe_u_parent2"})
+            self.assertTrue((service.pipelines.folder / "pipe_u_child.json").is_file())
+
+            # Confirmed deletion with matching draft_rev and complete confirmed_dependent_ids succeeds.
+            ok_confirm = client.post(
+                "/api/pipelines",
+                json={
+                    "action": "delete_draft",
+                    "id": "pipe_u_child",
+                    "expected_draft_rev": child_rec2["draft_rev"],
+                    "confirm_dependents": True,
+                    "confirmed_dependent_ids": ["pipe_u_parent", "pipe_u_parent2"],
+                },
+            )
+            self.assertEqual(ok_confirm.status_code, 200)
+            self.assertFalse((service.pipelines.folder / "pipe_u_child.json").is_file())
+            self.assertTrue((service.pipelines.folder / "pipe_u_parent.json").is_file())
