@@ -4,6 +4,14 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.69.0 (2026-12-19)
+
+### Pipelines Phase 2A — Media & Specialist Edit Nodes
+
+- Added six processing/utility nodes to Studio Pipelines (`pipelines.py`, `web/js/pipelines.js`): **Remove Background** (`remove_bg`), **Character Swap** (`char_swap`), **Style Transfer** (`style_transfer`), **AI Upscale** (`ai_upscale`), **Frame Interpolation** (`interpolate`, `temporal_upsampling`), and **Grab Frame** (`grab_frame`, deterministic `first` / `last` / `percent` frame extraction via PyAV with ffmpeg fallback).
+- Added specialist capability matching (`matting`, `character_swap`, `style_transfer`, `ai_upscale`), port labels (**Character sheet**, **Style reference**), `Scale` / `Detail` controls for AI Upscale, interpolation method picker, and frame position controls.
+- Added backend regression `test_pipeline_phase2a_media_and_edit_nodes` and Playwright UI test `test_pipeline_phase2a_nodes`.
+
 ## v0.68.0 (2026-12-19)
 
 ### Pipelines UI/UX — Phase C: Grouped Library, Live Validation & Inspector Polish

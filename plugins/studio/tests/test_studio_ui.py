@@ -604,6 +604,38 @@ class StudioBrowserTests(TestCase):
         self.assertTrue(editor.evaluate("e => e.scrollWidth <= e.clientWidth + 1"))
         self.assertFalse(self.errors)
 
+    def test_pipeline_phase2a_nodes(self):
+        page = self.page
+        interp = dict(id="rife2x", label="RIFE 2x", type="temporal_upsampling", download_needed=False, parameters=[])
+        self.service.list_postprocesses = lambda: dict(video=[interp], image=[])
+        editor = page.locator("#pipeline-editor")
+        page.click("#pipelines")
+        editor.locator(".pipe-starter").first.wait_for()
+        editor.locator(".pipe-starter").nth(0).click()
+        editor.locator(".pipe-lib-group").first.wait_for()
+        lib = editor.locator(".pipe-library")
+        for label in ("Remove Background", "Character Swap", "Style Transfer", "AI Upscale", "Frame Interpolation", "Grab Frame"):
+            lib.get_by_role("button", name=label, exact=True).wait_for()
+
+        # Add Character Swap and verify port label "Character sheet".
+        lib.get_by_role("button", name="Character Swap", exact=True).click()
+        editor.locator(".pipe-card", has_text="Character Swap").locator('[data-port="ref0"]', has_text="Character sheet").wait_for()
+
+        # Add AI Upscale and verify Scale & Detail controls.
+        lib.get_by_role("button", name="AI Upscale", exact=True).click()
+        editor.locator(".pipe-inspect").get_by_label("Scale").wait_for()
+        editor.locator(".pipe-inspect").get_by_label("Detail").wait_for()
+
+        # Add Frame Interpolation and verify processor picker lists RIFE 2x.
+        lib.get_by_role("button", name="Frame Interpolation", exact=True).click()
+        editor.locator(".pipe-inspect").get_by_label("Interpolation method").select_option("rife2x")
+
+        # Add Grab Frame and verify Percent field appears when position = percent.
+        lib.get_by_role("button", name="Grab Frame", exact=True).click()
+        editor.locator(".pipe-inspect").get_by_label("Frame position").select_option("percent")
+        editor.locator(".pipe-inspect").get_by_label("Percent (0–100)").wait_for()
+        self.assertFalse(self.errors)
+
     def test_download_sizes(self):
         page = self.page
         page.evaluate("""() => {

@@ -61,7 +61,7 @@ Expand Studio Pipelines with the remaining native Studio media/edit/audio/text o
 
 | Milestone | Status | Scope |
 |---|---|---|
-| 2A · Media & Edit nodes | Planned | `Remove Background`, `Character Swap`, `Style Transfer`, `AI Upscale`, `Frame Interpolation`, `Grab Frame` |
+| 2A · Media & Edit nodes | Done (v0.69.0) | `Remove Background`, `Character Swap`, `Style Transfer`, `AI Upscale`, `Frame Interpolation`, `Grab Frame` |
 | 2B · Audio, Outpaint & Text nodes | Planned | `Add Soundtrack`, `Outpaint`, `Prompt Enhancer` (with text-step caching) |
 | 2C · Rich inputs & sharing | Planned | `Choice`, `Number / Slider`, `Toggle` (with optional node bypass), and `Import / Export JSON` (path stripping & model fallback) |
 | 2D · Nested pipelines | Planned | `"My Pipelines"` library group, dynamic sub-pipeline ports, cycle/depth validation, runtime graph flattening, and bundled export |

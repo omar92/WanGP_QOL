@@ -18,9 +18,16 @@ from .service import _kind_from_suffix, _lora_name
 
 def prepare_step(service, node, payload, session):
     """Return resolved settings, result media kind, and optional postprocessor source."""
-    if node["type"] == "upscale":
+    if node["type"] in ("upscale", "interpolate"):
         path = service.resolve_safe_file(payload["media"])
         kind = _kind_from_suffix(path)
+        if node["type"] == "interpolate":
+            if kind != "video":
+                raise ValueError("Frame Interpolation requires a video.")
+            proc, params, value, extra, seed = service._processor_settings(path, kind, payload)
+            if proc["type"] != "temporal_upsampling" or payload.get("secondary"):
+                raise ValueError("Choose a frame interpolation method.")
+            return dict(extra, temporal_upsampling=value, seed=seed), kind, path
         if kind not in ("image", "video"):
             raise ValueError("Upscale requires an image or video.")
         proc, params, value, extra, seed = service._processor_settings(path, kind, payload)
@@ -32,6 +39,18 @@ def prepare_step(service, node, payload, session):
         ):
             raise ValueError("Choose a spatial enlargement method.")
         return dict(extra, spatial_upsampling=value, seed=seed), kind, path
+    if node["type"] == "grab_frame":
+        path = service.resolve_safe_file(payload["media"])
+        if _kind_from_suffix(path) != "video":
+            raise ValueError("Grab Frame requires a video.")
+        return (
+            {
+                "position": payload.get("position", "last"),
+                "percent": float(payload.get("percent", 50)),
+            },
+            "image",
+            path,
+        )
     from .api import GenerateRequest
 
     request = GenerateRequest.model_validate(payload).model_dump()
@@ -59,13 +78,76 @@ def discard_step(root, prefix):
                 file.unlink(missing_ok=True)
 
 
+def extract_video_frame(service, video_path, dest_path, position="last", percent=50.0):
+    """Extract a single frame (first / last / percent) from video_path to dest_path (PNG)."""
+    if position not in ("first", "last", "percent"):
+        raise ValueError("Choose first, last, or percent frame position.")
+    pct = max(0.0, min(100.0, float(percent)))
+    try:
+        import av
+
+        with av.open(str(video_path)) as container:
+            stream = next((s for s in container.streams.video), None)
+            if stream is None:
+                raise ValueError("Video has no readable video stream.")
+            chosen = None
+            if position == "first":
+                for frame in container.decode(stream):
+                    chosen = frame
+                    break
+            elif position == "last":
+                for frame in container.decode(stream):
+                    chosen = frame
+            else:
+                duration_s = float(stream.duration * stream.time_base) if stream.duration and stream.time_base else (
+                    float(container.duration) / 1_000_000.0 if container.duration else 0.0
+                )
+                target_t = duration_s * (pct / 100.0)
+                if target_t > 0 and stream.time_base:
+                    container.seek(int(target_t / float(stream.time_base)), stream=stream, backward=True, any_frame=False)
+                for frame in container.decode(stream):
+                    chosen = frame
+                    if target_t <= 0 or (frame.time is not None and frame.time >= target_t):
+                        break
+                if chosen is None:
+                    container.seek(0)
+                    for frame in container.decode(stream):
+                        chosen = frame
+            if chosen is None:
+                raise ValueError("Could not decode a frame from this video.")
+            chosen.to_image().save(dest_path, format="PNG")
+            return
+    except Exception:
+        ffmpeg = service._ffmpeg_bin()
+        if position == "last":
+            args = [ffmpeg, "-nostdin", "-y", "-v", "error", "-sseof", "-1", "-i", str(video_path),
+                    "-map", "0:V:0", "-an", "-fps_mode", "passthrough", "-update", "1", str(dest_path)]
+        elif position == "first":
+            args = [ffmpeg, "-nostdin", "-y", "-v", "error", "-i", str(video_path),
+                    "-map", "0:V:0", "-an", "-frames:v", "1", str(dest_path)]
+        else:
+            meta = service._probe_media_meta(video_path)
+            target_t = max(0.0, float(meta.get("duration_s") or 0.0) * (pct / 100.0))
+            args = [ffmpeg, "-nostdin", "-y", "-v", "error", "-ss", f"{target_t:.3f}", "-i", str(video_path),
+                    "-map", "0:V:0", "-an", "-frames:v", "1", str(dest_path)]
+        res = service._run_ffmpeg(args, 120)
+        if res.returncode != 0 or not dest_path.is_file() or not dest_path.stat().st_size:
+            raise ValueError("Could not extract the requested frame from this video.")
+
+
 TASKS = {
     "t2i": "Text to image",
     "i2i": "Image to image",
     "ai_edit": "AI Edit",
+    "remove_bg": "Remove Background",
+    "char_swap": "Character Swap",
+    "style_transfer": "Style Transfer",
+    "ai_upscale": "AI Upscale",
     "t2v": "Text to video",
     "i2v": "Animate an image",
     "upscale": "Standard Upscale",
+    "interpolate": "Frame Interpolation",
+    "grab_frame": "Grab Frame",
 }
 VALUES = ("text", "image", "size", "seed")
 IDENT = re.compile(r"[a-zA-Z0-9_-]{1,64}")
@@ -119,7 +201,7 @@ def graph_order(graph, draft=False):
                 isinstance(parts, list) and 1 <= len(parts) <= 32 and all(isinstance(p, str) for p in parts),
                 "Choose one to 32 text parts.",
             )
-        if t == "upscale":
+        if t in ("upscale", "interpolate"):
             check(not n.get("local", {}).get("secondary"), "Combined processing is not supported.")
     # Incomplete drafts are fine, cyclic drafts would also break canvas traversal.
     visiting, seen = set(), set()
@@ -155,6 +237,40 @@ def graph_order(graph, draft=False):
                 ports["media"] = "media"
                 check(local.get("process_id"), f"{label} — choose an enlargement method.")
                 check("media" in links, f"{label} — connect media.")
+            elif t == "interpolate":
+                kind = "video"
+                ports["media"] = "video"
+                check(local.get("process_id"), f"{label} — choose a frame interpolation method.")
+                check("media" in links, f"{label} — connect a video.")
+            elif t == "grab_frame":
+                kind = "image"
+                ports["media"] = "video"
+                pos = local.get("position", "last")
+                check(pos in ("first", "last", "percent"), "Choose first, last, or percent frame position.")
+                if pos == "percent":
+                    pct = float(local.get("percent", 50))
+                    check(0 <= pct <= 100, "Frame percent must be between 0 and 100.")
+                check("media" in links, f"{label} — connect a video.")
+            elif t == "remove_bg":
+                kind = "image"
+                ports = {"image_guide": "image", "seed": "seed"}
+                check(local.get("model_type"), f"{label} — choose a compatible model.")
+                check("image_guide" in links or local.get("image_guide"), f"{label} — connect a source image.")
+            elif t in ("char_swap", "style_transfer"):
+                kind = "image"
+                ports = {"image_guide": "image", "ref0": "image", "prompt": "text", "seed": "seed"}
+                check(local.get("model_type"), f"{label} — choose a compatible model.")
+                check("image_guide" in links or local.get("image_guide"), f"{label} — connect a source image.")
+                check("ref0" in links, f"{label} — connect the second reference image.")
+                if t == "char_swap":
+                    check("prompt" in links or str(local.get("prompt") or "").strip(), f"{label} — describe who to replace.")
+            elif t == "ai_upscale":
+                kind = "image"
+                ports = {"image_guide": "image", "seed": "seed"}
+                check(local.get("model_type"), f"{label} — choose a compatible model.")
+                check("image_guide" in links or local.get("image_guide"), f"{label} — connect a source image.")
+                check(local.get("upscale_detail", "balanced") in ("faithful", "balanced", "creative"), "Choose an AI Upscale detail preset.")
+                check(float(local.get("upscale_scale", 2)) in (1.5, 2, 4), "Choose a supported AI Upscale scale (1.5, 2, or 4).")
             else:
                 kind = "video" if t.endswith("v") else "image"
                 ports.update(PORTS)
@@ -343,6 +459,25 @@ class Pipelines:
         processes = None
         for node in order:
             t, local = node["type"], node.get("local", {})
+            if t == "grab_frame":
+                kinds[node["id"]] = "image"
+                continue
+            if t == "interpolate":
+                kinds[node["id"]] = "video"
+                if processes is None:
+                    processes = self.service.list_postprocesses()
+                proc = next((p for p in processes.get("video", []) if p["id"] == local["process_id"]), None)
+                check(
+                    proc
+                    and proc["type"] == "temporal_upsampling"
+                    and proc.get("status") != "disabled",
+                    "Select a supported frame interpolation method.",
+                )
+                from postprocessing import catalog
+
+                params, error = catalog.normalize_parameters(proc, local.get("parameters", {}))
+                check(not error and params is not None, error or "Invalid interpolation parameters.")
+                continue
             if t == "upscale":
                 kind = kinds[node["links"]["media"]]
                 kinds[node["id"]] = kind
@@ -370,16 +505,23 @@ class Pipelines:
                     check(local.get("value"), "Select a fixed image.")
                 continue
             model = models.get(local["model_type"])
-            cap = {"i2v": "start_frame", "i2i": "image_edit", "ai_edit": "ai_edit"}.get(t, "text")
+            cap = {
+                "i2v": "start_frame",
+                "i2i": "image_edit",
+                "ai_edit": "ai_edit",
+                "remove_bg": "matting",
+                "char_swap": "character_swap",
+                "style_transfer": "style_transfer",
+                "ai_upscale": "ai_upscale",
+            }.get(t, "text")
             kind = "video" if t.endswith("v") else "image"
             kinds[node["id"]] = kind
+            blocked_caps = [k for k in ("matting", "layers", "character_swap", "required_file") if k != cap]
             check(
                 model
                 and model["media_type"] == kind
                 and model["capabilities"].get(cap)
-                and not any(
-                    model["capabilities"].get(k) for k in ("matting", "layers", "character_swap", "required_file")
-                ),
+                and not any(model["capabilities"].get(k) for k in blocked_caps),
                 f"{TASKS[t]} — incompatible model.",
             )
             links = node.get("links", {})
@@ -388,6 +530,12 @@ class Pipelines:
                 check(caps.get(key) or not (links.get(port) or local.get(port)), f"Unsupported {port}.")
             refs = sum(k.startswith("ref") for k in links)
             limit = 1 if caps.get("single_reference") else model.get("reference_limit") or 32
+            if t == "style_transfer":
+                editor = model.get("editor") or {}
+                check((editor.get("limit") or 1) >= 2, "Style Transfer requires a model accepting at least 2 images.")
+                continue
+            if t in ("remove_bg", "char_swap", "ai_upscale"):
+                continue
             if t == "ai_edit":
                 editor = model.get("editor") or {}
                 editor_limit = editor.get("limit") or 1
@@ -521,8 +669,14 @@ class Run:
         for port, src in n.get("links", {}).items():
             if src in self.resolved:
                 local[port] = self.resolved[src]
-        if t == "upscale":
+        if t in ("upscale", "interpolate"):
             return {k: local[k] for k in ("media", "parameters", "process_id") if k in local}
+        if t == "grab_frame":
+            return {
+                "media": local.get("media"),
+                "position": local.get("position", "last"),
+                "percent": float(local.get("percent", 50)),
+            }
         payload = {
             k: local[k]
             for k in (
@@ -541,10 +695,35 @@ class Run:
             )
             if k in local
         }
-        size = {} if t == "ai_edit" else local.get("size") or {}
+        size = {} if t in ("ai_edit", "remove_bg", "char_swap", "style_transfer", "ai_upscale") else local.get("size") or {}
         payload.update({k: size[k] for k in ("aspect", "resolution_tier", "image_framing") if k in size})
         attachments = {}
-        if t == "ai_edit":
+        if t == "remove_bg":
+            check(local.get("image_guide"), "Supply a source image.")
+            attachments["image_refs"] = [local["image_guide"]]
+            payload["edit_size"] = "source"
+            payload.pop("image_edit_mode", None)
+            payload.pop("denoising_strength", None)
+            payload["prompt"] = ""
+        elif t in ("char_swap", "style_transfer"):
+            check(local.get("image_guide") and local.get("ref0"), "Supply both images.")
+            attachments["image_refs"] = [local["image_guide"], local["ref0"]]
+            payload["image_ref_meta"] = [
+                {"uid": f"{key}-image_guide", "label": "Image 1"},
+                {"uid": f"{key}-ref0", "label": "Image 2"},
+            ]
+            payload["edit_size"] = local.get("edit_size", "source")
+            payload.pop("image_edit_mode", None)
+            payload.pop("denoising_strength", None)
+        elif t == "ai_upscale":
+            check(local.get("image_guide"), "Supply a source image.")
+            attachments["image_guide"] = local["image_guide"]
+            payload["upscale_detail"] = local.get("upscale_detail", "balanced")
+            payload["upscale_scale"] = float(local.get("upscale_scale", 2))
+            payload.pop("image_edit_mode", None)
+            payload.pop("denoising_strength", None)
+            payload["prompt"] = ""
+        elif t == "ai_edit":
             ports = ["image_guide", *(f"ref{i}" for i in range(n.get("refs", 0)))]
             check(all(local.get(p) for p in ports), "Supply the original and all AI Edit references.")
             attachments["image_refs"] = [local[p] for p in ports]
@@ -564,7 +743,7 @@ class Run:
                 attachments["image_refs"] = [local[p] for p in refs]
                 payload["image_ref_meta"] = [{"uid": n["links"][p], "label": p} for p in refs]
         payload.update(task_name=TASKS[t], seed=self.seed(key, local.get("seed", -1)), attachments=attachments)
-        if t in ("ai_edit", "i2i", "i2v") and "@Image" in payload.get("prompt", ""):
+        if t in ("ai_edit", "char_swap", "style_transfer", "i2i", "i2v") and "@Image" in payload.get("prompt", ""):
             payload["prompt_raw"] = payload["prompt"]
             payload["prompt"] = re.sub(
                 r"(?<![\w@])@Image([1-9]\d*)(?!\w)", r"image \1", payload["prompt"], flags=re.ASCII
@@ -606,6 +785,26 @@ class Run:
         if not self.retry_step and previous.get("signature") == signature and self.valid(previous):
             return previous, "Reused"
         self.retry_step = False
+        if node["type"] == "grab_frame":
+            prefix = "studioPipe_" + uuid.uuid4().hex
+            root = self.service.outputs_dir()
+            dest = root / (prefix + ".png")
+            try:
+                if self.cancelled.is_set():
+                    raise InterruptedError()
+                extract_video_frame(
+                    self.service, source, dest,
+                    settings.get("position", "last"), settings.get("percent", 50.0),
+                )
+                return {
+                    "signature": signature,
+                    "file": dest.name,
+                    "prefix": dest.stem,
+                    "digest": fingerprint(dest),
+                }, "Completed"
+            except Exception:
+                discard_step(root, prefix)
+                raise
         if source:
             proc = next(
                 (p for p in self.service.list_postprocesses()[kind] if p["id"] == payload["process_id"]), {}
@@ -707,10 +906,10 @@ class Run:
         try:
             session = svc._session()
             models = {m["model_type"]: m for m in svc.list_catalog()["models"]}
-            if not self.download and any(n["type"] == "upscale" for n in self.steps):
+            if not self.download and any(n["type"] in ("upscale", "interpolate") for n in self.steps):
                 catalog = svc.list_postprocesses()
                 for n in self.steps:
-                    if n["type"] == "upscale" and n["id"] not in self.results:
+                    if n["type"] in ("upscale", "interpolate") and n["id"] not in self.results:
                         check(
                             not any(
                                 p.get("download_needed") and p["id"] == n["local"]["process_id"]
@@ -720,7 +919,7 @@ class Run:
                             "Confirm the processor download before running.",
                         )
             for node in self.steps:
-                if node["id"] in self.results or node["type"] == "upscale":
+                if node["id"] in self.results or node["type"] in ("upscale", "interpolate", "grab_frame"):
                     continue
                 local = node["local"]
                 model = models[local["model_type"]]

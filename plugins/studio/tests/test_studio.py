@@ -1716,6 +1716,166 @@ class StudioTests(TestCase):
             self.assertNotIn("image_start",self.session.submit_task.call_args.args[0])
             self.assertEqual(calls.count("still"),1)
 
+    def test_pipeline_phase2a_media_and_edit_nodes(self):
+        import time
+        from postprocessing import catalog
+        from shared.tinyvae.media import encode_video
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            service = StudioService(session_override=self.session, outputs_dir_override=folder)
+            src_img = root / "src.png"
+            ref_img = root / "ref.png"
+            Image.new("RGB", (256, 256), (10, 20, 30)).save(src_img)
+            Image.new("RGB", (256, 256), (80, 120, 160)).save(ref_img)
+            # Encode a tiny real MP4 with red -> blue -> green frames for grab_frame.
+            clip = encode_video([Image.new("RGB", (96, 64), c) for c in ("red", "blue", "green")], 6, lambda: False)
+            src_vid = root / "clip.mp4"
+            src_vid.write_bytes(clip.video)
+
+            defs = {
+                "matte_m": dict(
+                    metadata=dict(model_type="matte_m", main_output=["image"], media_inputs={"image": {"reference": True}}),
+                    image_outputs=True, matting=True, no_lora=True, resolution_budget="1024x1024",
+                    image_ref_choices={"choices": [["Main", "KI"]]}, max_image_refs=1,
+                ),
+                "swap_m": dict(
+                    metadata=dict(model_type="swap_m", main_output=["image"], media_inputs={"image": {"reference": True}}),
+                    image_outputs=True, qwen21_variant="viggle_image_swap", no_lora=True, resolution_budget="1024x1024",
+                    image_ref_choices={"choices": [["Main", "KI"], ["Ref", "I"]]}, max_image_refs=2,
+                ),
+                "style_m": dict(
+                    metadata=dict(model_type="style_m", main_output=["image"], media_inputs={"image": {"reference": True}}),
+                    image_outputs=True, no_lora=True, resolution_budget="1024x1024",
+                    image_ref_choices={"choices": [["Main", "KI"], ["Ref", "I"]]}, max_image_refs=2,
+                ),
+                "up_m": dict(
+                    metadata=dict(model_type="up_m", main_output=["image"], media_inputs={"image": {"reference": True}}),
+                    image_outputs=True, no_lora=True, resolution_budget="1024x1024",
+                    guide_custom_choices_image={"choices": [["Control", "V"]]},
+                ),
+            }
+            self.session.get_model_def.side_effect = lambda m: defs.get(m, defs["style_m"])
+            service.list_catalog = lambda: {"models": [
+                dict(model_type="matte_m", media_type="image",
+                     capabilities=dict(matting=True), editor=dict(kind="matte", route="KI", limit=1)),
+                dict(model_type="swap_m", media_type="image",
+                     capabilities=dict(character_swap=True), editor=dict(kind="swap", route="KI", limit=2)),
+                dict(model_type="style_m", media_type="image",
+                     capabilities=dict(style_transfer=True, ai_edit=True), editor=dict(kind="general", route="KI", limit=2)),
+                dict(model_type="up_m", media_type="image",
+                     capabilities=dict(ai_upscale=True)),
+            ]}
+            interp_proc = dict(type="temporal_upsampling", id="rife2x", parameters=[])
+            service.list_postprocesses = lambda: dict(video=[interp_proc], image=[])
+            self.enterContext(patch.object(catalog, "find_processes", return_value=[interp_proc]))
+            self.enterContext(patch.object(catalog, "build_process_value", return_value="rife2x*2"))
+
+            calls = []
+            def submit_task(settings, callbacks):
+                calls.append(("task", settings))
+                out = root / (settings["output_filename"] + ".png")
+                Image.new("RGB", (128, 128), (len(calls), 30, 40)).save(out)
+                return SimpleNamespace(result=lambda: SimpleNamespace(success=True, generated_files=[str(out)]))
+
+            def submit_post(path, callbacks, **kw):
+                calls.append(("post", kw))
+                out = root / (Path(path).stem + "_post.mp4")
+                out.write_bytes(clip.video)
+                return SimpleNamespace(result=lambda: SimpleNamespace(success=True, generated_files=[str(out)]))
+
+            self.session.submit_task.side_effect = submit_task
+            self.session.submit_media_postprocessing.side_effect = submit_post
+
+            def run(graph, values=None):
+                job = service.pipelines.command(dict(action="test", graph=graph, values=values or {}))
+                for _ in range(200):
+                    cur = next(x for x in service.list_jobs() if x["id"] == job["id"])
+                    if cur["status"] in ("done", "error", "cancelled"):
+                        return cur
+                    time.sleep(.02)
+                self.fail("Pipeline timed out")
+
+            # 1. Remove Background -> Style Transfer -> AI Upscale
+            g_img = dict(id="p2a_img", name="P2A Image", nodes=[
+                dict(id="src", type="input.image"),
+                dict(id="ref", type="input.image"),
+                dict(id="bg", type="remove_bg", local=dict(model_type="matte_m", seed=1), links=dict(image_guide="src")),
+                dict(id="st", type="style_transfer", local=dict(model_type="style_m", seed=2, prompt="Use @Image2"),
+                     links=dict(image_guide="bg", ref0="ref")),
+                dict(id="up", type="ai_upscale", local=dict(model_type="up_m", seed=3, upscale_scale=2, upscale_detail="faithful"),
+                     links=dict(image_guide="st")),
+                dict(id="out", type="out.image", links=dict(media="up")),
+            ])
+            res = run(g_img, {"src": src_img.name, "ref": ref_img.name})
+            self.assertEqual(res["status"], "done", res)
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(calls[0][1]["custom_settings"]["rgba"], "Enabled")
+            self.assertIn("style of image 2", calls[1][1]["prompt"].lower())
+            self.assertEqual(calls[2][1]["resolution"], "256x256")
+            # Repeat unchanged -> all reused
+            self.assertEqual(run(g_img, {"src": src_img.name, "ref": ref_img.name})["status"], "done")
+            self.assertEqual(len(calls), 3)
+
+            # 2. Character Swap validation + execution
+            g_swap = dict(id="p2a_swap", name="Swap", nodes=[
+                dict(id="src", type="input.image"),
+                dict(id="sheet", type="input.image"),
+                dict(id="sw", type="char_swap", local=dict(model_type="swap_m", seed=4, prompt="Replace hero with @Image2"),
+                     links=dict(image_guide="src", ref0="sheet")),
+                dict(id="out", type="out.image", links=dict(media="sw")),
+            ])
+            res_sw = run(g_swap, {"src": src_img.name, "sheet": ref_img.name})
+            self.assertEqual(res_sw["status"], "done", res_sw)
+            self.assertEqual(calls[-1][1]["sample_solver"], "viggle_v02")
+            g_swap_bad = dict(g_swap, nodes=[*g_swap["nodes"][:2],
+                dict(g_swap["nodes"][2], local=dict(model_type="swap_m", prompt="")), g_swap["nodes"][3]])
+            with self.assertRaisesRegex(ValueError, "describe who to replace"):
+                service.pipelines.command(dict(action="publish", graph=g_swap_bad))
+
+            # 3. Frame Interpolation (temporal_upsampling)
+            # Use a tiny fake t2v source node to produce video upstream of interpolate + grab_frame.
+            vid_model = dict(
+                metadata=dict(model_type="vid_m", main_output=["video"], media_inputs={}),
+                video_outputs=True, no_lora=True, resolution_budget="1024x1024",
+            )
+            defs["vid_m"] = vid_model
+            service.list_catalog = lambda: {"models": [
+                dict(model_type="vid_m", media_type="video", capabilities=dict(text=True)),
+            ]}
+            def submit_vid(settings, callbacks):
+                calls.append(("vid", settings))
+                out = root / (settings["output_filename"] + ".mp4")
+                out.write_bytes(clip.video)
+                return SimpleNamespace(result=lambda: SimpleNamespace(success=True, generated_files=[str(out)]))
+            self.session.submit_task.side_effect = submit_vid
+            g_vid = dict(id="p2a_vid", name="Vid Interp", nodes=[
+                dict(id="t", type="t2v", local=dict(model_type="vid_m", seed=5, prompt="Wave")),
+                dict(id="fi", type="interpolate", local=dict(process_id="rife2x"), links=dict(media="t")),
+                dict(id="out", type="out.video", links=dict(media="fi")),
+            ])
+            res_vid = run(g_vid)
+            self.assertEqual(res_vid["status"], "done", res_vid)
+            self.assertEqual(calls[-1][0], "post")
+            self.assertEqual(calls[-1][1]["temporal_upsampling"], "rife2x*2")
+
+            # 4. Grab Frame (real PyAV/ffmpeg decode -> PNG) + cache reuse
+            g_gf = dict(id="p2a_gf", name="Grab", nodes=[
+                dict(id="t", type="t2v", local=dict(model_type="vid_m", seed=5, prompt="Wave")),
+                dict(id="gf", type="grab_frame", local=dict(position="last"), links=dict(media="t")),
+                dict(id="out", type="out.image", links=dict(media="gf")),
+            ])
+            res_gf = run(g_gf)
+            self.assertEqual(res_gf["status"], "done", res_gf)
+            out_png = Path(res_gf["outputs"][0])
+            self.assertTrue(out_png.is_file() and out_png.suffix == ".png")
+            with Image.open(out_png) as img:
+                self.assertEqual(img.size, (96, 64))
+            # Check incompatible model rejected for grab_frame? grab_frame has no model; check invalid position.
+            g_gf_bad = dict(g_gf, nodes=[g_gf["nodes"][0],
+                dict(g_gf["nodes"][1], local=dict(position="middle")), g_gf["nodes"][2]])
+            with self.assertRaisesRegex(ValueError, "frame position"):
+                service.pipelines.command(dict(action="publish", graph=g_gf_bad))
+
     def test_pipeline_ai_edit_node(self):
         import time
         with TemporaryDirectory() as folder:

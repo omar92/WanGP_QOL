@@ -2,8 +2,11 @@
 const $ = id => document.getElementById(id);
 const uid = () => 'n' + crypto.getRandomValues(new Uint32Array(3)).join('_');
 const clone = structuredClone;
-const names = {t2i:'Text to Image',i2i:'Image to Image',ai_edit:'AI Edit',t2v:'Text to Video',i2v:'Image to Video',
-  upscale:'Standard Upscale',combine:'Combine Text','out.image':'Image Output','out.video':'Video Output'};
+const names = {t2i:'Text to Image',i2i:'Image to Image',ai_edit:'AI Edit',remove_bg:'Remove Background',
+  char_swap:'Character Swap',style_transfer:'Style Transfer',ai_upscale:'AI Upscale',
+  t2v:'Text to Video',i2v:'Image to Video',upscale:'Standard Upscale',interpolate:'Frame Interpolation',
+  grab_frame:'Grab Frame',combine:'Combine Text','out.image':'Image Output','out.video':'Video Output'};
+const MODEL_NODES = ['t2i','i2i','ai_edit','remove_bg','char_swap','style_transfer','ai_upscale','t2v','i2v'];
 const types = ['image','text','size','seed'];
 for (const k of types) {
   const name = k[0].toUpperCase()+k.slice(1);
@@ -13,7 +16,9 @@ for (const k of types) {
 const mediaUrl = path => 'api/file?path='+encodeURIComponent(path);
 const fileKind = g => g.nodes.find(n => n.type.startsWith('out.'))?.type.split('.')[1];
 function stepChain(g) {
-  const short = {t2i:'Image',i2i:'Image',ai_edit:'AI Edit',t2v:'Video',i2v:'Video',upscale:'Upscale',combine:'Combine'};
+  const short = {t2i:'Image',i2i:'Image',ai_edit:'AI Edit',remove_bg:'Cutout',char_swap:'Swap',
+    style_transfer:'Style',ai_upscale:'AI Upscale',t2v:'Video',i2v:'Video',upscale:'Upscale',
+    interpolate:'Interpolate',grab_frame:'Frame',combine:'Combine'};
   const seen = new Set(), out = [];
   function walk(n) {
     if (!n || seen.has(n.id)) return;
@@ -121,6 +126,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       const m=modelOf(n);
       if(m && ['missing','partial'].includes(m.availability?.status))return true;
       if(n.local.preset_id)return true;
+      if(n.type==='interpolate')return !catalog.video||temporalProcessors().some(p=>p.id===n.local.process_id&&p.download_needed!==false);
       return n.type==='upscale'&&(!catalog.image||['image','video'].some(k=>processors(k).some(p=>p.id===n.local.process_id&&p.download_needed!==false)));
     });
   }
@@ -133,28 +139,37 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
   }
   refresh().catch(err);
   function compatible(t) {
-    const remembered=state.lastModelByMode[{t2i:'Text to image',i2i:'Image to image',ai_edit:'AI Edit',t2v:'Text to video',i2v:'Animate an image'}[t]];
+    const remembered=state.lastModelByMode[{t2i:'Text to image',i2i:'Image to image',ai_edit:'AI Edit',
+      remove_bg:'Remove Background',char_swap:'Character Swap',style_transfer:'Style Transfer',
+      ai_upscale:'AI Upscale',t2v:'Text to video',i2v:'Animate an image'}[t]];
+    const cap={i2i:'image_edit',ai_edit:'ai_edit',remove_bg:'matting',char_swap:'character_swap',
+      style_transfer:'style_transfer',ai_upscale:'ai_upscale',i2v:'start_frame'}[t]||'text';
     const score=m=>16*(m.model_type===remembered)+8*(m.availability?.status==='available')+
       4*isFastModel(m)+2*favorites.has(m.model_type)+Number(m.availability?.status==='partial');
     return state.models.filter(m=>{
-      const c=m.capabilities;
-      return m.media_type===(t.endsWith('v')?'video':'image') && !c.matting && !c.layers &&
-        !c.character_swap && !c.required_file && c[t==='i2i'?'image_edit':t==='ai_edit'?'ai_edit':t==='i2v'?'start_frame':'text'];
+      const c=m.capabilities||{};
+      const blocked=['matting','layers','character_swap','required_file'].some(k=>k!==cap&&c[k]);
+      return m.media_type===(t.endsWith('v')?'video':'image') && !blocked && c[cap];
     }).sort((a,b)=>score(b)-score(a));
   }
   function processors(kind) {
     return (catalog[kind]||[]).filter(p=>p.type==='spatial_upsampling' && p.status!=='disabled' && p.category!=='refiner');
   }
+  function temporalProcessors() {
+    return (catalog.video||[]).filter(p=>p.type==='temporal_upsampling' && p.status!=='disabled');
+  }
   function make(type,x,y,label) {
     const local={};
-    if (['t2i','i2i','ai_edit','t2v','i2v'].includes(type)) {
+    if (MODEL_NODES.includes(type)) {
       const m=compatible(type).find(m=>m.availability?.status==='available');
       Object.assign(local,{model_type:m?.model_type||'',seed:-1,quality:'balanced',prompt:''});
-      if(type==='ai_edit')local.edit_size='source';
-      else local.size={...defaultSize};
+      if(['ai_edit','char_swap','style_transfer'].includes(type))local.edit_size='source';
+      else if(type==='ai_upscale')Object.assign(local,{upscale_detail:'balanced',upscale_scale:2});
+      else if(type!=='remove_bg')local.size={...defaultSize};
       if(type.endsWith('v'))local.duration_s=5;
       if (type==='i2i') local.image_edit_mode=m?.image_edit_modes?.[0]?.value||'';
     }
+    if (type==='grab_frame') Object.assign(local,{position:'last',percent:50});
     if (type==='combine') Object.assign(local,{parts:['',''],separator:' '});
     if (type.endsWith('.seed')) local.value=-1;
     if (type.endsWith('.size')) local.value={...defaultSize};
@@ -369,8 +384,8 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     const search=el('input',lib);search.placeholder='Find a node';search.type='search';
     const libGroups=[
       ['Inputs',['input.image','input.text','input.size','input.seed']],
-      ['Processing',['t2i','i2i','ai_edit','t2v','i2v','upscale']],
-      ['Utilities',['combine','fixed.image','fixed.text','fixed.size','fixed.seed']],
+      ['Processing',['t2i','i2i','ai_edit','remove_bg','char_swap','style_transfer','ai_upscale','t2v','i2v','upscale','interpolate']],
+      ['Utilities',['grab_frame','combine','fixed.image','fixed.text','fixed.size','fixed.seed']],
       ['Outputs',['out.image','out.video']],
     ];
     for (const [heading,keys] of libGroups) {
@@ -455,6 +470,8 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
   function kind(n) {
     if (!n) return '';
     if (n.type==='upscale') return kind(node(n.links.media))||'media';
+    if (n.type==='interpolate') return 'video';
+    if (n.type==='grab_frame') return 'image';
     if (n.type==='combine') return 'text';
     if (n.type.includes('.')) return n.type.split('.')[1];
     return n.type.endsWith('v')?'video':'image';
@@ -464,6 +481,9 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     const t=n.type;
     if(t.startsWith('out.'))return {media:kind(n)};
     if(t==='upscale')return {media:'media'};
+    if(t==='interpolate'||t==='grab_frame')return {media:'video'};
+    if(t==='remove_bg'||t==='ai_upscale')return {image_guide:'image',seed:'seed'};
+    if(t==='char_swap'||t==='style_transfer')return {image_guide:'image',ref0:'image',prompt:'text',seed:'seed'};
     if(t==='combine')return Object.fromEntries(n.local.parts.map((_,i)=>['part'+i,'text']));
     if(t.includes('.'))return {};
     const result={},caps=modelOf(n)?.capabilities||{};
@@ -475,7 +495,9 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     if(caps.negative)result.negative_prompt='text';
     return t==='ai_edit'?{...result,seed:'seed'}:{...result,size:'size',seed:'seed'};
   }
-  function portLabel(key) {
+  function portLabel(key, nodeType) {
+    if(key==='ref0'&&nodeType==='char_swap')return 'Character sheet';
+    if(key==='ref0'&&nodeType==='style_transfer')return 'Style reference';
     return ({image_guide:'Source image',image_start:'Start frame',image_end:'End frame',negative_prompt:'Negative prompt',
       media:'Media',prompt:'Prompt',size:'Size',seed:'Seed'})[key]||key.replace(/^(part|ref)(\d+)$/,(_,t,i)=>(t==='part'?'Part ':'Reference ')+(+i+1));
   }
@@ -542,11 +564,12 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     const active=outputs.length===1?reachable(g):g.nodes;
     for(const n of active){
       const t=n.type,l=n.local||{};
-      if(['t2i','i2i','ai_edit','t2v','i2v'].includes(t)){
+      if(MODEL_NODES.includes(t)){
         const m=modelOf(n);
         if(!m)issues.push({nodeId:n.id,text:n.label+' — choose a model.'});
         else {
-          const cap=t==='i2v'?'start_frame':t==='i2i'?'image_edit':t==='ai_edit'?'ai_edit':'text';
+          const cap={i2v:'start_frame',i2i:'image_edit',ai_edit:'ai_edit',remove_bg:'matting',
+            char_swap:'character_swap',style_transfer:'style_transfer',ai_upscale:'ai_upscale'}[t]||'text';
           const want=t.endsWith('v')?'video':'image';
           if(m.media_type!==want||!m.capabilities?.[cap])issues.push({nodeId:n.id,text:n.label+' — incompatible model.'});
         }
@@ -554,13 +577,23 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
           if(!n.links.prompt&&!String(l.prompt||'').trim())issues.push({nodeId:n.id,text:n.label+' — describe the change.'});
           for(let i=0;i<(n.refs||0);i++)if(!n.links['ref'+i])issues.push({nodeId:n.id,text:n.label+' — connect or remove reference '+(i+1)+'.'});
         }
-        if(['i2i','ai_edit','i2v'].includes(t)){
+        if(t==='char_swap'){
+          if(!n.links.ref0)issues.push({nodeId:n.id,text:n.label+' — connect a character sheet.'});
+          if(!n.links.prompt&&!String(l.prompt||'').trim())issues.push({nodeId:n.id,text:n.label+' — describe who to replace.'});
+        }
+        if(t==='style_transfer'&&!n.links.ref0)issues.push({nodeId:n.id,text:n.label+' — connect a style reference.'});
+        if(['i2i','ai_edit','i2v','remove_bg','char_swap','style_transfer','ai_upscale'].includes(t)){
           const slot=t==='i2v'?'image_start':'image_guide';
           if(!n.links[slot]&&!l[slot])issues.push({nodeId:n.id,text:n.label+' — connect a source image.'});
         }
       }else if(t==='upscale'){
         if(!l.process_id)issues.push({nodeId:n.id,text:n.label+' — choose an enlargement method.'});
         if(!n.links.media)issues.push({nodeId:n.id,text:n.label+' — connect an image or video.'});
+      }else if(t==='interpolate'){
+        if(!l.process_id)issues.push({nodeId:n.id,text:n.label+' — choose an interpolation method.'});
+        if(!n.links.media)issues.push({nodeId:n.id,text:n.label+' — connect a video.'});
+      }else if(t==='grab_frame'){
+        if(!n.links.media)issues.push({nodeId:n.id,text:n.label+' — connect a video.'});
       }else if(t==='fixed.image'&&!l.value){
         issues.push({nodeId:n.id,text:n.label+' — choose a fixed image.'});
       }
@@ -612,11 +645,12 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       el('strong',card,n.label);
       el('small',card,[names[n.type],modelOf(n)?.name||n.local.process_id].filter(Boolean).join(' · '));
       if(isUnused)el('small',card,'Unused','pipe-meta');
-      if(['i2i','t2i','ai_edit','i2v','t2v'].includes(n.type)&&!modelOf(n))el('small',card,'Choose a model','pipe-error');
+      if(MODEL_NODES.includes(n.type)&&!modelOf(n))el('small',card,'Choose a model','pipe-error');
       for(const [port,type] of Object.entries(ports(n))) {
         const linked=Boolean(n.links[port]);
         const portRow=el('div',card,null,'pipe-in-row');
-        const b=button(portRow,(linked?'● ':'○ ')+portLabel(port),()=>{
+        const pl=portLabel(port,n.type);
+        const b=button(portRow,(linked?'● ':'○ ')+pl,()=>{
           if(connected)connect(n,port,connected);
           else {selected=n.id;draw();inspect();inspector.querySelector('[data-port="'+port+'"]')?.focus();}
         },'pipe-in');
@@ -742,7 +776,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     } else field(box,label,value,update,'textarea');
   }
   function property(n,port,type) {
-    const box=el('div',inspector,null,'pipe-prop'),label=portLabel(port);
+    const box=el('div',inspector,null,'pipe-prop'),label=portLabel(port,n.type);
     const src=node(n.links[port]);
     const choices=graph.nodes.filter(s=>valid(s,n,type)).map(s=>[s.id,s.label]);
     const select=field(box,label,src?.id||'',v=>connect(n,port,v),[['','No connection'],...choices]);
@@ -756,8 +790,8 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     }
     if(!types.includes(type)||port==='media')return;
     if(!port.startsWith('ref'))valueField(box,type,'Local '+label,obj[k],v=>change(()=>obj[k]=v,false));
-    if(port==='prompt'&&(['ai_edit','i2i','i2v'].includes(n.type))&&(n.type==='ai_edit'||(n.refs||0)>0)){
-      const count=n.type==='ai_edit'?1+(n.refs||0):(n.refs||0);
+    if(port==='prompt'&&(['ai_edit','char_swap','style_transfer','i2i','i2v'].includes(n.type))&&(n.type==='ai_edit'||['char_swap','style_transfer'].includes(n.type)||(n.refs||0)>0)){
+      const count=n.type==='ai_edit'?1+(n.refs||0):['char_swap','style_transfer'].includes(n.type)?2:(n.refs||0);
       const chips=el('div',box,null,'pipe-mention-chips');
       const area=box.querySelector('textarea');
       for(let i=1;i<=count;i++){
@@ -802,9 +836,17 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       const input=node(n.links[sourcePort]);
       const size=node(n.links.size);
       const path=activeValues[input?.id]??input?.local.value??l[sourcePort];
-      if(n.type==='ai_edit'){
+      if(['ai_edit','remove_bg','char_swap','style_transfer'].includes(n.type)){
         if(!path){sizeReadout.textContent=input?'Size depends on the upstream image.':'Choose a source image first.';return;}
-        const payload={model_type:key,task_name:'AI Edit',edit_size:l.edit_size||'source',attachments:{image_refs:[path]}};
+        const taskName={ai_edit:'AI Edit',remove_bg:'Remove Background',char_swap:'Character Swap',style_transfer:'Style Transfer'}[n.type];
+        const payload={model_type:key,task_name:taskName,edit_size:n.type==='remove_bg'?'source':l.edit_size||'source',attachments:{image_refs:[path]}};
+        const result=await api('api/output-size',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+        sizeReadout.textContent=[result.resolution,result.video_length&&result.video_length+' frames',...(result.warnings||[])].filter(Boolean).join(' · ');
+        return;
+      }
+      if(n.type==='ai_upscale'){
+        if(!path){sizeReadout.textContent=input?'Size depends on the upstream image.':'Choose a source image first.';return;}
+        const payload={model_type:key,task_name:'AI Upscale',upscale_scale:Number(l.upscale_scale||2),upscale_detail:l.upscale_detail||'balanced',attachments:{image_guide:path}};
         const result=await api('api/output-size',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
         sizeReadout.textContent=[result.resolution,result.video_length&&result.video_length+' frames',...(result.warnings||[])].filter(Boolean).join(' · ');
         return;
@@ -822,6 +864,11 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     }),[['','Model defaults'],...schema.presets.map(p=>[p.id,p.name||p.id])]);
     bind(box,'Quality',l,'quality',['fast','balanced','high']);
     if(kind(n)==='video')bind(box,'Duration (seconds)',l,'duration_s','number');
+    if(['char_swap','style_transfer'].includes(n.type))bind(box,'Canvas',l,'edit_size',[['source','Source size if it fits'],['model','Model budget']]);
+    if(n.type==='ai_upscale'){
+      bind(box,'Scale',l,'upscale_scale',[['1.5','1.5×'],['2','2×'],['4','4×']]);
+      bind(box,'Detail',l,'upscale_detail',[['faithful','Faithful'],['balanced','Balanced'],['creative','Creative']]);
+    }
     if(n.type==='ai_edit')bind(box,'Canvas',l,'edit_size',[['source','Source size if it fits'],['model','Model budget']]);
     if(n.type==='i2i'){
       bind(box,'Edit mode',l,'image_edit_mode',schema.image_edit_modes.map(m=>[m.value,m.label]),true);
@@ -850,7 +897,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     const adv=el('details',box);el('summary',adv,'Advanced settings');
     button(adv,'Reset overrides',()=>change(()=>l.advanced_overrides={}));
     const defaults={...schema.defaults,...preset?.values};
-    for(const f of schema.fields)if(!(f.key==='denoising_strength'&&(n.type==='ai_edit'||l.image_edit_mode?.includes('G'))))
+    for(const f of schema.fields)if(!(f.key==='denoising_strength'&&(['ai_edit','remove_bg','char_swap','style_transfer','ai_upscale'].includes(n.type)||l.image_edit_mode?.includes('G'))))
       singleSetting(adv,f,l.advanced_overrides??={},defaults);
   }
   function inspect() {
@@ -905,6 +952,24 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       }).filter(Boolean).join(s.local.separator):activeValues[s.id]??s.local.value??'';
       inspector.onchange=()=>preview.textContent=text(n);
       preview.textContent=text(n);
+    }else if(n.type==='interpolate'){
+      const list=temporalProcessors();
+      const proc=list.find(p=>p.id===n.local.process_id);
+      field(inspector,'Interpolation method',proc?.id||'',v=>change(()=>setProcessor(n,list.find(p=>p.id===v))),
+        [['','Select method…'],...list.map(p=>[p.id,p.label+(p.download_needed?' · Download':'')])]);
+      const box=el('div',inspector);
+      renderProcessorFields(box,proc,n.local.parameters);
+      box.onchange=e=>{
+        const f=e.target;
+        const v=f.type==='checkbox'?f.checked:['integer','number'].includes(f.dataset.paramType)?+f.value:f.value;
+        change(()=>n.local.parameters[f.dataset.paramName]=v,false);
+      };
+    }else if(n.type==='grab_frame'){
+      bind(inspector,'Frame position',n.local,'position',[['first','First frame'],['last','Last frame'],['percent','By percentage']],true);
+      if(n.local.position==='percent'){
+        const pf=bind(inspector,'Percent (0–100)',n.local,'percent','number');
+        pf.min=0;pf.max=100;pf.step=1;
+      }
     }else if(n.type==='upscale'){
       const list=processors(kind(n));
       const proc=list.find(p=>p.id===n.local.process_id);
@@ -946,7 +1011,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       settings(n,box).catch(report);
       const m=modelOf(n);
       const maxRefs=n.type==='ai_edit'?Math.max(0,(m?.editor?.limit||1)-1):
-        (n.type.startsWith('i')&&m?.capabilities.ref_images?(m.capabilities.single_reference?1:m.reference_limit||32):0);
+        (['i2i','i2v'].includes(n.type)&&m?.capabilities.ref_images?(m.capabilities.single_reference?1:m.reference_limit||32):0);
       if(maxRefs>0)
         button(inspector,'Add reference',()=>change(()=>n.refs=(n.refs||0)+1)).disabled=(n.refs||0)>=maxRefs;
       if(n.refs)button(inspector,'Remove last reference',()=>change(()=>delete n.links['ref'+(--n.refs)]));
