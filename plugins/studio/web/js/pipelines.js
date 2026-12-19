@@ -12,6 +12,20 @@ for (const k of types) {
 }
 const mediaUrl = path => 'api/file?path='+encodeURIComponent(path);
 const fileKind = g => g.nodes.find(n => n.type.startsWith('out.'))?.type.split('.')[1];
+function stepChain(g) {
+  const short = {t2i:'Image',i2i:'Image',ai_edit:'AI Edit',t2v:'Video',i2v:'Video',upscale:'Upscale',combine:'Combine'};
+  const seen = new Set(), out = [];
+  function walk(n) {
+    if (!n || seen.has(n.id)) return;
+    seen.add(n.id);
+    for (const id of Object.values(n.links || {})) walk(g.nodes.find(v => v.id === id));
+    if (n.type.startsWith('input.')) out.push(n.type.split('.')[1].replace(/^./, c => c.toUpperCase()));
+    else if (short[n.type]) out.push(short[n.type]);
+  }
+  const end = g.nodes.find(n => n.type.startsWith('out.'));
+  if (end) walk(end);
+  return out.length ? out.join(' → ') : 'Empty';
+}
 function el(tag, parent, text, cls) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -79,7 +93,7 @@ function reachable(g) {
 export function setupPipelines({state,api,toast,setMode,renderProcessorFields,showPanel,favorites,isFastModel}) {
   const dialog=$('pipeline-editor'), form=$('pipeline-form'), task=$('task');
   let records=[], catalog={}, graph, selected, history=[], future=[], saved='', connected='', runner;
-  let stage, canvas, inspector, zoom=1, pan=[40,60], runId, activeValues={}, currentView='library';
+  let stage, canvas, inspector, zoom=1, pan=[40,60], runId, activeValues={}, currentView='library', originId=null, snapshotMode=false;
   const drafts = new Map();
   const command = data=>api('api/pipelines',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
   const node = id=>graph.nodes.find(n=>n.id===id);
@@ -157,6 +171,18 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
   function starter(which,label) {
     const g={id:uid(),name:label,description:'',nodes:[]};
     if (!which) return edit(g);
+    if (which===4) {
+      const src=make('input.image',0,0,'Source image');
+      const prompt=make('input.text',0,220,'Edit instruction');
+      const ed=make('ai_edit',250,0);
+      ed.links={image_guide:src.id,prompt:prompt.id};
+      const up=make('upscale',500,0), out=make('out.image',750,0);
+      up.links.media=ed.id;
+      setProcessor(up,processors('image')[0]);
+      out.links.media=up.id;
+      g.nodes.push(src,prompt,ed,up,out);
+      return edit(g);
+    }
     const portrait=which===2, video=which!==3;
     const a=make(portrait?'input.image':'input.text',0,0,portrait?'Portrait':'Scene description');
     const b=make(portrait?'i2i':'t2i',250,0);
@@ -200,19 +226,28 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     title(body,'Start a new pipeline');
     el('p',body,'Choose an editable draft. Publish when you are ready to use it in Studio.');
     const grid=el('div',body,null,'pipe-grid');
-    ['Blank canvas','Animate a generated image','Restore and animate a portrait','Generate a larger image'].forEach((name,i)=>{
+    ['Blank canvas','Animate a generated image','Restore and animate a portrait','Generate a larger image','Edit and enlarge an image'].forEach((name,i)=>{
       const b=button(grid,name,async()=>{
         catalog=await api('api/postprocess/catalog');
         starter(i,i?name:'Untitled pipeline');
       },'pipe-starter');
-      el('small',b,['Build from scratch','Text → Image → Video → Upscale','Portrait → Restore → Video → Upscale','Text → Image → Upscale'][i]);
+      el('small',b,['Build from scratch','Text → Image → Video → Upscale','Portrait → Restore → Video → Upscale','Text → Image → Upscale','Image → AI Edit → Upscale'][i]);
     });
     title(body,'My pipelines');
     if (!records.length) el('p',body,'Your saved drafts and published tasks will appear here.');
     for (const r of records) {
       const line=row(body);
-      el('strong',line,r.draft.name);
-      el('span',line,r.enabled?'Enabled':r.published?'Disabled':'Draft');
+      line.classList.add('pipe-lib-row');
+      const info=el('div',line,null,'pipe-lib-info');
+      const titleLine=el('div',info,null,'pipe-lib-title');
+      el('strong',titleLine,r.draft.name);
+      const outKind=fileKind(r.published||r.draft);
+      if (outKind) el('span',titleLine,outKind==='video'?'Video':'Image','pipe-badge pipe-badge-kind');
+      const statusCls=r.enabled?'is-enabled':r.published?'is-disabled':'is-draft';
+      el('span',titleLine,r.enabled?'Enabled':r.published?'Disabled':'Draft','pipe-status-pill '+statusCls);
+      if (r.published && JSON.stringify(r.draft)!==JSON.stringify(r.published))
+        el('span',titleLine,'Unpublished changes','pipe-status-pill is-dirty');
+      el('small',info,stepChain(r.draft),'pipe-chain');
       button(line,'Edit',async()=>{catalog=await api('api/postprocess/catalog');edit(clone(r.draft),true);});
       button(line,'Duplicate',async()=>{
         catalog=await api('api/postprocess/catalog');
@@ -226,11 +261,33 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       });
     }
   }
+  function updateStatusPill() {
+    const pill=$('pipe-status-pill');
+    if (!pill || !graph) return;
+    const r=record(graph.id);
+    if (snapshotMode && originId && !r) {
+      pill.textContent='Run snapshot (copy)';
+      pill.className='pipe-status-pill is-copy';
+    } else if (!r) {
+      pill.textContent='New draft';
+      pill.className='pipe-status-pill is-draft';
+    } else if (!r.published) {
+      pill.textContent='Draft';
+      pill.className='pipe-status-pill is-draft';
+    } else if (dirty() || JSON.stringify(graph)!==JSON.stringify(r.published)) {
+      pill.textContent='Unpublished changes';
+      pill.className='pipe-status-pill is-dirty';
+    } else {
+      pill.textContent='Published';
+      pill.className='pipe-status-pill is-enabled';
+    }
+  }
   function snapshot() {
     history.push(clone(graph));
     if (history.length>60) history.shift();
     future=[];
     message('Unsaved');
+    updateStatusPill();
   }
   function message(text) {
     const m=$('pipe-message');
@@ -239,24 +296,29 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
   function undo(from,to) {
     if (!from.length) return;
     to.push(graph);graph=from.pop();selected=null;connected='';
-    message(dirty()?'Unsaved':'Saved'); draw();inspect();
+    const nameInput=$('pipe-name');
+    if (nameInput && nameInput.value!==graph.name) nameInput.value=graph.name;
+    message(dirty()?'Unsaved':'Saved'); draw();inspect();updateStatusPill();
   }
   function change(fn, redraw=true) {
-    snapshot();fn();draw();if(redraw)inspect();
+    snapshot();fn();draw();if(redraw)inspect();updateStatusPill();
   }
   async function save(action) {
     const before=JSON.stringify(graph);
     const r=await command({action,graph});
     await refresh();
     if (before===JSON.stringify(graph)) {
-      graph=r.draft;saved=JSON.stringify(graph);
+      graph=r.draft;saved=JSON.stringify(graph);snapshotMode=false;originId=null;
+      const origBtn=dialog.querySelector('.pipe-edit-orig');
+      if (origBtn) origBtn.remove();
       message(action==='publish'?'Published in '+fileKind(graph):'Saved draft');
-      draw();inspect();
+      draw();inspect();updateStatusPill();
     }
   }
-  function edit(g,existing=false,jobId=null) {
+  function edit(g,existing=false,jobId=null,origId=null) {
     if (!dialog.open) dialog.showModal();
     currentView='edit';graph=g;selected=null;connected='';history=[];future=[];activeValues={};
+    originId=origId||null;snapshotMode=Boolean(jobId&&origId);
     saved=existing?JSON.stringify(g):'';
     runId=jobId||jobFor(g.id)?.id;
     submittedConfig=jobId?runConfig(g):null;
@@ -273,7 +335,16 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     stage=dialog.querySelector('.pipe-stage');canvas=stage.firstChild;inspector=dialog.querySelector('.pipe-inspect');
     inspector.onchange=null;
     button(bar,'‹ Library',library);
-    const name=el('strong',bar,g.name);name.id='pipe-name';
+    const name=el('input',bar,null,'pipe-name-input');
+    name.id='pipe-name';name.type='text';name.value=g.name;name.setAttribute('aria-label','Pipeline name');
+    name.onchange=()=>change(()=>{graph.name=name.value;},false);
+    const pill=el('span',bar,'','pipe-status-pill');pill.id='pipe-status-pill';
+    if (originId && record(originId)) {
+      const orig=button(bar,'Edit original',()=>{
+        if (!dirty() || confirm('Discard unsaved changes?')) edit(clone(record(originId).draft),true);
+      });
+      orig.classList.add('pipe-edit-orig');
+    }
     button(bar,'Undo',()=>undo(history,future));button(bar,'Redo',()=>undo(future,history));
     button(bar,'Fit',fit);
     for (const [name,factor] of [['−',.8],['+',1.25]]) {
@@ -307,7 +378,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       zoom=Math.max(.2,Math.min(2,zoom*(e.deltaY<0?1.12:.89)));
       pan=pan.map((v,i)=>v+p[i]*(old-zoom));transform();
     };
-    message(existing?'Saved':'New draft');draw();fit();inspect();progress();
+    message(existing?'Saved':'New draft');draw();fit();inspect();progress();updateStatusPill();
   }
   function point(e) {
     const r=stage.getBoundingClientRect();
@@ -575,7 +646,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     const n=node(selected);
     if(!n){
       title(inspector,'Pipeline settings');
-      field(inspector,'Name',graph.name,v=>change(()=>{graph.name=v;$('pipe-name').textContent=v;},false));
+      field(inspector,'Name',graph.name,v=>change(()=>{graph.name=v;const ni=$('pipe-name');if(ni)ni.value=v;},false));
       bind(inspector,'Description',graph,'description','textarea');
       title(inspector,'Studio fields');
       const inputs=reachable(graph).filter(a=>a.type.startsWith('input.'));
@@ -714,10 +785,15 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     $('composer-dock').classList.add('pipe-active');
     form.hidden=false;
     runForm(form,runner,drafts.get(key),r.revision);
+    const head=row(form);head.classList.add('pipe-runner-head');
+    el('small',head,stepChain(runner),'pipe-chain');
+    button(head,'Edit pipeline',async()=>{catalog=await api('api/postprocess/catalog');edit(clone(r.draft),true);});
+    form.prepend(head);
     showPanel('queue',{persist:false});
   }
   function restore(recipe){
     const g=clone(recipe.graph);
+    const origId=g.id;
     setMode(fileKind(g));
     for(const n of g.nodes){
       if(n.type.endsWith('.seed'))n.local.value=recipe.seeds[n.id]??n.local.value;
@@ -730,7 +806,15 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     const values=clone(recipe.values);
     for(const n of g.nodes)if(n.type==='input.seed')values[n.id]=recipe.seeds[n.id];
     runForm(form,g,values);
-    button(form,'Open as draft',async()=>{catalog=await api('api/postprocess/catalog');edit({...g,id:uid()});});
+    const actions=row(form);
+    button(actions,'Open as draft',async()=>{
+      catalog=await api('api/postprocess/catalog');
+      edit({...g,id:uid(),name:g.name+' (copy)'},false,null,origId);
+    });
+    if (record(origId)) button(actions,'Edit original',async()=>{
+      catalog=await api('api/postprocess/catalog');
+      edit(clone(record(origId).draft),true);
+    });
     showPanel('queue',{persist:false});
   }
   function progress(){
@@ -766,9 +850,9 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     button(card,'View pipeline',async()=>{
       catalog=await api('api/postprocess/catalog');
       const g=await api('api/pipelines/'+job.id);
-      edit({...g,id:uid()},false,job.id);
+      edit({...g,id:uid(),name:g.name+' (copy)'},false,job.id,g.id);
       saved=JSON.stringify(graph);
-      message('Run snapshot · Save a copy to edit independently');
+      message('Run snapshot · Edit original to update it, or Save/Publish to keep a copy');
     });
     if(job.retryable)button(card,'Retry from failed step',()=>command({action:'retry',job:job.id}));
   }

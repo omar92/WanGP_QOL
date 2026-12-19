@@ -14,7 +14,18 @@
 :is(#pipeline-editor,#pipeline-form) h3{font-size:15px;margin:10px 0}
 .pipe-row,.pipe-bar,.pipe-foot,#pipe-progress {display:flex;align-items:center;gap:7px;flex-wrap:wrap}
 .pipe-row {margin:7px 0}
-.pipe-row > :first-child,.pipe-bar strong {margin-right:auto}
+.pipe-row > :first-child,.pipe-bar .pipe-name-input {margin-right:auto}
+#pipeline-editor .pipe-name-input {width:clamp(140px,22vw,300px);flex:1 1 160px;font-weight:600;font-size:14px;padding:5px 9px;background:transparent;border-color:transparent}
+#pipeline-editor .pipe-name-input:hover,#pipeline-editor .pipe-name-input:focus {background:var(--bg);border-color:var(--border)}
+.pipe-status-pill,.pipe-badge {display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid var(--border);background:var(--elev);color:var(--muted);white-space:nowrap}
+.pipe-status-pill.is-enabled {color:var(--ok,#22c55e);border-color:color-mix(in srgb,var(--ok,#22c55e) 40%,var(--border));background:color-mix(in srgb,var(--ok,#22c55e) 12%,transparent)}
+.pipe-status-pill.is-dirty {color:var(--warn,#eab308);border-color:color-mix(in srgb,var(--warn,#eab308) 45%,var(--border));background:color-mix(in srgb,var(--warn,#eab308) 12%,transparent)}
+.pipe-status-pill.is-copy {color:var(--accent);border-color:color-mix(in srgb,var(--accent) 45%,var(--border));background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.pipe-badge-kind {text-transform:uppercase;letter-spacing:.03em;font-size:10px}
+.pipe-lib-info {display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+.pipe-lib-title {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.pipe-chain {color:var(--muted);font-size:12px}
+.pipe-runner-head {margin:0 0 8px;padding-bottom:6px;border-bottom:1px solid var(--border)}
 #pipeline-editor > .pipe-row,.pipe-bar,.pipe-foot {padding:10px 16px;border-bottom:1px solid var(--border)}
 .pipe-foot{border-top:1px solid var(--border);justify-content:space-between;overflow:auto;max-height:22vh}
 .pipe-error {color:var(--danger)}

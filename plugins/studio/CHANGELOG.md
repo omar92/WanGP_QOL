@@ -4,6 +4,16 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.66.0 (2026-12-19)
+
+### Pipelines UI/UX — Phase A: Identity, Publishing Clarity & Library Home
+
+- Added explicit `(copy)` branching and **Edit original** navigation on **Queue → View pipeline** and **History → Load settings** so editing a run snapshot no longer silently creates duplicate pipelines with the same name.
+- Replaced the static editor title with an inline-editable `#pipe-name` input and added a live status pill (`New draft`, `Draft`, `Unpublished changes`, `Published`, `Run snapshot (copy)`).
+- Enriched **My pipelines** rows in the Library with output kind badge (`Image` / `Video`), status pill, `Unpublished changes` badge, and compact step-chain summary (`Text → Image → Upscale`), and added a 5th starter card: **Edit and enlarge an image** (`Image → AI Edit → Upscale`).
+- Added a quick **Edit pipeline** button and step-chain readout to the Studio runner header (`#pipeline-form`).
+- Added Playwright regression `test_pipeline_phase_a_identity_and_library`.
+
 ## v0.65.0 (2026-12-19)
 
 ### Pipeline AI Edit Node

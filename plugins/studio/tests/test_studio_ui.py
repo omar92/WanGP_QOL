@@ -391,6 +391,87 @@ class StudioBrowserTests(TestCase):
         self.assertEqual(queued["prompt"], "Edit image 1 like image 2")
         self.assertFalse(self.errors)
 
+    def test_pipeline_phase_a_identity_and_library(self):
+        page = self.page
+        proc = dict(id="large", label="Enlarge", type="spatial_upsampling", download_needed=False,
+                    parameters=[dict(name="multiplier", type="number", enum=[2, 4], default=2)])
+        self.service.list_postprocesses = lambda: dict(video=[proc], image=[proc])
+        root = self.service.outputs_dir()
+        def fake(prefix):
+            path = root / (prefix + ".png")
+            Image.new("RGB", (80, 80), "green").save(path)
+            return SimpleNamespace(result=lambda: SimpleNamespace(success=True, generated_files=[str(path)]))
+        self.session.submit_task.side_effect = lambda settings, callbacks: fake(settings["output_filename"])
+        self.session.submit_media_postprocessing.side_effect = lambda path, **kw: fake(Path(path).stem + "_post")
+        editor = page.locator("#pipeline-editor")
+        def click(name):
+            editor.get_by_role("button", name=name, exact=True).click()
+
+        # 5th starter (index 4): Edit and enlarge an image.
+        page.click("#pipelines")
+        editor.locator(".pipe-starter").first.wait_for()
+        self.assertEqual(editor.locator(".pipe-starter").count(), 5)
+        editor.locator(".pipe-starter").nth(4).click()
+        editor.locator(".pipe-card strong", has_text="AI Edit").wait_for()
+        self.assertEqual(page.locator("#pipe-status-pill").inner_text(), "New draft")
+
+        # Inline rename in the top bar.
+        page.locator("#pipe-name").fill("Portrait Polish")
+        page.keyboard.press("Tab")
+        click("Publish")
+        page.get_by_text("Published in image", exact=True).wait_for()
+        self.assertEqual(page.locator("#pipe-status-pill").inner_text(), "Published")
+
+        # Make an unpublished change -> status pill turns Unpublished changes.
+        editor.locator(".pipe-card strong", has_text="Edit instruction").click()
+        editor.locator(".pipe-inspect").get_by_label("Default").fill("Very crisp portrait")
+        page.keyboard.press("Tab")
+        self.assertEqual(page.locator("#pipe-status-pill").inner_text(), "Unpublished changes")
+        click("Save draft")
+        page.get_by_text("Saved draft", exact=True).wait_for()
+        editor.get_by_role("button", name="‹ Library").click()
+
+        # Library shows kind badge, status, Unpublished changes badge, and step chain.
+        lib_row = editor.locator(".pipe-lib-row", has_text="Portrait Polish")
+        lib_row.locator(".pipe-badge-kind", has_text="Image").wait_for()
+        lib_row.locator(".pipe-status-pill.is-dirty", has_text="Unpublished changes").wait_for()
+        lib_row.locator(".pipe-chain", has_text="AI Edit → Upscale").wait_for()
+        click("Back to Studio")
+
+        # Runner shows Edit pipeline button that opens the exact same pipeline.
+        page.click('.mode-tab[data-mode="image"]')
+        page.select_option("#task", label="Portrait Polish")
+        form = page.locator("#pipeline-form")
+        form.locator(".pipe-chain", has_text="AI Edit → Upscale").wait_for()
+        form.get_by_role("button", name="Edit pipeline").click()
+        page.wait_for_function("$('pipeline-editor').open && $('pipe-name').value === 'Portrait Polish'")
+        click("Publish")
+        page.get_by_text("Published in image", exact=True).wait_for()
+        self.assertEqual(page.locator("#pipe-status-pill").inner_text(), "Published")
+        click("Close")
+
+        # Open View pipeline from Queue -> opens as (copy) with Edit original button; Edit original updates in place.
+        rec = self.service.pipelines.library()[0]
+        page.route("**/api/pipelines/jcopy1", lambda route: route.fulfill(json=dict(
+            id=rec["id"],
+            name="Portrait Polish",
+            description="",
+            nodes=rec["published"]["nodes"],
+        )))
+        self.service.publish({"type": "job", "job": dict(
+            id="jcopy1", pipeline_id=rec["id"], task_name="Portrait Polish",
+            status="done", status_text="Done", progress=100, attempt=1, created_at=1,
+        )})
+        page.locator(".job-card", has_text="Portrait Polish").get_by_role("button", name="View pipeline").click()
+        page.wait_for_function("$('pipeline-editor').open && $('pipe-name').value === 'Portrait Polish (copy)'")
+        self.assertEqual(page.locator("#pipe-status-pill").inner_text(), "Run snapshot (copy)")
+        editor.get_by_role("button", name="Edit original").click()
+        page.wait_for_function("$('pipe-name').value === 'Portrait Polish' && $('pipe-status-pill').textContent === 'Published'")
+        click("Publish")
+        page.get_by_text("Published in image", exact=True).wait_for()
+        self.assertEqual(len(self.service.pipelines.library()), 1)
+        self.assertFalse(self.errors)
+
     def test_download_sizes(self):
         page = self.page
         page.evaluate("""() => {

@@ -1,7 +1,7 @@
 {
   "name": "Studio Dev",
   "author": "WanGP_QOL",
-  "version": "0.65.0",
+  "version": "0.66.0",
   "description": "Task-first media generator for video, image, audio, speech, and 3D with a gallery-first workspace, smart model filtering, and a 3-tier settings engine.",
   "type": "app",
   "date": "2026-12-19",
