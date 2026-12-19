@@ -91,13 +91,29 @@
 .pipe-field:has(input[type=checkbox]) {flex-direction:row-reverse;justify-content:flex-end;align-items:center}
 .pipe-prop,.pipe-inspect details {padding:10px 0;border-top:1px solid var(--border);margin:8px 0}
 .pipe-inspect summary {cursor:pointer;font-weight:600}
-.pipe-image {border:1px dashed var(--muted);padding:8px;border-radius:8px}
+.pipe-image {border:1px dashed var(--muted);padding:8px;border-radius:8px;display:flex;flex-direction:column;gap:6px}
+.pipe-image-tools {display:flex;align-items:flex-end;gap:6px;flex-wrap:wrap}
+.pipe-image-tools .pipe-browse {cursor:pointer;display:inline-flex;align-items:center;padding:6px 10px}
+.pipe-image-tools .pipe-hist-field {flex:1 1 120px;margin:0}
+.pipe-image-tools .pipe-clear-btn {padding:6px 9px}
+.pipe-lib-group {margin-top:8px}
+.pipe-lib-group h4,.pipe-section-head {font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:10px 0 4px}
+.pipe-seed-row {display:flex;align-items:center;gap:6px}
+.pipe-seed-row input {flex:1;min-width:0}
+.pipe-seed-btn {flex:none;padding:6px 9px}
+.pipe-mention-chips {display:flex;flex-wrap:wrap;gap:4px;margin:4px 0}
+.pipe-mention-chip {font-size:11px;padding:2px 7px}
+#pipe-issues {position:relative;display:flex;align-items:center}
+.pipe-issues-pop summary {cursor:pointer;font-size:12px;font-weight:600;color:var(--warn,#eab308);list-style:none}
+.pipe-issues-pop ul {list-style:none;margin:6px 0 0;padding:6px;border:1px solid var(--border);border-radius:8px;background:var(--panel);box-shadow:0 8px 24px #0004;display:flex;flex-direction:column;gap:4px;max-height:140px;overflow:auto;min-width:220px}
+.pipe-issue-link {width:100%;text-align:left;font-size:12px;white-space:normal}
 @media(max-width:900px){
   #pipeline-editor .pipe-library input {width:115px}
   #pipeline-editor .pipe-library button {white-space:nowrap}
   .pipe-work{grid-template-columns:minmax(0,1fr) 260px;grid-template-rows:auto minmax(0,1fr)}
   .pipe-library{grid-column:1/-1;display:flex;gap:6px;align-items:center}
-  .pipe-library h3{display:none}
+  .pipe-library h3,.pipe-lib-group h4{display:none}
+  .pipe-lib-group{display:contents}
   .pipe-library button,.pipe-library input{flex:none;width:auto;max-width:145px}
   .pipe-bar{gap:4px;padding:6px}
   .topbar-right{flex-wrap:wrap}

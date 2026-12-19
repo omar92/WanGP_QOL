@@ -303,10 +303,10 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     to.push(graph);graph=from.pop();selected=null;connected='';
     const nameInput=$('pipe-name');
     if (nameInput && nameInput.value!==graph.name) nameInput.value=graph.name;
-    message(dirty()?'Unsaved':'Saved'); draw();inspect();updateStatusPill();
+    message(dirty()?'Unsaved':'Saved'); draw();inspect();updateStatusPill();renderIssues();
   }
   function change(fn, redraw=true) {
-    snapshot();fn();draw();if(redraw)inspect();updateStatusPill();
+    snapshot();fn();draw();if(redraw)inspect();updateStatusPill();renderIssues();
   }
   async function save(action) {
     const before=JSON.stringify(graph);
@@ -335,7 +335,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
         progress();
       }).catch(()=>{ /* Old jobs may no longer have a snapshot. */ });
     }
-    dialog.innerHTML='<div class="pipe-bar"></div><div class="pipe-work"><aside class="pipe-library"></aside><section class="pipe-stage"><div class="pipe-canvas"></div></section><aside class="pipe-inspect"></aside></div><div class="pipe-foot"><span id="pipe-message" role="status"></span><div id="pipe-progress"></div></div>';
+    dialog.innerHTML='<div class="pipe-bar"></div><div class="pipe-work"><aside class="pipe-library"></aside><section class="pipe-stage"><div class="pipe-canvas"></div></section><aside class="pipe-inspect"></aside></div><div class="pipe-foot"><span id="pipe-message" role="status"></span><div id="pipe-issues"></div><div id="pipe-progress"></div></div>';
     const bar=dialog.querySelector('.pipe-bar'), lib=dialog.querySelector('.pipe-library');
     stage=dialog.querySelector('.pipe-stage');canvas=stage.firstChild;inspector=dialog.querySelector('.pipe-inspect');
     inspector.onchange=null;
@@ -367,12 +367,33 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     button(bar,'Close',close);
     title(lib,'Add node');
     const search=el('input',lib);search.placeholder='Find a node';search.type='search';
-    for (const [key,label] of Object.entries(names)) {
-      const b=button(lib,label,()=>add(key));
-      b.draggable=true;
-      b.ondragstart=e=>e.dataTransfer.setData('application/x-pipeline-node',key);
+    const libGroups=[
+      ['Inputs',['input.image','input.text','input.size','input.seed']],
+      ['Processing',['t2i','i2i','ai_edit','t2v','i2v','upscale']],
+      ['Utilities',['combine','fixed.image','fixed.text','fixed.size','fixed.seed']],
+      ['Outputs',['out.image','out.video']],
+    ];
+    for (const [heading,keys] of libGroups) {
+      const grp=el('div',lib,null,'pipe-lib-group');
+      el('h4',grp,heading);
+      for (const key of keys) {
+        const b=button(grp,names[key],()=>add(key));
+        b.draggable=true;
+        b.ondragstart=e=>e.dataTransfer.setData('application/x-pipeline-node',key);
+      }
     }
-    search.oninput=()=>lib.querySelectorAll('button').forEach(b=>b.hidden=!b.textContent.toLowerCase().includes(search.value.toLowerCase()));
+    search.oninput=()=>{
+      const q=search.value.toLowerCase();
+      lib.querySelectorAll('.pipe-lib-group').forEach(grp=>{
+        let any=false;
+        grp.querySelectorAll('button').forEach(b=>{
+          const hide=!b.textContent.toLowerCase().includes(q);
+          b.hidden=hide;
+          if(!hide)any=true;
+        });
+        grp.hidden=!any;
+      });
+    };
     stage.ondragover=e=>e.preventDefault();
     stage.ondrop=e=>{
       e.preventDefault();const t=e.dataTransfer.getData('application/x-pipeline-node');
@@ -513,6 +534,64 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     if(n.type==='combine')return 'utility';
     return 'process';
   }
+  function validateDraft(g){
+    const issues=[];
+    const outputs=g.nodes.filter(n=>n.type.startsWith('out.'));
+    if(!outputs.length)issues.push({nodeId:null,text:'Connect one Image Output or Video Output.'});
+    else if(outputs.length>1)issues.push({nodeId:outputs[1].id,text:'Keep only one Output node.'});
+    const active=outputs.length===1?reachable(g):g.nodes;
+    for(const n of active){
+      const t=n.type,l=n.local||{};
+      if(['t2i','i2i','ai_edit','t2v','i2v'].includes(t)){
+        const m=modelOf(n);
+        if(!m)issues.push({nodeId:n.id,text:n.label+' — choose a model.'});
+        else {
+          const cap=t==='i2v'?'start_frame':t==='i2i'?'image_edit':t==='ai_edit'?'ai_edit':'text';
+          const want=t.endsWith('v')?'video':'image';
+          if(m.media_type!==want||!m.capabilities?.[cap])issues.push({nodeId:n.id,text:n.label+' — incompatible model.'});
+        }
+        if(t==='ai_edit'){
+          if(!n.links.prompt&&!String(l.prompt||'').trim())issues.push({nodeId:n.id,text:n.label+' — describe the change.'});
+          for(let i=0;i<(n.refs||0);i++)if(!n.links['ref'+i])issues.push({nodeId:n.id,text:n.label+' — connect or remove reference '+(i+1)+'.'});
+        }
+        if(['i2i','ai_edit','i2v'].includes(t)){
+          const slot=t==='i2v'?'image_start':'image_guide';
+          if(!n.links[slot]&&!l[slot])issues.push({nodeId:n.id,text:n.label+' — connect a source image.'});
+        }
+      }else if(t==='upscale'){
+        if(!l.process_id)issues.push({nodeId:n.id,text:n.label+' — choose an enlargement method.'});
+        if(!n.links.media)issues.push({nodeId:n.id,text:n.label+' — connect an image or video.'});
+      }else if(t==='fixed.image'&&!l.value){
+        issues.push({nodeId:n.id,text:n.label+' — choose a fixed image.'});
+      }
+    }
+    return issues;
+  }
+  function renderIssues(){
+    const host=$('pipe-issues');
+    if(!host||!graph)return;
+    host.replaceChildren();
+    const issues=validateDraft(graph);
+    if(!issues.length){
+      el('span',host,'Ready to publish','pipe-status-pill is-enabled');
+      return;
+    }
+    const det=el('details',host,null,'pipe-issues-pop');
+    el('summary',det,issues.length===1?'1 issue':issues.length+' issues');
+    const list=el('ul',det);
+    for(const item of issues){
+      const li=el('li',list);
+      const b=button(li,item.text,()=>{
+        det.open=false;
+        if(!item.nodeId)return;
+        const n=node(item.nodeId);if(!n)return;
+        selected=n.id;
+        pan=[stage.clientWidth/2-(n.x+103)*zoom,stage.clientHeight/2-(n.y+90)*zoom];
+        transform();draw();inspect();
+      },'pipe-issue-link');
+      b.dataset.nodeId=item.nodeId||'';
+    }
+  }
   function draw() {
     canvas.replaceChildren();
     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
@@ -563,7 +642,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       }
       el('small',card,'','pipe-state');
     }
-    lines();progress();
+    lines();progress();renderIssues();
   }
   function offsetY(nodeEl,stop){
     let y=nodeEl.offsetHeight/2;
@@ -619,7 +698,14 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       const zone=el('div',box,null,'pipe-image');
       el('strong',zone,label);
       const preview=el('img',zone);
-      const render=v=>{preview.hidden=!v;if(v)preview.src=mediaUrl(v);};
+      const tools=el('div',zone,null,'pipe-image-tools');
+      const browse=el('label',tools,'Upload','small-btn pipe-browse');
+      const picker=el('input',browse);picker.type='file';picker.accept='image/*';picker.hidden=true;
+      const hist=field(tools,'From History','',v=>set(v),[['','Choose image…'],...state.gallery.filter(m=>m.kind==='image').map(m=>[m.path,m.name])]);
+      hist.parentElement.classList.add('pipe-hist-field');
+      const clearBtn=button(tools,'×',()=>set(''),'small-btn pipe-clear-btn');
+      clearBtn.title='Clear image';clearBtn.setAttribute('aria-label','Clear image');
+      const render=v=>{preview.hidden=!v;clearBtn.hidden=!v;if(v)preview.src=mediaUrl(v);};
       render(value);
       const set=v=>{update(v);render(v);};
       const upload=async file=>{
@@ -627,7 +713,6 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
         const body=new FormData();body.append('file',file);
         set((await api('api/upload',{method:'POST',body})).path);
       };
-      const picker=el('input',zone);picker.type='file';picker.accept='image/*';
       picker.onchange=()=>upload(picker.files[0]).catch(report);
       zone.tabIndex=0;
       zone.ondragover=e=>e.preventDefault();
@@ -640,9 +725,21 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
         }else upload(e.dataTransfer.files[0]).catch(report);
       };
       zone.onpaste=e=>{if(e.clipboardData.files.length){e.preventDefault();e.stopPropagation();upload(e.clipboardData.files[0]).catch(report);}};
-      field(zone,'From History','',v=>set(v),[['','Choose image…'],...state.gallery.filter(m=>m.kind==='image').map(m=>[m.path,m.name])]);
-      button(zone,'Clear',()=>set(''));
-    } else field(box,label,value,update,type==='seed'?'number':'textarea');
+    } else if(type==='seed') {
+      const wrap=el('label',box,null,'pipe-field');
+      el('span',wrap,label);
+      const seedRow=el('div',wrap,null,'pipe-seed-row');
+      const input=el('input',seedRow);input.type='number';input.value=value??-1;
+      input.onchange=()=>{try{update(Number(input.value));}catch(err){report(err);}};
+      const dice=button(seedRow,'🎲',()=>{
+        const cur=Number(input.value);
+        const next=cur===-1?Math.floor(Math.random()*2147483647):-1;
+        input.value=String(next);
+        update(next);
+      },'small-btn pipe-seed-btn');
+      dice.title='Toggle random (-1) / fixed seed';
+      dice.setAttribute('aria-label','Randomize seed');
+    } else field(box,label,value,update,'textarea');
   }
   function property(n,port,type) {
     const box=el('div',inspector,null,'pipe-prop'),label=portLabel(port);
@@ -659,6 +756,21 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     }
     if(!types.includes(type)||port==='media')return;
     if(!port.startsWith('ref'))valueField(box,type,'Local '+label,obj[k],v=>change(()=>obj[k]=v,false));
+    if(port==='prompt'&&(['ai_edit','i2i','i2v'].includes(n.type))&&(n.type==='ai_edit'||(n.refs||0)>0)){
+      const count=n.type==='ai_edit'?1+(n.refs||0):(n.refs||0);
+      const chips=el('div',box,null,'pipe-mention-chips');
+      const area=box.querySelector('textarea');
+      for(let i=1;i<=count;i++){
+        const token='@Image'+i;
+        button(chips,token,()=>{
+          if(!area)return;
+          const sep=area.value&&!/\s$/.test(area.value)?' ':'';
+          area.value=area.value+sep+token;
+          area.dispatchEvent(new Event('change'));
+          area.focus();
+        },'small-btn pipe-mention-chip');
+      }
+    }
     const actions=row(box);
     for(const exposed of [true,false])button(actions,exposed?'Expose to Studio':'Create fixed value',()=>{
       change(()=>{
@@ -807,6 +919,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
         change(()=>n.local.parameters[f.dataset.paramName]=v,false);
       };
     }else if(!n.type.includes('.')){
+      el('h4',inspector,'Model & Options','pipe-section-head');
       const models=compatible(n.type);
       const picker=field(inspector,'Model',n.local.model_type,v=>change(()=>{
         if(v===n.local.model_type)return;
@@ -838,6 +951,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
         button(inspector,'Add reference',()=>change(()=>n.refs=(n.refs||0)+1)).disabled=(n.refs||0)>=maxRefs;
       if(n.refs)button(inspector,'Remove last reference',()=>change(()=>delete n.links['ref'+(--n.refs)]));
     }
+    if(Object.keys(ports(n)).length)el('h4',inspector,'Inputs & Wiring','pipe-section-head');
     for(const [port,type] of Object.entries(ports(n)))property(n,port,type);
     for(const port in n.links)if(!ports(n)[port])button(inspector,'Remove incompatible '+port,()=>connect(n,port,''));
   }

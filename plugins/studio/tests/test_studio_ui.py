@@ -537,6 +537,73 @@ class StudioBrowserTests(TestCase):
         page.wait_for_function("!$('pipeline-editor').open")
         self.assertFalse(self.errors)
 
+    def test_pipeline_phase_c_library_validation_and_inspector(self):
+        page = self.page
+        self.service.list_postprocesses = lambda: dict(video=[], image=[])
+        editor = page.locator("#pipeline-editor")
+
+        page.click("#pipelines")
+        editor.locator(".pipe-starter").first.wait_for()
+        editor.locator(".pipe-starter").nth(0).click()
+        editor.locator(".pipe-lib-group").first.wait_for()
+
+        # 1. Grouped library (4 groups) + search hides empty groups.
+        self.assertEqual(editor.locator(".pipe-lib-group").count(), 4)
+        editor.locator(".pipe-library input[type='search']").fill("AI Edit")
+        self.assertEqual(editor.locator(".pipe-lib-group:visible").count(), 1)
+        editor.locator(".pipe-library input[type='search']").fill("")
+        self.assertEqual(editor.locator(".pipe-lib-group:visible").count(), 4)
+
+        # 2. Live validation: blank canvas shows missing output issue; adding AI Edit + Image Output shows source/prompt issues.
+        issues = page.locator("#pipe-issues")
+        issues.locator("summary", has_text="1 issue").click()
+        issues.get_by_role("button", name="Connect one Image Output or Video Output.").wait_for()
+        editor.locator(".pipe-library").get_by_role("button", name="Image Output", exact=True).click()
+        editor.locator(".pipe-library").get_by_role("button", name="AI Edit", exact=True).click()
+        editor.locator(".pipe-card strong", has_text="Image Output").click()
+        editor.locator(".pipe-inspect [data-port='media']").select_option(label="AI Edit")
+
+        # Click an issue in #pipe-issues to jump to the AI Edit node.
+        issues.locator("summary").click()
+        issues.locator(".pipe-issue-link", has_text="describe the change").click()
+        editor.locator(".pipe-inspect h4", has_text="Model & Options").wait_for()
+        editor.locator(".pipe-inspect h4", has_text="Inputs & Wiring").wait_for()
+
+        # 3. @Image1 / @Image2 chips on AI Edit append to Local Prompt.
+        editor.locator(".pipe-inspect").get_by_role("button", name="Add reference").click()
+        editor.locator(".pipe-mention-chip", has_text="@Image1").click()
+        editor.locator(".pipe-mention-chip", has_text="@Image2").click()
+        prompt_val = editor.locator(".pipe-prop", has_text="Local Prompt").locator("textarea").input_value()
+        self.assertEqual(prompt_val, "@Image1 @Image2")
+
+        # 4. Seed randomize toggle button flips -1 -> fixed integer -> -1.
+        seed_input = editor.locator(".pipe-seed-row input")
+        self.assertEqual(seed_input.input_value(), "-1")
+        editor.locator(".pipe-seed-btn").click()
+        self.assertGreaterEqual(int(seed_input.input_value()), 0)
+        editor.locator(".pipe-seed-btn").click()
+        self.assertEqual(seed_input.input_value(), "-1")
+
+        # Fix remaining issues (remove extra ref, add & connect Image Input) -> Ready to publish.
+        editor.locator(".pipe-inspect").get_by_role("button", name="Remove last reference").click()
+        editor.locator(".pipe-library").get_by_role("button", name="Image Input", exact=True).click()
+        editor.locator(".pipe-card strong", has_text="AI Edit").click()
+        editor.locator(".pipe-inspect [data-port='image_guide']").select_option(label="Image Input")
+        issues.get_by_text("Ready to publish", exact=True).wait_for()
+
+        # 5. Narrow 420x850 embedded + light theme zero horizontal overflow.
+        page.on("dialog", lambda d: d.accept())
+        page.goto(page.url + "?embedded=1")
+        page.set_viewport_size(dict(width=420, height=850))
+        page.click("#theme-toggle")
+        page.click("#pipelines")
+        editor.locator(".pipe-starter").first.wait_for()
+        editor.locator(".pipe-starter").nth(4).click()
+        editor.locator(".pipe-card strong", has_text="AI Edit").click()
+        editor.locator(".pipe-inspect h4", has_text="Model & Options").wait_for()
+        self.assertTrue(editor.evaluate("e => e.scrollWidth <= e.clientWidth + 1"))
+        self.assertFalse(self.errors)
+
     def test_download_sizes(self):
         page = self.page
         page.evaluate("""() => {

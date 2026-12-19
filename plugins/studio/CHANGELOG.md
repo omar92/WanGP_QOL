@@ -4,6 +4,16 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.68.0 (2026-12-19)
+
+### Pipelines UI/UX — Phase C: Grouped Library, Live Validation & Inspector Polish
+
+- Grouped the node library into **Inputs**, **Processing**, **Utilities**, and **Outputs** sections (with search hiding empty groups and `display: contents` keeping narrow layouts compact).
+- Added live `validateDraft()` status in the editor footer (`#pipe-issues`): shows `Ready to publish` or an expandable issue list where clicking an issue selects and centers the affected node.
+- Added Inspector section headings (**Model & Options**, **Inputs & Wiring**), a **🎲** random/fixed seed toggle on seed inputs, and clickable `@Image1`..`@ImageN` mention chips above the Local Prompt textarea when references are available on **AI Edit**, **Image to Image**, and **Image to Video** nodes.
+- Polished the `.pipe-image` input card with a compact toolbar (styled **Upload** button, **From History** picker, and inline `×` clear button hidden when empty).
+- Added Playwright regression `test_pipeline_phase_c_library_validation_and_inspector` (including narrow `420x850` embedded + light theme zero-overflow check).
+
 ## v0.67.0 (2026-12-19)
 
 ### Pipelines UI/UX — Phase B: Canvas & Wiring Ergonomics
