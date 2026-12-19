@@ -34,6 +34,7 @@ Update the relevant row when work starts, pauses or finishes. Use **Planned**, *
 
 | Phase | User outcome | Status | Version | Verification or remaining work |
 |---|---|---|---|---|
+| [Pipelines Phase 1](PIPELINES-ROADMAP.md) | Publish reusable image and video tasks with custom inputs and standard upscaling | Planned | — | [Milestones and acceptance checks](PIPELINES-ROADMAP.md#development-tracker) · Design only, implementation pending |
 | Lip Reading Phase 7A | Multi-speaker workspace, multi-lane timeline, safe reanalysis & multi-voice dubbing | In review | 0.62.0 | [Phase 7A changelog](CHANGELOG.md#v0620-2026-12-18) · Unit, API, Playwright multi-speaker/dubbing regressions, real CUDA two-speaker recognition on `.lipread/conversation.mp4`, and real two-voice `zonos3_mini` overlapping dubbing passed; manual anchors & tracking across scene cuts remain user-guided |
 | Lip Reading Phase 6 | Recognition accuracy research, audit & baseline benchmarking (implementation deferred) | Deferred | - | [Phase 6 research & baseline audit](PHASE-6-RESEARCH.md) · Deferred in favor of Phase 7A multi-speaker fun workflow |
 | Lip Reading Phase 5 | Automatic phrase segmentation, interactive subtitle lane, zoom & editing | In review | 0.61.4 | [Transactional timestamps & blur-safe DOM](CHANGELOG.md#v0614-2026-12-18) · [Same-face ghost dedup](CHANGELOG.md#v0613-2026-12-18) · [Phase 5 UI bug fixes](CHANGELOG.md#v0612-2026-12-18) · Transactional timestamp rollback (`Escape`/invalid blur preserves `words` + badge), non-destructive `moveRowNode` reordering preserving first-click Remove/Play/control targets |
@@ -440,7 +441,7 @@ Consider poster selection, safe zones, advanced formats, fast keyframe trim, col
 
 ## What stays out of the default experience
 
-- No full timeline editor, node editor, manual AI processing order or elaborate lineage graph.
+- Keep the full timeline, manual AI processing order and elaborate lineage graphs out of the default experience. The optional [Pipeline Editor](PIPELINES-ROADMAP.md) lives in a separate workspace. Published pipelines appear as ordinary Studio tasks.
 - Defer tracking, keyframed reframing, video matting, masked video edits and stabilization until a verified model and a recurring use case justify them.
 - Keep professional encoding controls, detailed mesh inspection and advanced transitions out of the main workflow. Evaluate them individually.
 - Avoid duplicate tools. Extend presets before adding workflow templates. Add runtime estimates only when enough comparable local job measurements exist.
