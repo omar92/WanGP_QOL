@@ -664,6 +664,40 @@ class StudioBrowserTests(TestCase):
         self.assertEqual(self.session.submit_media_postprocessing.call_count, 1)
         self.assertFalse(self.errors)
 
+    def test_pipeline_preview_and_group_controls(self):
+        page = self.page
+        self.service.list_postprocesses = lambda: dict(video=[], image=[])
+        editor = page.locator("#pipeline-editor")
+        page.click("#pipelines")
+        editor.locator(".pipe-starter").first.click()
+        lib = editor.locator(".pipe-library")
+        panel = editor.locator(".pipe-inspect")
+        lib.get_by_role("button", name="Text Input", exact=True).click()
+        panel.get_by_label("Section", exact=True).fill("Creative controls")
+        page.keyboard.press("Tab")
+        panel.get_by_label("Show when enabled").wait_for()
+        lib.get_by_role("button", name="Text to Image", exact=True).click()
+        panel.get_by_label("Group", exact=True).fill("Artwork")
+        page.keyboard.press("Tab")
+        editor.locator(".pipe-group-tag", has_text="Artwork").wait_for()
+        self.assertTrue(panel.get_by_role("button", name="Force regenerate").is_disabled())
+        panel.locator(".pipe-prop", has_text="Local Prompt").locator("textarea").fill("Forest")
+        page.keyboard.press("Tab")
+        root = self.service.outputs_dir()
+        def submit(settings, callbacks):
+            out = root / (settings["output_filename"] + ".png")
+            Image.new("RGB", (64, 64)).save(out)
+            return SimpleNamespace(result=lambda: SimpleNamespace(success=True, generated_files=[str(out)]))
+        self.session.submit_task.side_effect = submit
+        panel.get_by_role("button", name="Run up to here").click()
+        with page.expect_response("**/api/pipelines") as response:
+            panel.get_by_role("button", name="Run preview").click()
+        self.assertTrue(response.value.request.post_data_json["until"])
+        editor.locator(".pipe-state", has_text="Completed").wait_for()
+        self.assertEqual(self.session.submit_task.call_args.args[0]["prompt"], "Forest")
+        self.assertFalse(list(root.glob("Pipeline_*")))
+        self.assertFalse(self.errors)
+
     def test_pipeline_phase2c_inputs_and_import_export(self):
         page = self.page
         self.service.list_postprocesses = lambda: dict(video=[], image=[])

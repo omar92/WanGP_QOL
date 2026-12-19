@@ -4,6 +4,16 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.73.0 (2026-12-19)
+
+### Studio Pipelines stabilization and Phase 3
+
+- Shared soundtrack preparation with Studio, including download and source checks, processor lookup, automatic mix selection and negative prompt support. Image outpainting now prepares masks on execution and uses Studio’s compositing job for reference editors.
+- Resolve Combine Text after upstream processing. Bypassed image operations can use a local source. Preserve sidecars on bypass.
+- Validate bundled imports before writing, roll back new records on failure, and keep all imported tasks as drafts. Omit nested local images and covers from shared graphs. Track child publication revisions and surface updates in the Inspector.
+- Added draft previews through a selected node, forced regeneration, draggable named groups, expandable child progress, step timings, library thumbnails and conditional form sections.
+- Added backend and browser regression cases for bundle handling, prompt composition, soundtrack routing, grouping, previews and forced execution. Manual verification pending at Omar’s request.
+
 ## v0.72.0 (2026-12-19)
 
 ### Pipelines Phase 2D — Nested Sub-pipeline Nodes

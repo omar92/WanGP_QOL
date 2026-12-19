@@ -1,23 +1,44 @@
 # WanGP Studio
 
-**The task-first workspace for WanGP.** Stop hunting through model lists and settings pages: choose what you want to make, drop your media, and Studio shows only the models and controls that actually fit. Generation, editing, post-processing and history live in one fast workspace, powered by WanGP's native models and processors.
+### The easy way to use Wan2GP — start from what you want to make, not from a model list.
 
-![Studio workspace with composer, preview, history and inspector](screenshot.png)
+Studio is a task-first workspace for [WanGP](https://github.com/deepbeepmeep/Wan2GP). Pick **Video, Image, Audio, Speech or 3D**, choose a plain-language task like *Animate an image* or *Edit with references*, drop your media, and Studio shows only the models and controls that actually fit — with honest install status and download sizes before you commit. Same WanGP engine, same models and LoRAs you already have; a workflow built around finishing the shot: **make it, fix it, enhance it, compare it, export it — without leaving the workspace.**
+
+![WanGP Studio composer: task picker, prompt, preview and model settings in one workspace](docs/screenshots/studio-composer.png)
+
+**Install in one minute:** in WanGP's Plugin Manager choose **Add from GitHub URL**, enter `https://github.com/omar92/WanGP-Studio`, enable **Studio** and restart WanGP. That's it — your installed models and LoRAs are picked up automatically. Details in [Setup](#setup).
+
+## ✨ New: Studio Pipelines — build your own tasks
+
+Ever wished WanGP had *your* button? **Pipelines** let you chain whole Studio tasks together in a friendly node editor — no ComfyUI-style model plumbing, each node is a complete task you already know.
+
+![Pipeline editor: Text to Image, Animate and Upscale nodes wired together with an Inspector](docs/screenshots/pipeline-editor.png)
+
+- **Build once, use like a task.** Wire Text to Image → Animate → Upscale, publish, and your pipeline appears in Studio's task picker with only the inputs you chose to expose. Next time it's one form and one Generate button.
+- **Ask or fix every value.** *Ask for image / text / size / seed* inputs become the pipeline's Studio form (name them: *Portrait*, *Motion*, *Reference 1*…). *Fixed* values stay baked in and can feed several steps at once — change once, changed everywhere. **Combine Text** merges your fixed instructions ("keep the same face, colors and pose") with whatever the user types.
+- **A real Inspector per step.** Click any node to set its model, preset, LoRAs and advanced settings. Connect a wire and it overrides the Inspector value; disconnect and your local value comes back.
+- **Unchanged steps are never re-run.** Same inputs, same settings, same seed → the stored result is reused instantly and labelled **Reused**. Change only the motion text and only the animation and upscale redo their work.
+- **Start from a recipe, not a blank canvas.** *Animate a generated image*, *Restore and animate a portrait*, *Edit and enlarge an image*, *Generate a larger image* — or start blank and add nodes from the grouped library.
+- **Watch it work.** Step previews appear on the canvas as each node finishes, and if a step fails, **Retry from failed step** keeps the finished work instead of starting over.
+- **More nodes as you grow:** AI Edit with ordered `@Image1` references, AI Upscale, Frame Interpolation, Remove Background, Character Swap, Style Transfer, Outpaint, Add Soundtrack, Prompt Enhancer, Grab Frame — plus choice/number/toggle inputs, node bypass, reusable sub-pipelines, and JSON export/import to share workflows.
+
+![Pipelines library with starter recipes and your saved pipelines](docs/screenshots/pipelines-library.png)
 
 ## Why Studio over the main WanGP UI?
 
-- **Start from the task, not the model.** Video, Image, Audio, Speech or 3D, then a plain-language task like *Animate an image*, *Edit with references* or *Create audio for video*. The model picker filters to compatible models, recommends picks for the task, and tells you what is installed, partially installed, or **Download needed — with the download size** before you commit.
-- **Everything continues from your result.** Every preview and History item has consistent grouped action bars: **Animate / Extend, Edit, Enhance / Tools, Use in / Frames, Load settings, More, Details**. Upscale, interpolate, crop, outpaint, generate audio for a video, or turn a frame into a new shot without re-uploading anything.
-- **References that just work.** Drag from History, disk or clipboard; drop media on the wrong task and Studio switches to the right one. Use `@Image1`, `@Image2` mentions in your prompt to point at exact references, with Enhance that understands them.
-- **Music for non-musicians.** Pick a recipe card (Calm piano, Egyptian pop, Game boss battle…), tap mood/tempo/vocal chips, or describe the song in one sentence and let Enhance write structured lyrics and style. Lyrics section buttons, duration shortcuts and model-correct controls included.
-- **Sound for your videos.** **Create audio for video** (or **Tools ▾ → Generate audio** in Preview/Lightbox, **Enhance → Generate audio** in History) uses MMAudio for synchronized sound effects and ambience, or PrismAudio for a soundtrack, matched to your video's timing, with mix/replace, volume, preview and save as video or audio.
-- **A real editor, not a form.** Unified image/video crop, resize and trim with aspect presets, frame stepping, shortcuts and live rotate/flip; aligned A/B comparison with linked playback, wipe slider, difference overlay and inspection lens; export verified shareable copies.
-- **Never lose work.** Queue with progress, cancel, retry and edit-settings recovery; History with search, favorites, lineage and **Load settings / Load with new seed / Load prompt + seed**; details that show LoRAs, negative prompt, steps, guidance and reference thumbnails.
-- **Honest controls.** Names say what actually happens. Model-specific settings follow WanGP's own declarations, fixed values are shown as readouts, and Studio warns before any model download. No silent downloads, no silent truncation.
+- **Start from the task, not the model.** The model picker filters to compatible models, recommends picks for the task, and tells you what is installed or **Download needed — with the download size** before you commit. No silent downloads, ever.
+- **Everything continues from your result.** Every preview and History item carries the same grouped actions: **Animate / Extend, Edit, Enhance / Tools, Use in / Frames, Load settings, More, Details**. Upscale, interpolate, crop, outpaint, add audio, or turn a frame into a new shot without re-uploading anything.
+- **References that just work.** Drag from History, disk or clipboard; drop media on the wrong task and Studio switches to the right one. Point at exact references with `@Image1`, `@Image2` mentions in your prompt — prompt Enhance understands them too.
+- **Enhance quality at the same size.** Realistic / Animation / CGI preset cards with a Strength slider clean up soft, noisy or haloed results without upscaling — plus a full upscale toolbox (AI and classic processors) with plain guidance on which is fast, which is best, and what each is good for.
+- **Music for non-musicians.** Pick a recipe card (Calm piano, Egyptian pop, Game boss battle…), tap mood/tempo/vocal chips, or describe the song in one sentence and let Enhance write structured lyrics and style.
+- **Sound for your videos.** Synchronized sound effects and ambience (MMAudio) or a generated soundtrack (PrismAudio), matched to your video's timing, with mix/replace, volume, preview and export.
+- **A real editor, not a form.** Unified crop/resize/trim with aspect presets and frame stepping; aligned A/B comparison with wipe slider and difference overlay; masks and canvas extension; verified shareable exports.
+- **Never lose work.** Queue with progress, cancel, retry and edit-settings recovery; History with search, favorites and lineage; **Load settings** reopens exactly what made a result — prompt, model, LoRAs, seed and references.
+- **Honest controls.** Names say what actually happens. Model-specific settings follow WanGP's own declarations, fixed values show as readouts, and nothing is silently truncated or downloaded.
 
-> If you already use WanGP, Studio is the same engine with a workflow built around finishing a shot: make it, fix it, enhance it, compare it, export it — without leaving the workspace.
+> If you already use WanGP, Studio is the same engine with the friction removed. If WanGP's main UI ever made you hunt through settings pages, Studio is the workspace you were looking for.
 
-[Setup](#setup) · [Quick start](#quick-start) · [Inputs](#adding-media) · [Tasks](#media-modes--tasks) · [Gallery tools](#preview--lightbox-action-bars) · [Presets](#models-and-presets) · [Shortcuts](#shortcuts) · [Troubleshooting](#troubleshooting) · [API](#api-reference) · [Tests](#running-tests) | [Roadmap](ROADMAP.md#development-tracker)
+[Setup](#setup) · [Quick start](#quick-start) · [Pipelines](#studio-pipelines) · [Inputs](#adding-media) · [Tasks](#media-modes--tasks) · [Gallery tools](#preview--lightbox-action-bars) · [Presets](#models-and-presets) · [Shortcuts](#shortcuts) · [Troubleshooting](#troubleshooting) · [API](#api-reference) · [Tests](#running-tests) | [Roadmap](ROADMAP.md#development-tracker)
 
 ## Setup
 
@@ -48,6 +69,20 @@ Studio uses WanGP’s runtime dependencies. Individual models, LoRAs and process
 | Repeat a result, change the seed or recover references | [Reuse, lineage and recovery](#reuse-lineage-and-recovery) |
 
 ## Studio Pipelines
+
+### Editing and previewing steps
+
+- Select a processing node and choose **Run up to here**. Fill in the upstream inputs and choose **Run preview**. Results appear on the canvas, including Prompt Enhancer text. This draft action does not publish a result to History. It also works before attaching an output.
+- **Force regenerate** opens a full draft run. Confirm with **Regenerate and run**. It ignores the selected node’s last result once. A selected sub-pipeline regenerates its active steps. Other nodes use normal reuse rules. Use fixed seeds for repeatable upstream inputs. Disabled steps still pass through.
+- Enter the same **Group** name on several nodes. Drag one to move the group or Shift-drag to move just that card. Click the background for the group list and **Ungroup**. Groups only affect layout.
+- Each completed step shows elapsed seconds, including time spent checking cached results. Expand a sub-pipeline’s step summary for progress, timings and previews. The Inspector lists child steps before execution. **Open sub-pipeline** opens its draft.
+- A saved parent remembers the published child revision. After changing and republishing a child, review the parent’s wiring, choose **Use latest version** and republish the parent. Work from the deepest child outward. History recipes retain expanded run settings.
+- In pipeline settings choose a **Library thumbnail** from History, or leave it on **Latest result** to use the latest successful job still in the queue records. Custom covers are omitted from exports.
+- On an exposed input, set **Section** and **Help text**. **Show when enabled** links field visibility to a connected Toggle Input. Hidden fields use their defaults or the unconnected local fallback. Put the toggle on the relevant step’s **Enabled** port to skip processing as well.
+- **Import JSON** saves a parent and its bundled children as separate unpublished drafts. Review model availability, reattach images, and publish the children before the parent. Imports do not enable tasks automatically. Export bundles require published children.
+- API clients may supply an **until** node ID or **force** node ID to the pipeline **test** action. Published runs keep their ordinary behavior.
+
+### Building a pipeline
 
 Choose **Pipelines** in the top bar and start with **Generate a larger image**, **Animate a generated image**, **Restore and animate a portrait**, **Edit and enlarge an image** or a blank canvas. Each starter makes an independent editable draft. Select compatible models for unresolved steps. Ordinary **Image to Image** needs a model with image control support. **AI Edit** accepts a source image, optional ordered references up to the selected model's image limit (supporting `@Image1`, `@Image2`, ... mentions in the prompt) and a **Canvas** sizing choice (*Source size if it fits* or *Model budget*). Use the inline title field in the top bar to rename a pipeline, check the status pill (**New draft** / **Draft** / **Unpublished changes** / **Published** / **Run snapshot (copy)**), and jump straight back to editing from the Studio runner via **Edit pipeline**. Opening a Queue snapshot or History recipe labels the branch `(copy)` and provides **Edit original** when the source pipeline still exists.
 
@@ -525,3 +560,8 @@ node --check plugins\studio\web\js\lipSpeakers.js
 env\Scripts\python.exe -m unittest plugins.studio.tests.test_studio
 env\Scripts\python.exe -u -m unittest plugins.studio.tests.test_studio_ui
 ```
+
+
+## Feedback & issues
+
+Found a bug or have an idea? Open an issue at https://github.com/omar92/WanGP-Studio/issues — include your WanGP version, Studio version (shown in the top bar), the task/model you used, and what you expected to happen. Screenshots help; please check them for anything personal before posting.

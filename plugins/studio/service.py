@@ -2929,6 +2929,29 @@ class StudioService:
         merged.update(batch_size=1, repeat_generation=1)
         return merged
 
+    def prepare_soundtrack(self, payload):
+        model_def = _soundtrack_model(payload["model_type"])
+        source, revision, meta = self._soundtrack_source(payload)
+        if model_def["availability"]["status"] != "available" and not payload.get("soundtrack_download"):
+            raise ValueError(f"Confirm the {model_def['name']} download before generating.")
+        mode = payload.get("soundtrack_mode", "auto")
+        if mode == "auto":
+            mode = "mix" if meta.get("has_audio") else "replace"
+        if mode not in ("replace", "mix") or (mode == "mix" and not meta.get("has_audio")):
+            raise ValueError("Mix requires an original audio track.")
+        if not 0 <= payload.get("soundtrack_volume", 35) <= 100:
+            raise ValueError("Set generated volume between 0 and 100 percent.")
+        if payload.get("negative_prompt") and not model_def["capabilities"]["negative"]:
+            raise ValueError("This processor does not support a negative prompt.")
+        if payload.get("preset_id") or payload.get("loras") or payload.get("advanced_overrides"):
+            raise ValueError("Use the soundtrack processor settings only.")
+        seed_val = payload.get("seed")
+        settings = dict(model_type=payload["model_type"], prompt=payload.get("prompt", "").strip(),
+                        soundtrack_mode=mode, soundtrack_volume=payload.get("soundtrack_volume", 35),
+                        negative_prompt=payload.get("negative_prompt") or "",
+                        seed=int(seed_val if seed_val is not None else -1))
+        return model_def, source, revision, meta, settings
+
     def generate(self, payload: dict[str, Any]) -> dict[str, Any]:
         session = self._session()
         soundtrack_methods = _soundtrack_methods()
@@ -2936,27 +2959,9 @@ class StudioService:
         temp_artifacts: list[Path] = []
         try:
             if soundtrack:
-                model_def = _soundtrack_model(payload["model_type"])
-                source, revision, meta = self._soundtrack_source(payload)
-                if model_def["availability"]["status"] != "available" and not payload.get("soundtrack_download"):
-                    raise ValueError(f"Confirm the {model_def['name']} download before generating.")
-                mode = payload.get("soundtrack_mode", "auto")
-                if mode == "auto":
-                    mode = "mix" if meta.get("has_audio") else "replace"
-                if mode not in ("replace", "mix") or (mode == "mix" and not meta.get("has_audio")):
-                    raise ValueError("Mix requires an original audio track.")
-                if not 0 <= payload.get("soundtrack_volume", 35) <= 100:
-                    raise ValueError("Set generated volume between 0 and 100 percent.")
-                if payload.get("negative_prompt") and not model_def["capabilities"]["negative"]:
-                    raise ValueError("This processor does not support a negative prompt.")
-                if payload.get("preset_id") or payload.get("loras") or payload.get("advanced_overrides"):
-                    raise ValueError("Use the soundtrack processor settings only.")
+                model_def, source, revision, meta, settings = self.prepare_soundtrack(payload)
+                mode = settings["soundtrack_mode"]
                 media_type = "video"
-                seed_val = payload.get("seed")
-                settings = dict(model_type=payload["model_type"], prompt=payload.get("prompt", "").strip(),
-                                soundtrack_mode=mode, soundtrack_volume=payload.get("soundtrack_volume", 35),
-                                negative_prompt=payload.get("negative_prompt") or "",
-                                seed=int(seed_val if seed_val is not None else -1))
             else:
                 settings, model_def, media_type = self._prepare_settings(
                     session, payload, write_temp_media=True, temp_artifacts=temp_artifacts,

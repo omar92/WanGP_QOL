@@ -301,3 +301,10 @@ Rename *Motion description* to *Camera movement*. The ID remains `motion`, and n
 Use the [four milestone checks](PIPELINES-ROADMAP.md#development-tracker) and [Studio verification rules](AGENTS.md#5-verification-before-finishing-or-committing). Keep all implementation inside Studio. Validate graph operations and safe media references on the server. Use the existing [backend tests](tests/test_studio.py) and [browser tests](tests/test_studio_ui.py).
 
 The [extended proposal](PIPELINES-DESIGN-REFERENCE.md) and [former milestone plan](PIPELINES-ROADMAP-REFERENCE.md) are historical references. Phase 1 leaves multi-result storage, eviction policies, a version browser, arbitrary partial execution and advanced canvas organization for future review.
+
+
+## Phase 2E and Phase 3 runtime additions
+
+See [the editor controls](README.md#editing-and-previewing-steps) and [manual checks](PIPELINES-ROADMAP.md#phase-3). Draft test requests may include `until` to execute only a target and its dependencies, or `force` to ignore a step’s cache during a full run. Preview jobs retain intermediate results and skip final History publication. Step states include elapsed seconds. Flattening records child step owners and labels for the parent canvas. Published child revisions are checked before expansion. Bundle import creates unpublished drafts with fresh IDs and rolls back newly written records on a write error.
+
+Node `group` controls movement. Exposed inputs use `section`, `help` and optional `show_if` pointing to a reachable Toggle Input. A hidden field ignores submitted values. The graph’s optional `cover` is a local History image and is removed during export.

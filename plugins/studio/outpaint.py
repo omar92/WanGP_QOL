@@ -45,7 +45,8 @@ def placement(size, ratio, margins, resolution):
 class EditorOutpaintJob:
     """Submit one padded reference and replace its interior in previews and output."""
 
-    def __init__(self, session, settings, root, callbacks, source, box):
+    def __init__(self, session, settings, root, callbacks, source, box, *, pipeline_prefix=None):
+        self.pipeline_prefix = pipeline_prefix
         self.session = session
         self.callbacks = callbacks
         self.root = root
@@ -133,7 +134,7 @@ class EditorOutpaintJob:
             sidecar.write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
             if self.cancel_requested:
                 return cancelled
-            final = self.root / ("AI-Outpaint-" + uuid.uuid4().hex + ".png")
+            final = self.root / ((self.pipeline_prefix or "AI-Outpaint-" + uuid.uuid4().hex) + ".png")
             sidecar.replace(final.with_suffix(".json"))
             try:
                 staged.replace(final)

@@ -173,7 +173,7 @@ def identifier(key):
     return key
 
 
-def graph_order(graph, draft=False):
+def graph_order(graph, draft=False, target=None):
     """Resolve only output dependencies. Links map destination port to a stable node ID."""
     identifier(graph["id"])
     check(0 < len(str(graph["name"]).strip()) <= 120, "Name your pipeline.")
@@ -241,7 +241,7 @@ def graph_order(graph, draft=False):
         acyclic(key)
     if draft:
         return []
-    check(len(outputs) == 1, "Connect one Image Output or Video Output.")
+    check(target or len(outputs) == 1, "Connect one Image Output or Video Output.")
     kinds, ordered = {}, []
 
     def visit(key):
@@ -364,7 +364,7 @@ def graph_order(graph, draft=False):
         ordered.append(n)
         return kind
 
-    visit(outputs[0]["id"])
+    visit(target or outputs[0]["id"])
     return ordered
 
 
@@ -441,7 +441,7 @@ def child_inputs_and_output(child_graph):
     return inputs, out["type"].split(".")[1], out["links"]["media"]
 
 
-def expand_graph(graph, library_map, stack=None, depth=0):
+def expand_graph(graph, library_map, stack=None, depth=0, groups=None, targets=None):
     """Flatten nested type=='pipeline' nodes into a standard flat graph with namespaced IDs."""
     check(depth <= MAX_NESTING_DEPTH, f"Sub-pipeline nesting exceeds the maximum depth of {MAX_NESTING_DEPTH}.")
     if not any(n.get("type") == "pipeline" for n in graph.get("nodes", [])):
@@ -464,7 +464,11 @@ def expand_graph(graph, library_map, stack=None, depth=0):
         rec = library_map.get(cid)
         child = (rec or {}).get("published")
         check(child, f"{n.get('label') or 'Sub-pipeline'} — referenced pipeline is missing or unpublished.")
+        pinned = n["local"].get("child_revision")
+        check(not pinned or pinned == rec.get("revision"),
+              f"{n.get('label') or 'Sub-pipeline'} changed. Review and update it in the Inspector.")
         expanded_child = expand_graph(child, library_map, active_stack | {cid}, depth + 1)
+        check(len(flat_nodes) + len(expanded_child["nodes"]) <= 101, "Use up to 100 expanded nodes.")
         inputs, _, out_media = child_inputs_and_output(expanded_child)
         parent_links = n.get("links") or {}
         parent_local = n.get("local") or {}
@@ -487,7 +491,7 @@ def expand_graph(graph, library_map, stack=None, depth=0):
                     "y": n.get("y", 0),
                     "local": local_copy,
                     "links": {},
-                    "required": False,
+                    "required": bool(inp.get("required")),
                 })
                 child_input_map[inp["id"]] = new_id
         for cn in expanded_child["nodes"]:
@@ -500,8 +504,12 @@ def expand_graph(graph, library_map, stack=None, depth=0):
                 for p, src in (cn.get("links") or {}).items()
             }
             flat_nodes.append(new_cn)
+            if groups is not None and cn["type"] in TASKS:
+                groups[new_cn["id"]] = n["id"]
         rewire[n["id"]] = child_input_map[out_media] if out_media in child_input_map else ns_id(n["id"], out_media)
 
+    if targets is not None:
+        targets.update(rewire)
     for fn in flat_nodes:
         if fn.get("links"):
             fn["links"] = {p: rewire.get(src, src) for p, src in fn["links"].items()}
@@ -521,21 +529,37 @@ def collect_subpipelines(graph, library_map, found=None, stack=None):
         if not cid or cid in found or cid in active:
             continue
         child = (library_map.get(cid) or {}).get("published")
-        if not child:
-            continue
-        cleaned, _ = strip_graph_paths(child)
+        check(child, "Publish referenced children before exporting.")
+        pinned = n.get("local", {}).get("child_revision")
+        check(not pinned or pinned == library_map[cid].get("revision"),
+              "Review updated child versions before exporting.")
+        cleaned, _ = strip_graph_paths(child, {k: v.get("published") for k,v in library_map.items()})
         found[cid] = cleaned
         collect_subpipelines(child, library_map, found, active | {cid})
     return found
 
 
-def strip_graph_paths(graph):
+def image_fields(node, children):
+    if node["type"] in ("fixed.image", "input.image"):
+        return ["value"]
+    if node["type"] == "pipeline":
+        child = children.get(node.get("local", {}).get("pipeline_id")) or {}
+        return ["in_" + n["id"] for n in child.get("nodes", []) if n["type"] == "input.image"]
+    return ["image_start", "image_guide", "image_end"]
+
+
+def strip_graph_paths(graph, children=None):
     """Strip host/outputs file references so exported pipeline JSON is portable."""
     cleaned = copy.deepcopy(graph)
-    stripped = 0
+    stripped = int(bool(cleaned.pop("cover", None)))
     for node in cleaned.get("nodes", []):
         local = node.get("local") or {}
-        fields = ["value"] if node.get("type") in ("fixed.image", "input.image") else ["image_start", "image_guide", "image_end"]
+        fields = image_fields(node, children or {})
+        if node["type"] == "pipeline":
+            local.pop("child_revision", None)
+            child = (children or {}).get(local.get("pipeline_id")) or {}
+            known = {"in_" + n["id"] for n in child.get("nodes", []) if n["type"].startswith("input.")}
+            fields.extend(k for k in local if k.startswith("in_") and k not in known)
         for field in fields:
             if local.get(field):
                 local[field] = ""
@@ -575,42 +599,33 @@ class Pipelines:
                     envelope.get("format") == "wangp-studio-pipeline" and isinstance(envelope.get("graph"), dict),
                     "Not a valid Studio pipeline JSON file.",
                 )
-                id_map = {}
                 bundled = envelope.get("subpipelines") or {}
-                if isinstance(bundled, dict):
-                    for old_cid, raw_child in bundled.items():
-                        if not isinstance(raw_child, dict) or not isinstance(raw_child.get("nodes"), list):
+                check(isinstance(bundled, dict) and len(bundled) <= 100, "Invalid sub-pipeline bundle.")
+                mapping = {key: "p_" + uuid.uuid4().hex[:12] for key in bundled}
+                pending = {}
+                stripped = 0
+
+                def prepare_import(raw, new_id, ancestors):
+                    nonlocal stripped
+                    check(isinstance(raw, dict), "Invalid pipeline draft.")
+                    graph_order(raw, draft=True)
+                    draft, count = strip_graph_paths(raw, bundled)
+                    stripped += count
+                    draft["id"] = new_id
+                    for node in draft["nodes"]:
+                        if node["type"] != "pipeline":
                             continue
-                        new_cid = "p_" + uuid.uuid4().hex[:12]
-                        id_map[old_cid] = new_cid
-                    for old_cid, raw_child in bundled.items():
-                        if old_cid not in id_map:
-                            continue
-                        cleaned_child, _ = strip_graph_paths(raw_child)
-                        cleaned_child["id"] = id_map[old_cid]
-                        for cn in cleaned_child.get("nodes", []):
-                            if cn.get("type") == "pipeline":
-                                ref = (cn.get("local") or {}).get("pipeline_id")
-                                if ref in id_map:
-                                    cn["local"]["pipeline_id"] = id_map[ref]
-                        graph_order(cleaned_child, draft=True)
-                        cpath = self.folder / (cleaned_child["id"] + ".json")
-                        crec = {
-                            "id": cleaned_child["id"],
-                            "draft": cleaned_child,
-                            "published": cleaned_child,
-                            "enabled": True,
-                            "revision": uuid.uuid4().hex,
-                        }
-                        write_json(cpath, crec)
-                imported, stripped = strip_graph_paths(envelope["graph"])
-                imported["id"] = "p_" + uuid.uuid4().hex[:12]
-                for node in imported.get("nodes", []):
-                    if node.get("type") == "pipeline":
-                        ref = (node.get("local") or {}).get("pipeline_id")
-                        if ref in id_map:
-                            node["local"]["pipeline_id"] = id_map[ref]
-                graph_order(imported, draft=True)
+                        ref = node["local"]["pipeline_id"]
+                        check(ref in mapping, "Missing bundled sub-pipeline.")
+                        check(ref not in ancestors, "Circular sub-pipeline reference detected.")
+                        check(len(ancestors) < MAX_NESTING_DEPTH, "Too many nested pipelines.")
+                        if ref not in pending:
+                            pending[ref] = prepare_import(bundled[ref], mapping[ref], ancestors | {ref})
+                        node["local"]["pipeline_id"] = mapping[ref]
+                    return draft
+
+                imported = prepare_import(envelope["graph"], "p_" + uuid.uuid4().hex[:12], set())
+                check(len(pending) == len(mapping), "Bundle contains unrelated pipelines.")
                 catalog = self.service.list_catalog()["models"]
                 by_id = {m["model_type"]: m for m in catalog}
                 missing, suggestions = [], {}
@@ -641,7 +656,19 @@ class Pipelines:
                         )
                         if alt:
                             suggestions[mt] = alt
+                created = []
+                try:
+                    for draft in [*pending.values(), imported]:
+                        path = self.folder / (draft["id"] + ".json")
+                        check(not path.exists(), "Draft identifier already exists.")
+                        write_json(path, dict(id=draft["id"], draft=draft, enabled=False))
+                        created.append(path)
+                except Exception:
+                    for path in created:
+                        path.unlink(missing_ok=True)
+                    raise
                 return {
+                    "children": len(pending),
                     "graph": imported,
                     "missing_models": missing,
                     "remapped_suggestions": suggestions,
@@ -657,6 +684,19 @@ class Pipelines:
                 record.update(id=pid, draft=graph)
                 if action == "publish":
                     self.validate(graph)
+                    # Record the old child version in parents made before revision tracking.
+                    if record.get("revision"):
+                        for parent in self.library():
+                            changed = False
+                            for branch in ("published", "draft"):
+                                for item in (parent.get(branch) or {}).get("nodes", []):
+                                    local = item.get("local", {})
+                                    if (item["type"] == "pipeline" and local.get("pipeline_id") == pid
+                                            and not local.get("child_revision")):
+                                        local["child_revision"] = record["revision"]
+                                        changed = True
+                            if changed:
+                                write_json(self.folder / (identifier(parent["id"]) + ".json"), parent)
                     record.update(published=graph, enabled=True, revision=uuid.uuid4().hex)
                 write_json(path, record)
                 if pid not in self.running:
@@ -670,8 +710,8 @@ class Pipelines:
             if action == "export":
                 source = data.get("graph") or record.get("published") or record.get("draft")
                 check(isinstance(source, dict) and isinstance(source.get("nodes"), list), "Pipeline not found.")
-                cleaned, stripped = strip_graph_paths(source)
                 lib_map = {r["id"]: r for r in self.library()}
+                cleaned, stripped = strip_graph_paths(source, {k: v.get("published") for k,v in lib_map.items()})
                 subs = collect_subpipelines(source, lib_map)
                 out = {
                     "format": "wangp-studio-pipeline",
@@ -695,20 +735,49 @@ class Pipelines:
                     "The published task changed. Reopen it.",
                 )
                 graph = record["published"]
-            order = self.validate(graph)
+            target = data.get("until") if action == "test" else None
+            force = data.get("force") if action == "test" else None
+            groups, targets = {}, {}
             lib_map = {r["id"]: r for r in self.library()}
-            expanded = expand_graph(graph, lib_map)
+            graph_order(graph, draft=True)
+            execution = graph
+            if target:
+                by_id = {n["id"]: n for n in graph["nodes"]}
+                check(target in by_id and by_id[target]["type"] in (*TASKS, "pipeline"), "Choose a processing node.")
+                needed = set()
+                def include(key):
+                    if key not in needed:
+                        needed.add(key)
+                        for source in by_id[key].get("links", {}).values():
+                            include(source)
+                include(target)
+                execution = dict(graph, nodes=[n for n in graph["nodes"] if n["id"] in needed])
+            expanded = expand_graph(execution, lib_map, groups=groups, targets=targets)
+            order = self.validate(expanded, targets.get(target, target))
             run = Run(self, copy.deepcopy(expanded), order, data.get("values", {}), data.get("download") is True)
+            run.snapshot = copy.deepcopy(graph)
+            run.job["pipeline_groups"] = groups
+            run.job["pipeline_labels"] = {n["id"]: n.get("label") or TASKS[n["type"]] for n in run.steps}
+            run.job["partial"] = bool(target)
+            if force:
+                run.force = {n["id"] for n in run.steps if groups.get(n["id"], n["id"]) == force}
+                check(run.force, "Choose a connected processing step.")
             return self.start(run)
 
     def keep_images(self, graph):
+        if graph.get("cover"):
+            cover = self.service.resolve_safe_file(graph["cover"])
+            check(_kind_from_suffix(cover) == "image", "Select a thumbnail image.")
+            graph["cover"] = cover.relative_to(self.service.outputs_dir()).as_posix()
+        records = {r["id"]: r for r in self.library()}
+        children = {k: r.get("published") or r.get("draft") for k,r in records.items()}
         for node in graph["nodes"]:
             local = node.get("local", {})
-            fields = (
-                ["value"]
-                if node["type"] in ("fixed.image", "input.image")
-                else ["image_start", "image_guide", "image_end"]
-            )
+            if node["type"] == "pipeline":
+                child = records.get(local.get("pipeline_id"))
+                if child and child.get("published"):
+                    local.setdefault("child_revision", child["revision"])
+            fields = image_fields(node, children)
             for field in fields:
                 if local.get(field):
                     src = self.service.resolve_safe_file(local[field])
@@ -718,10 +787,10 @@ class Pipelines:
                         shutil.copyfile(src, target)
                     local[field] = target.relative_to(self.service.outputs_dir()).as_posix()
 
-    def validate(self, graph):
+    def validate(self, graph, target=None):
         lib_map = {r["id"]: r for r in self.library()}
         expanded = expand_graph(graph, lib_map)
-        order = graph_order(expanded)
+        order = graph_order(expanded, target=target)
         models = {m["model_type"]: m for m in self.service.list_catalog()["models"]}
         kinds = {}
         processes = None
@@ -871,7 +940,7 @@ class Pipelines:
         if retry:
             run.check_results()
             self.failed.pop(run.id, None)
-        write_json(self.folder / "runs" / (run.id + ".json"), run.graph)
+        write_json(self.folder / "runs" / (run.id + ".json"), run.snapshot)
         self.forget_failed(run.pid)
         with self.service._lock:
             self.service._ensure_storage_initialized_locked()
@@ -899,12 +968,14 @@ class Run:
         self.results, self.resolved, self.seeds = {}, {}, {}
         self.cancelled = threading.Event()
         self.handle = None
+        self.snapshot = graph
+        self.force = set()
         self.steps = [n for n in order if n["type"] in TASKS]
         self.job = {
             "id": self.id,
             "model_type": "pipeline",
             "model_name": graph["name"],
-            "media_type": order[-1]["type"].split(".")[1],
+            "media_type": self.output_kind(order),
             "prompt": "",
             "seed": -1,
             "pipeline_id": self.pid,
@@ -920,16 +991,14 @@ class Run:
                 continue
             local = n.get("local", {})
             value = self.values.get(key, local.get("value")) if t.startswith("input.") else local.get("value")
+            if t.startswith("input.") and t != "input.toggle" and n.get("show_if"):
+                control = next((a for a in order if a["id"] == n["show_if"] and a["type"] == "input.toggle"), None)
+                if control and not self.values.get(control["id"], control.get("local", {}).get("value", True)):
+                    value = local.get("value")
+                    if value in ("", None):
+                        continue
             if t == "combine":
-                parts = [
-                    self.resolved.get(n.get("links", {}).get("part" + str(i)), part)
-                    for i, part in enumerate(local.get("parts", []))
-                ]
-                check(
-                    sum(len(p) for p in parts if p) <= 20000 and len(local.get("separator", " ")) <= 100,
-                    "Combined text is too long.",
-                )
-                value = local.get("separator", " ").join(p for p in parts if p)
+                continue
             if t.endswith(".seed") and value is not None:
                 value = self.seed(key, value)
             if t.endswith(".size") and value is not None:
@@ -945,13 +1014,27 @@ class Run:
                 hi = float(local.get("max", 100))
                 check(lo <= value <= hi, f"{n.get('label') or t} must be between {lo} and {hi}.")
             if t.endswith(".toggle") and value is not None:
-                value = bool(value)
+                check(type(value) is bool, "Choose an on or off value.")
             if t.endswith(".image") and value:
                 check(_kind_from_suffix(self.service.resolve_safe_file(value)) == "image", "Choose an image.")
             check(not n.get("required") or value not in ("", None), f"Fill in {n.get('label') or t}.")
             if value is not None:
                 self.resolved[key] = value
+        # Keep static combinations available for preflight and direct payload callers.
+        for item in order:
+            if item["type"] == "combine" and all(src in self.resolved for src in item.get("links", {}).values()):
+                self.resolve_text(item)
         self.job["attempt"] = 1
+
+    @staticmethod
+    def output_kind(order):
+        index = {n["id"]: n for n in order}
+        n = order[-1]
+        while n["type"] in ("upscale", "outpaint"):
+            n = index[n["links"]["media"]]
+        if n["type"] == "enhance_prompt":
+            return "text"
+        return "video" if n["type"] in ("out.video", "t2v", "i2v", "soundtrack", "interpolate") else "image"
 
     def seed(self, key, value):
         if key not in self.seeds:
@@ -977,6 +1060,17 @@ class Run:
             return path.stem == record["prefix"] and fingerprint(path) == record["digest"]
         except (OSError, KeyError):
             return False
+
+    def resolve_text(self, node):
+        local = node["local"]
+        parts = [self.resolved.get(node.get("links", {}).get(f"part{i}"), default)
+                 for i, default in enumerate(local["parts"])]
+        separator = local.get("separator", " ")
+        check(isinstance(separator, str) and len(separator) <= 100 and
+              all(isinstance(p, str) for p in parts), "Invalid text parts.")
+        text = separator.join(p for p in parts if p)
+        check(len(text) <= 20000, "Combined text is too long.")
+        self.resolved[node["id"]] = text
 
     def payload(self, n):
         t, key = n["type"], n["id"]
@@ -1109,7 +1203,7 @@ class Run:
         payload = self.payload(node)
         if node["type"] == "enhance_prompt":
             signature = digest(["enhance_prompt", payload])
-            if not self.retry_step and previous.get("signature") == signature and self.valid(previous):
+            if node["id"] not in self.force and not self.retry_step and previous.get("signature") == signature and self.valid(previous):
                 return previous, "Reused"
             self.retry_step = False
             mode = payload.get("mode", "image")
@@ -1128,35 +1222,30 @@ class Run:
             })["prompt"]
             return {"signature": signature, "text": enhanced}, "Completed"
         if node["type"] == "soundtrack":
-            from .service import _soundtrack_model
+            from .service import SOUNDTRACK_TASK, _soundtrack_methods
             from .soundtrack import SoundtrackJob
 
-            src = self.service.resolve_safe_file(payload["media"])
-            model = models.get(payload["model_type"], {})
+            model, src, revision, meta, audio_settings = self.service.prepare_soundtrack(dict(
+                payload, task_name=SOUNDTRACK_TASK, attachments={"video_source": payload["media"]},
+                soundtrack_download=self.download,
+            ))
             signature = digest(["soundtrack", payload, fingerprint(src), model.get("availability")])
-            if not self.retry_step and previous.get("signature") == signature and self.valid(previous):
+            if node["id"] not in self.force and not self.retry_step and previous.get("signature") == signature and self.valid(previous):
                 return previous, "Reused"
             self.retry_step = False
-            method = _soundtrack_model(payload["model_type"])["method"]
-            revision = str(src.stat().st_mtime_ns)
-            meta = self.service._probe_media_meta(src)
+            method = _soundtrack_methods()[payload["model_type"]]
             prefix = "studioPipe_" + uuid.uuid4().hex
             root = self.service.outputs_dir()
             dest = root / (prefix + ".mp4")
             callbacks = self.service._job_callbacks(self.id, "video")
             sj = SoundtrackJob(
-                session, root, uuid.uuid4().hex, src, revision, meta, method,
-                {
-                    "prompt": payload["prompt"],
-                    "negative_prompt": payload["negative_prompt"],
-                    "seed": payload["seed"],
-                    "soundtrack_mode": payload["soundtrack_mode"],
-                    "soundtrack_volume": payload["soundtrack_volume"],
-                },
+                session, root, uuid.uuid4().hex, src, revision, meta, method, audio_settings,
                 callbacks, self.service._ffmpeg_bin(),
             )
             self.handle = sj
             try:
+                if self.cancelled.is_set():
+                    sj.cancel()
                 result = sj.result()
                 if self.cancelled.is_set():
                     raise InterruptedError()
@@ -1196,7 +1285,7 @@ class Run:
                 model.get("base_model_type"),
             ]
         )
-        if not self.retry_step and previous.get("signature") == signature and self.valid(previous):
+        if node["id"] not in self.force and not self.retry_step and previous.get("signature") == signature and self.valid(previous):
             return previous, "Reused"
         self.retry_step = False
         if node["type"] == "grab_frame":
@@ -1233,6 +1322,7 @@ class Run:
         callbacks = self.service._job_callbacks(self.id, kind)
         root = self.service.outputs_dir()
         staging = None
+        artifacts = []
         try:
             if self.cancelled.is_set():
                 raise InterruptedError()
@@ -1245,7 +1335,26 @@ class Run:
                 prepared = settings, kind, staged
             if self.cancelled.is_set():
                 raise InterruptedError()
-            self.handle = submit_step(session, prepared, prefix, callbacks)
+            if node["type"] == "outpaint" and kind == "image":
+                from .api import GenerateRequest
+                from .outpaint import EditorOutpaintJob
+                from .service import _load_image
+
+                request = GenerateRequest.model_validate(payload).model_dump()
+                native, definition, _ = self.service._prepare_settings(
+                    session, request, write_temp_media=True, temp_artifacts=artifacts
+                )
+                settings = self.service.single_task_settings(session, native)
+                box = self.service._resolve_output(request, definition, kind).get("placement")
+                if box:
+                    with _load_image(settings["image_refs"][0]) as original:
+                        self.handle = EditorOutpaintJob(
+                            session, settings, root, callbacks, original, box, pipeline_prefix=prefix
+                        )
+                else:
+                    self.handle = submit_step(session, (settings, kind, None), prefix, callbacks)
+            else:
+                self.handle = submit_step(session, prepared, prefix, callbacks)
             if self.cancelled.is_set():
                 self.handle.cancel()
             result = self.handle.result()
@@ -1277,6 +1386,8 @@ class Run:
             raise
         finally:
             self.handle = None
+            for artifact in artifacts:
+                artifact.unlink(missing_ok=True)
             if staging:
                 staging.cleanup()
 
@@ -1286,12 +1397,15 @@ class Run:
         record = self.results.get(last["id"])
         recipe = {"graph": self.graph, "values": self.values, "seeds": self.seeds}
         if record is None:
-            # Final step was bypassed; publish the passed-through media cleanly.
+            # Final step was bypassed. Preserve the original media metadata.
             source = self.service.resolve_safe_file(self.resolved[last["id"]])
             path = root / ("Pipeline_" + uuid.uuid4().hex + source.suffix)
             temp = root / ("." + path.name)
             try:
                 shutil.copyfile(source, temp)
+                for sidecar in (source.with_suffix(".json"), Path(str(source) + ".json")):
+                    if sidecar.is_file() and not sidecar.is_symlink():
+                        shutil.copyfile(sidecar, root / sidecar.name.replace(source.stem, path.stem))
                 temp.replace(path)
                 self.service._save_sources(path, {"pipeline": recipe, "task": self.graph["name"]})
             finally:
@@ -1383,20 +1497,32 @@ class Run:
                     )
             self.retry_step = self.job["attempt"] > 1
             states = dict(self.job["pipeline_steps"])
-            for i, node in enumerate(self.steps, 1):
+            i = 0
+            for node in self.order:
+                if node["type"] == "combine":
+                    self.resolve_text(node)
+                if node["type"] not in TASKS:
+                    continue
+                i += 1
                 key = node["id"]
                 if key in self.results:
                     continue
                 if not node_enabled(node):
                     links = node.get("links", {})
-                    primary = next((p for p in ("media", "image_guide", "prompt") if p in links), None)
-                    src_val = self.resolved.get(links[primary]) if primary else node.get("local", {}).get("prompt", "")
+                    primary = {"remove_bg": "image_guide", "ai_upscale": "image_guide",
+                               "enhance_prompt": "prompt"}.get(node["type"], "media")
+                    src_val = self.resolved.get(links.get(primary), node.get("local", {}).get(primary))
                     check(src_val not in (None, ""), f"{node.get('label') or node['type']} — nothing to pass through when bypassed.")
                     self.resolved[key] = src_val
-                    states[key] = {"state": "Skipped"}
+                    states[key] = {"state": "Skipped", "seconds": 0}
+                    if node["type"] == "enhance_prompt":
+                        states[key]["text"] = src_val[:2000]
+                    else:
+                        states[key]["path"] = src_val
                     self.update(pipeline_steps=copy.deepcopy(states), status_text="Skipped")
                     continue
                 active = key
+                started = time.monotonic()
                 label = f"{i}/{len(self.steps)} · {node.get('label') or TASKS[node['type']]}"
                 states[key] = {"state": "Running"}
                 self.update(
@@ -1416,7 +1542,7 @@ class Run:
                 self.results[key] = record
                 if "text" in record:
                     self.resolved[key] = record["text"]
-                    states[key] = {"state": status}
+                    states[key] = {"state": status, "text": record["text"][:2000]}
                 else:
                     self.resolved[key] = record["file"]
                     if record["file"].lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
@@ -1425,15 +1551,16 @@ class Run:
                         with Image.open(svc.resolve_safe_file(record["file"])) as still:
                             svc._job_callbacks(self.id, "image").on_preview(SimpleNamespace(image=still))
                     states[key] = {"state": status, "path": record["file"]}
+                states[key]["seconds"] = round(time.monotonic() - started, 2)
                 self.update(pipeline_steps=copy.deepcopy(states), status_text=status)
                 active = None
             if self.cancelled.is_set():
                 raise InterruptedError()
-            output = self.finish()
+            output = None if self.job.get("partial") else self.finish()
             end = {
                 "status": "done",
                 "progress": 100,
-                "outputs": [str(output)],
+                "outputs": [str(output)] if output else [],
                 "status_text": " · ".join(f"{i + 1} {v['state']}" for i, v in enumerate(states.values())),
             }
         except Exception as exc:  # noqa: BLE001 - native failures must always conclude the queue entry
@@ -1446,7 +1573,7 @@ class Run:
                 "retryable": bool(active and not cancelled),
             }
             if active:
-                states[active] = {"state": "Cancelled" if cancelled else "Failed"}
+                states[active] = {"state": "Cancelled" if cancelled else "Failed", "seconds": round(time.monotonic() - started, 2)}
                 end["pipeline_steps"] = states
         with self.owner.lock, svc._lock:
             self.owner.running.discard(self.pid)
@@ -1462,5 +1589,5 @@ class Run:
             svc._save_jobs_locked()
             snap = copy.deepcopy(self.job)
         svc.publish({"type": "job", "job": snap})
-        if snap["status"] == "done":
+        if snap["status"] == "done" and output:
             svc.publish({"type": "gallery", "image": output.name})

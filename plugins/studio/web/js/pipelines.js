@@ -86,14 +86,14 @@ function sizeFields(parent,value,set) {
     field(parent,label,data[key],v=>{data[key]=v;set({...data});},choices);
   }
 }
-function reachable(g) {
+function reachable(g,target) {
   const seen=new Set();
   function walk(n) {
     if (!n || seen.has(n.id)) return;
     seen.add(n.id);
     for (const id of Object.values(n.links || {})) walk(g.nodes.find(v=>v.id===id));
   }
-  walk(g.nodes.find(n=>n.type.startsWith('out.')));
+  walk(g.nodes.find(n=>target?n.id===target:n.type.startsWith('out.')));
   return g.nodes.filter(n=>seen.has(n.id));
 }
 
@@ -123,8 +123,14 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     if ([...task.options].some(o=>o.value===previous)) task.value=previous;
     else if (runner) leave();
   }
-  function needsDownload(g){
-    return reachable(g).some(n=>{
+  function needsDownload(g,target,seen=new Set()){
+    if(seen.has(g.id))return false;
+    seen.add(g.id);
+    return reachable(g,target).some(n=>{
+      if(n.type==='pipeline'){
+        const child=record(n.local.pipeline_id)?.published;
+        return child && needsDownload(child,null,seen);
+      }
       const m=modelOf(n);
       if(m && ['missing','partial'].includes(m.availability?.status))return true;
       if(n.local.preset_id)return true;
@@ -265,7 +271,9 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
         const envelope=JSON.parse(await file.text());
         const res=await command({action:'import',envelope});
         catalog=await api('api/postprocess/catalog');
-        edit(res.graph,false);
+        await refresh();
+        edit(res.graph,true);
+        if(res.children)toast('Imported '+res.children+' child drafts. Publish children before the parent.');
         if(res.missing_models?.length) showImportBanner(res.missing_models,res.remapped_suggestions||{});
         else message('Imported draft'+(res.stripped_paths?' · cleared '+res.stripped_paths+' local path(s)':''));
       } catch(e){report(e);}
@@ -288,6 +296,14 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     for (const r of records) {
       const line=row(body);
       line.classList.add('pipe-lib-row');
+      const recent=state.jobs.find(j=>j.pipeline_id===r.id&&j.status==='done'&&j.outputs?.length);
+      const cover=r.draft.cover||recent?.outputs[0];
+      if(cover){
+        const thumb=el(!r.draft.cover&&recent?.media_type==='video'?'video':'img',line,null,'pipe-cover');
+        thumb.muted=true;thumb.preload='metadata';thumb.loading='lazy';
+        thumb.onerror=()=>thumb.remove();
+        thumb.src=mediaUrl(cover);
+      }
       const info=el('div',line,null,'pipe-lib-info');
       const titleLine=el('div',info,null,'pipe-lib-title');
       el('strong',titleLine,r.draft.name);
@@ -466,7 +482,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
           change(()=>{
             const k=graph.nodes.length;
             const n={id:uid(),type:'pipeline',label:r.published.name,x:(k%4)*250,y:Math.floor(k/4)*300,
-              local:{pipeline_id:r.id},links:{},required:false};
+              local:{pipeline_id:r.id,child_revision:r.revision},links:{},required:false};
             graph.nodes.push(n);selected=n.id;
           });
         });
@@ -493,7 +509,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       if(subId&&record(subId)?.published){
         const [x,y]=point(e),r=record(subId);
         change(()=>{
-          const n={id:uid(),type:'pipeline',label:r.published.name,x,y,local:{pipeline_id:subId},links:{},required:false};
+          const n={id:uid(),type:'pipeline',label:r.published.name,x,y,local:{pipeline_id:subId,child_revision:record(subId)?.revision},links:{},required:false};
           graph.nodes.push(n);selected=n.id;
         });
         return;
@@ -535,9 +551,11 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     pan=[24-minX*zoom,22-minY*zoom];transform();
   }
   function startDrag(e) {
-    if(e.target.closest('button'))return;
+    if(e.target.closest('button,summary,details,video'))return;
     const item=e.target.closest('.pipe-card'), n=item && node(item.dataset.id);
-    const p=[...pan],x=n?.x,y=n?.y;
+    const p=[...pan];
+    const moving=n?graph.nodes.filter(a=>a===n||(n.group&&a.group===n.group&&!e.shiftKey))
+      .map(a=>({a,x:a.x,y:a.y,card:$('pipe-node-'+a.id)})):[];
     let moved=false;
     stage.setPointerCapture(e.pointerId);
     stage.onpointermove=m=>{
@@ -545,7 +563,12 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       if (!moved && Math.hypot(dx,dy)<3) return;
       if(n && !moved)snapshot();
       moved=true;
-      if(n){n.x=x+dx/zoom;n.y=y+dy/zoom;item.style.left=n.x+'px';item.style.top=n.y+'px';lines();}
+      if(n){
+        for(const {a,x,y,card} of moving){
+          a.x=x+dx/zoom;a.y=y+dy/zoom;card.style.left=a.x+'px';card.style.top=a.y+'px';
+        }
+        lines();
+      }
       else {pan=[p[0]+dx,p[1]+dy];transform();}
     };
     stage.onpointerup=stage.onpointercancel=()=>{
@@ -557,7 +580,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
   function kind(n) {
     if (!n) return '';
     if (n.type==='pipeline') {
-      const child=record(n.local?.pipeline_id)?.published;
+      const child=record(n.local?.pipeline_id)?.published||record(n.local?.pipeline_id)?.draft;
       return child?fileKind(child)||'media':'media';
     }
     if (n.type==='upscale'||n.type==='outpaint') return kind(node(n.links.media))||'media';
@@ -572,7 +595,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
   }
   const modelOf=n=>state.models.find(m=>m.model_type===n.local.model_type);
   function subInputs(n) {
-    const child=record(n.local?.pipeline_id)?.published;
+    const child=record(n.local?.pipeline_id)?.published||record(n.local?.pipeline_id)?.draft;
     if(!child)return [];
     return reachable(child).filter(c=>c.type.startsWith('input.'));
   }
@@ -731,6 +754,8 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
         const cid=l.pipeline_id;
         if(!cid)issues.push({nodeId:n.id,text:n.label+' — choose a published pipeline.'});
         else if(cid===g.id)issues.push({nodeId:n.id,text:n.label+' — cannot reference itself.'});
+        else if(record(cid)?.published&&l.child_revision&&l.child_revision!==record(cid).revision)
+          issues.push({nodeId:n.id,text:n.label+' — review the updated child version.'});
         else if(!record(cid)?.published)issues.push({nodeId:n.id,text:n.label+' — referenced pipeline is missing or unpublished.'});
       }else if(t==='fixed.image'&&!l.value){
         issues.push({nodeId:n.id,text:n.label+' — choose a fixed image.'});
@@ -780,6 +805,11 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       card.classList.toggle('pipe-unused',isUnused);
       card.tabIndex=0;
       card.onkeydown=e=>{if(e.key==='Enter'&&e.target===card){selected=n.id;draw();inspect();}};
+      if(typeof n.group==='string'&&n.group){
+        const tag=el('small',card,n.group,'pipe-group-tag');
+        tag.title='Drag to move the group. Shift-drag to move this node.';
+        tag.style.setProperty('--group-hue',String([...n.group].reduce((h,c)=>(h*31+c.codePointAt(0))%360,0)));
+      }
       el('strong',card,n.label);
       el('small',card,[names[n.type],modelOf(n)?.name||n.local.process_id].filter(Boolean).join(' · '));
       if(isUnused)el('small',card,'Unused','pipe-meta');
@@ -1065,6 +1095,14 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       title(inspector,'Pipeline settings');
       field(inspector,'Name',graph.name,v=>change(()=>{graph.name=v;const ni=$('pipe-name');if(ni)ni.value=v;},false));
       bind(inspector,'Description',graph,'description','textarea');
+      field(inspector,'Library thumbnail',graph.cover||'',v=>change(()=>graph.cover=v,false),
+        [['','Latest result'],...state.gallery.filter(m=>m.kind==='image').map(m=>[m.path,m.name])]);
+      for(const group of new Set(graph.nodes.map(a=>a.group).filter(Boolean))){
+        const members=graph.nodes.filter(a=>a.group===group);
+        const bar=row(inspector);
+        button(bar,group+' · '+members.length,()=>{selected=members[0].id;draw();inspect();});
+        button(bar,'Ungroup',()=>change(()=>members.forEach(a=>delete a.group)));
+      }
       title(inspector,'Studio fields');
       const inputs=reachable(graph).filter(a=>a.type.startsWith('input.'));
       for(const a of inputs){
@@ -1080,6 +1118,16 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     }
     title(inspector,names[n.type]);
     bind(inspector,'Node name',n,'label');
+    const group=field(inspector,'Group',n.group||'',v=>change(()=>n.group=v.trim(),false));
+    group.placeholder='Name a group or choose one';
+    const groups=el('datalist',inspector);groups.id='pipe-groups';
+    for(const name of new Set(graph.nodes.map(a=>a.group).filter(Boolean)))el('option',groups).value=name;
+    group.setAttribute('list',groups.id);
+    if(!n.type.includes('.')&&n.type!=='combine'){
+      const actions=row(inspector);
+      button(actions,'Run up to here',()=>previewForm({until:n.id}));
+      button(actions,'Force regenerate',()=>previewForm({force:n.id})).disabled=!reachable(graph).includes(n);
+    }
     const r=row(inspector);
     button(r,'Duplicate',()=>change(()=>{
       const copy={...clone(n),id:uid(),x:n.x+35,y:n.y+90};graph.nodes.push(copy);selected=copy.id;
@@ -1092,7 +1140,13 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     if(n.type.startsWith('input.')||n.type.startsWith('fixed.')){
       const exposed=n.type.startsWith('input.');
       const rawType=n.type.split('.')[1];
-      if(exposed){bind(inspector,'Required',n,'required','checkbox');bind(inspector,'Help text',n,'help');}
+      if(exposed){
+        bind(inspector,'Required',n,'required','checkbox');
+        bind(inspector,'Help text',n,'help');
+        bind(inspector,'Section',n,'section');
+        if(rawType!=='toggle')bind(inspector,'Show when enabled',n,'show_if',
+          [['','Always'],...reachable(graph).filter(a=>a.type==='input.toggle').map(a=>[a.id,a.label])]);
+      }
       if(rawType==='choice'){
         field(inspector,'Choices (one per line)',(n.local.choices||[]).join('\n'),v=>change(()=>{
           const list=v.split('\n').map(s=>s.trim()).filter(Boolean);
@@ -1136,8 +1190,19 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       };
     }else if(n.type==='pipeline'){
       const pub=records.filter(r=>r.published&&r.id!==graph.id);
-      bind(inspector,'Sub-pipeline',n.local,'pipeline_id',[['','Select pipeline…'],...pub.map(r=>[r.id,r.published.name])],true);
+      field(inspector,'Sub-pipeline',n.local.pipeline_id,v=>change(()=>{
+        n.local={pipeline_id:v,child_revision:record(v)?.revision};n.links={};
+      }),[['','Select pipeline…'],...pub.map(r=>[r.id,r.published.name])]);
       const targetRec=record(n.local.pipeline_id);
+      if(targetRec?.published){
+        if(n.local.child_revision&&n.local.child_revision!==targetRec.revision){
+          el('p',inspector,'A newer version is published. Check input connections before running.','pipe-error');
+          button(inspector,'Use latest version',()=>change(()=>n.local.child_revision=targetRec.revision));
+        }
+        const nested=el('details',inspector);
+        el('summary',nested,'Child steps');
+        for(const child of reachable(targetRec.published))el('div',nested,child.label+' · '+names[child.type]);
+      }else el('p',inspector,'Publish this child draft first.','pipe-error');
       if(targetRec?.draft)button(inspector,'Open sub-pipeline',async()=>{
         if(!dirty()||confirm('Discard unsaved changes?')){
           catalog=await api('api/postprocess/catalog');
@@ -1157,12 +1222,15 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       const models=compatible('soundtrack');
       bind(inspector,'Soundtrack model',n.local,'model_type',[['','Select model…'],...models.map(m=>[m.model_type,m.name+' · '+m.availability?.status])]);
       bind(inspector,'Audio mode',n.local,'soundtrack_mode',[['replace','Replace audio'],['mix','Mix with original'],['auto','Auto']],true);
-      if(n.local.soundtrack_mode==='mix'){
+      if(['mix','auto'].includes(n.local.soundtrack_mode)){
         const vf=bind(inspector,'Volume (0–100)',n.local,'soundtrack_volume','number');
         vf.min=0;vf.max=100;vf.step=5;
       }
     }else if(n.type==='outpaint'){
-      const models=compatible('outpaint');
+      const mediaKind=kind(node(n.links.media));
+      const models=compatible('outpaint').filter(m=>!['image','video'].includes(mediaKind)||m.media_type===mediaKind);
+      if(mediaKind&&!models.some(m=>m.model_type===n.local.model_type))
+        el('p',inspector,'Choose a model for this '+mediaKind+' input.','pipe-error');
       bind(inspector,'Outpaint model',n.local,'model_type',[['','Select model…'],...models.map(m=>[m.model_type,m.name+' · '+m.availability?.status])]);
       bind(inspector,'Outpaint mode',n.local,'video_outpaint_mode',[['ratio','Target aspect ratio'],['margins','Custom margins']],true);
       if((n.local.video_outpaint_mode||'ratio')==='ratio')
@@ -1220,32 +1288,49 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     for(const port in n.links)if(!ports(n)[port])button(inspector,'Remove incompatible '+port,()=>connect(n,port,''));
   }
 
-  function previewForm(){
+  function previewForm(options={}){
     inspector.onchange=null;
     selected=null;draw();
-    runForm(inspector,graph,activeValues);
+    runForm(inspector,graph,activeValues,null,options);
     button(inspector,'Back to settings',inspect);
   }
-  function runForm(parent,g,values,revision) {
+  function runForm(parent,g,values,revision,{until,force}={}) {
     parent.replaceChildren();
     title(parent,g.name);
     if(g.description)el('p',parent,g.description);
-    for(const n of reachable(g).filter(n=>n.type.startsWith('input.'))){
-      const box=el('div',parent,null,'pipe-prop');
+    if(until)el('p',parent,'Preview through '+node(until).label+'. No History entry will be created.');
+    if(force)el('p',parent,'Run the full pipeline and regenerate '+node(force).label+' even if unchanged.');
+    const inputs=reachable(g,until).filter(n=>n.type.startsWith('input.'));
+    const sections=new Map(),boxes=new Map();
+    const visibility=()=>{
+      for(const [n,box] of boxes){
+        const toggle=n.type!=='input.toggle'&&inputs.find(a=>a.id===n.show_if&&a.type==='input.toggle');
+        box.hidden=!!toggle&&!(values[toggle.id]??toggle.local.value);
+      }
+      for(const section of sections.values())section.hidden=![...section.querySelectorAll('.pipe-prop')].some(b=>!b.hidden);
+    };
+    for(const n of inputs){
+      if(n.section&&!sections.has(n.section)){
+        const section=el('section',parent,null,'pipe-section');
+        title(section,n.section);sections.set(n.section,section);
+      }
+      const box=el('div',sections.get(n.section)||parent,null,'pipe-prop');
+      boxes.set(n,box);
       const type=n.type.split('.')[1];
       const label=n.label+(n.required?' *':'');
       if(type==='size')el('strong',box,label);
-      valueField(box,type,label,values[n.id]??n.local.value,v=>values[n.id]=v,n.local);
+      valueField(box,type,label,values[n.id]??n.local.value,v=>{values[n.id]=v;visibility();},n.local);
       if(n.help)el('small',box,n.help);
     }
+    visibility();
     const download=field(parent,'Allow required downloads for this run',false,()=>{},'checkbox');
-    download.parentElement.hidden=!needsDownload(g);
-    const run=button(parent,parent===inspector?'Run pipeline':'Generate',async()=>{
+    download.parentElement.hidden=!needsDownload(g,until);
+    const run=button(parent,until?'Run preview':force?'Regenerate and run':parent===inspector?'Run pipeline':'Generate',async()=>{
       run.disabled=true;
       try {
         const submitted=runConfig(g);
         const job=await command({action:revision?'run':'test',id:g.id,revision,graph:revision?undefined:g,
-          values,download:download.checked});
+          values,until,force,download:download.checked});
         if(parent===inspector){runId=job.id;submittedConfig=submitted;message('Queued');progress();}
         else showPanel('queue');
       }finally{run.disabled=false;download.checked=false;}
@@ -1311,19 +1396,46 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     if(job.retryable)button(footer,'Retry from failed step',()=>command({action:'retry',job:job.id}));
     if(['queued','running'].includes(job.status))
       button(footer,'Cancel',()=>api('api/jobs/'+job.id+'/cancel',{method:'POST'}));
+    const byCard=new Map();
     for(const [id,step] of Object.entries(job.pipeline_steps||{})){
-      const card=$('pipe-node-'+id);
-      if(!card)continue;
-      const area=card.querySelector('.pipe-state');
-      area.textContent=step.state;
+      const owner=node(id)?id:job.pipeline_groups?.[id];
+      if(!owner)continue;
+      if(!byCard.has(owner))byCard.set(owner,[]);
+      byCard.get(owner).push({id,...step});
+    }
+    function showStep(area,step){
+      const duration=step.seconds==null?'':' · '+step.seconds+' s';
+      el('span',area,step.state+duration);
+      if(step.text)el('p',area,step.text,'pipe-text-preview');
       const url=step.path?mediaUrl(step.path):step.state==='Running'&&(job.preview?.video||job.preview?.image);
       if(url){
-        const video=step.path?kind(node(id))==='video':url.startsWith('data:video');
+        const video=step.path?/\.(mp4|mov|webm|avi|mkv)$/i.test(step.path):url.startsWith('data:video');
         const view=el(video?'video':'img',area);
         view.src=url;
-        if(video){view.muted=true;view.loop=true;view.autoplay=true;}
+        if(video){view.muted=true;view.loop=true;view.autoplay=true;view.controls=true;}
       }
     }
+    for(const card of canvas.querySelectorAll('.pipe-card')){
+      const id=card.dataset.id,steps=byCard.get(id);
+      const area=card.querySelector('.pipe-state');
+      const opened=area.querySelector('details')?.open;
+      if(steps&&!steps.some(s=>s.state==='Running')&&area.childElementCount&&area.dataset.rendered===JSON.stringify(steps))continue;
+      area.dataset.rendered=JSON.stringify(steps||[]);
+      area.replaceChildren();
+      if(!steps)continue;
+      if(node(id)?.type!=='pipeline'){showStep(area,steps[0]);continue;}
+      const details=el('details',area);
+      const seconds=steps.reduce((sum,s)=>sum+(s.seconds||0),0);
+      el('summary',details,steps.at(-1).state+' · '+steps.length+' steps · '+seconds.toFixed(2)+' s');
+      details.open=!!opened;
+      details.ontoggle=()=>lines();
+      for(const step of steps){
+        const entry=el('div',details,null,'pipe-child-step');
+        el('b',entry,job.pipeline_labels?.[step.id]||step.id);
+        showStep(entry,step);
+      }
+    }
+    lines();
   }
   function jobButtons(card,job){
     button(card,'View pipeline',async()=>{

@@ -68,6 +68,19 @@ Expand Studio Pipelines with the remaining native Studio media/edit/audio/text o
 
 ### Later candidates
 
-Revisit multi-result caching, version browsing, partial execution (*Run up to this node*), groups, minimap, auto-layout enhancements, and runner batch variations once Phase 2 ships.
+Revisit multi-result caching, version browsing, minimap, auto-layout enhancements and runner batch variations in a future release.
+
+## Phase 2E
+
+**v0.73.0 · In review** — Soundtrack uses Studio’s processor registry and source checks. Outpaint uses real mask preparation on submission and reference editor compositing. Additional fixes cover dynamic Combine Text, local bypass, imported drafts, nested path stripping and child revision updates. Earlier suite results apply only to the original versions. Manual verification pending.
+
+## Phase 3
+
+**v0.73.0 · In review** — Implemented [preview controls and editor improvements](README.md#editing-and-previewing-steps). Manual verification pending. Suggested checks follow.
+
+1. Run Prompt Enhancer → Combine Text → Text to Image → AI Edit with fixed seeds. Preview through generation before connecting an output. Check that no History item appears. Run fully, repeat, then force only AI Edit.
+2. Bypass an image operation with a local source. Try masked and reference-editor outpaint separately. Check soundtrack Auto on silent and voiced clips.
+3. Export a parent with a local child image, import it and check that all copies are drafts. Republish a child and confirm its parent asks for review.
+4. Drag a named group, Shift-drag one member, expand child timing details, choose a thumbnail and toggle a conditional section. Check standalone and embedded layouts.
 
 The [earlier roadmap](PIPELINES-ROADMAP-REFERENCE.md) and [extended design](PIPELINES-DESIGN-REFERENCE.md) preserve the previous proposal for future discussion. They do not add requirements to Phase 1 or Phase 2.

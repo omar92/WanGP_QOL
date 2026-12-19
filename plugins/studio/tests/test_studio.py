@@ -1817,7 +1817,17 @@ class StudioTests(TestCase):
             imported = service.pipelines.command(dict(action="import", envelope=exported))
             new_sub_id = next(n for n in imported["graph"]["nodes"] if n["type"] == "pipeline")["local"]["pipeline_id"]
             self.assertNotEqual(new_sub_id, "child_b")
-            self.assertTrue(any(r["id"] == new_sub_id and r.get("published") for r in service.pipelines.library()))
+            child_draft = next(r for r in service.pipelines.library() if r["id"] == new_sub_id)
+            self.assertFalse(child_draft.get("published"))
+            self.assertFalse(child_draft.get("enabled"))
+            before = service.pipelines.library()
+            with self.assertRaises(ValueError):
+                service.pipelines.command(dict(action="import", envelope=dict(exported, graph=dict(exported["graph"], name=""))))
+            self.assertEqual(before, service.pipelines.library())
+            nested = next(n for n in exported["graph"]["nodes"] if n["type"] == "pipeline")
+            nested["local"]["in_m"] = "studio_uploads/private.png"
+            cleaned = service.pipelines.command(dict(action="import", envelope=exported))
+            self.assertNotIn("private.png", str(cleaned))
 
     def test_pipeline_phase2c_rich_inputs_bypass_and_io(self):
         import time
@@ -1964,8 +1974,8 @@ class StudioTests(TestCase):
                 return SimpleNamespace(result=lambda: SimpleNamespace(success=True, generated_files=[str(out)]))
             self.session.submit_task.side_effect = submit_task
 
-            def run(graph, values=None):
-                job = service.pipelines.command(dict(action="test", graph=graph, values=values or {}))
+            def run(graph, values=None, **options):
+                job = service.pipelines.command(dict(action="test", graph=graph, values=values or {}, **options))
                 for _ in range(200):
                     cur = next(x for x in service.list_jobs() if x["id"] == job["id"])
                     if cur["status"] in ("done", "error", "cancelled"):
@@ -1977,7 +1987,8 @@ class StudioTests(TestCase):
             g1 = dict(id="p2b_enh", name="Enhance Outpaint", nodes=[
                 dict(id="p", type="input.text"),
                 dict(id="ep", type="enhance_prompt", local=dict(mode="image", instruction="cinematic"), links=dict(prompt="p")),
-                dict(id="gen", type="t2i", local=dict(model_type="img_m", seed=11), links=dict(prompt="ep")),
+                dict(id="merge", type="combine", local=dict(parts=["", "forest"]), links=dict(part0="ep")),
+                dict(id="gen", type="t2i", local=dict(model_type="img_m", seed=11), links=dict(prompt="merge")),
                 dict(id="op", type="outpaint", local=dict(model_type="img_m", seed=12, video_outpaint_mode="ratio", video_outpaint_ratio="16:9"),
                      links=dict(media="gen", prompt="ep")),
                 dict(id="out", type="out.image", links=dict(media="op")),
@@ -1987,11 +1998,21 @@ class StudioTests(TestCase):
             self.assertEqual(len(enhance_calls), 1)
             self.assertEqual(len(task_calls), 2)
             self.assertTrue(task_calls[0]["prompt"].startswith("Enhanced: a cabin"))
+            self.assertTrue(task_calls[0]["prompt"].endswith("forest"))
             # Repeat unchanged -> text step AND both image steps reused!
             r2 = run(g1, {"p": "a cabin"})
             self.assertEqual(r2["status"], "done", r2)
             self.assertEqual(len(enhance_calls), 1)
             self.assertEqual(len(task_calls), 2)
+
+            preview = run(g1, {"p": "a cabin"}, until="gen", force="gen")
+            self.assertEqual(preview["status"], "done", preview)
+            self.assertFalse(preview["outputs"])
+            self.assertEqual(preview["pipeline_steps"]["ep"]["state"], "Reused")
+            self.assertEqual(preview["pipeline_steps"]["gen"]["state"], "Completed")
+            self.assertIn("seconds", preview["pipeline_steps"]["gen"])
+            self.assertNotIn("op", preview["pipeline_steps"])
+            self.assertEqual(len(task_calls), 3)
 
             # 2. Add Soundtrack with mocked SoundtrackJob
             g_snd = dict(id="p2b_snd", name="Soundtrack Flow", nodes=[
@@ -2000,8 +2021,11 @@ class StudioTests(TestCase):
                      links=dict(media="v")),
                 dict(id="out", type="out.video", links=dict(media="s")),
             ])
+            case = self
             class FakeSoundtrackJob:
                 def __init__(self, session, rdir, jid, source, rev, meta, method, settings, cb, ffmpeg):
+                    case.assertEqual(method, "mmaudio")
+                    case.assertEqual(settings["soundtrack_mode"], "mix")
                     self.video = rdir / ("fake_snd_" + jid + ".mp4")
                     self.video.write_bytes(clip.video)
                     self.method = method
@@ -2010,7 +2034,8 @@ class StudioTests(TestCase):
                     return SimpleNamespace(success=True, generated_files=[str(self.video)], errors=[])
                 def close(self):
                     self.video.unlink(missing_ok=True)
-            with patch("plugins.studio.service._soundtrack_model", return_value={"method": "mmaudio"}), \
+            with patch("plugins.studio.service._soundtrack_model", return_value=service.list_catalog()["models"][-1]), \
+                 patch.object(service, "_probe_media_meta", return_value=dict(has_audio=True, dimensions="96x64", duration_s=2)), \
                  patch("plugins.studio.soundtrack.SoundtrackJob", FakeSoundtrackJob):
                 rs = run(g_snd)
                 self.assertEqual(rs["status"], "done", rs)
@@ -2090,8 +2115,8 @@ class StudioTests(TestCase):
             self.session.submit_task.side_effect = submit_task
             self.session.submit_media_postprocessing.side_effect = submit_post
 
-            def run(graph, values=None):
-                job = service.pipelines.command(dict(action="test", graph=graph, values=values or {}))
+            def run(graph, values=None, **options):
+                job = service.pipelines.command(dict(action="test", graph=graph, values=values or {}, **options))
                 for _ in range(200):
                     cur = next(x for x in service.list_jobs() if x["id"] == job["id"])
                     if cur["status"] in ("done", "error", "cancelled"):
