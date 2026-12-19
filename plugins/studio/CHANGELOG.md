@@ -4,6 +4,15 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.65.0 (2026-12-19)
+
+### Pipeline AI Edit Node
+
+- Finished adding the **AI Edit** processing node to Studio Pipelines (`pipelines.py`, `web/js/pipelines.js`).
+- Fixed invalid UTF-8 bytes (`0x97`) in `pipelines.py` error messages, validated `refs` count type and bounds (`0..32`), guarded missing `editor` metadata in `Pipelines.validate()`, and stripped stale `denoising_strength` alongside `image_edit_mode` in `Run.payload()`.
+- Wired `ai_edit` into `pipelines.js` across the node library, `runConfig`, compatible model filtering, node defaults (`edit_size: 'source'`, no `size` port), port definitions, missing-model warnings, `Check output size` (`api/output-size` with `image_refs`), `Canvas` selector, hidden `denoising_strength` override, model-change handling, and reference add/remove controls capped at `editor.limit - 1`.
+- Added backend regression `test_pipeline_ai_edit_node` in `tests/test_studio.py` and Playwright UI test `test_pipeline_ai_edit_editor_and_run` in `tests/test_studio_ui.py`.
+
 ## v0.64.1 (2026-12-19)
 
 ### Pipeline Standard Upscale

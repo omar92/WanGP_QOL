@@ -1716,6 +1716,127 @@ class StudioTests(TestCase):
             self.assertNotIn("image_start",self.session.submit_task.call_args.args[0])
             self.assertEqual(calls.count("still"),1)
 
+    def test_pipeline_ai_edit_node(self):
+        import time
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            service = StudioService(session_override=self.session, outputs_dir_override=folder)
+            self.session.get_model_def.return_value.update(
+                image_outputs=True,
+                resolution_budget="1024x1024",
+                image_ref_choices={"choices": [["Main", "KI"], ["Reference", "I"]]},
+                max_image_refs=2,
+            )
+            self.session.get_model_def.return_value["metadata"]["media_inputs"] = {"image": {"reference": True}}
+            service.list_catalog = lambda: {"models": [
+                dict(model_type="editor", media_type="image",
+                     capabilities=dict(ai_edit=True, negative=True),
+                     editor=dict(kind="general", route="KI", limit=2, limit_verified=True)),
+                dict(model_type="plain", media_type="image",
+                     capabilities=dict(text=True, image_edit=True, ai_edit=False, negative=True)),
+            ]}
+            original = root / "orig.png"
+            ref = root / "ref.png"
+            Image.new("RGB", (256, 256), (10, 20, 30)).save(original)
+            Image.new("RGB", (128, 128), (40, 50, 60)).save(ref)
+
+            def make_graph(**overrides):
+                node = dict(
+                    id="edit", type="ai_edit", refs=1,
+                    local=dict(model_type="editor", seed=7, edit_size="model",
+                               prompt="Edit @Image1 with style of @Image2",
+                               image_edit_mode="VG", denoising_strength=0.4),
+                    links=dict(image_guide="src", ref0="ref_in"),
+                )
+                node.update(overrides)
+                return dict(id="aiedit", name="AI Edit Flow", nodes=[
+                    dict(id="src", type="input.image", required=True),
+                    dict(id="ref_in", type="input.image", required=True),
+                    node,
+                    dict(id="out", type="out.image", links=dict(media="edit")),
+                ])
+
+            # Validation rejects missing prompt, invalid edit_size, unconnected ref, non-ai_edit model, and >limit refs.
+            bad_prompt = make_graph()
+            bad_prompt["nodes"][2]["local"]["prompt"] = "  "
+            with self.assertRaisesRegex(ValueError, "AI Edit — describe the change"):
+                service.pipelines.command(dict(action="publish", graph=bad_prompt))
+
+            bad_size = make_graph()
+            bad_size["nodes"][2]["local"]["edit_size"] = "huge"
+            with self.assertRaisesRegex(ValueError, "Choose an AI Edit canvas"):
+                service.pipelines.command(dict(action="publish", graph=bad_size))
+
+            bad_ref = make_graph()
+            del bad_ref["nodes"][2]["links"]["ref0"]
+            with self.assertRaisesRegex(ValueError, "connect or remove reference 1"):
+                service.pipelines.command(dict(action="publish", graph=bad_ref))
+
+            bad_model = make_graph()
+            bad_model["nodes"][2]["local"]["model_type"] = "plain"
+            with self.assertRaisesRegex(ValueError, "incompatible model"):
+                service.pipelines.command(dict(action="publish", graph=bad_model))
+
+            too_many_refs = make_graph()
+            too_many_refs["nodes"][2]["refs"] = 2
+            too_many_refs["nodes"][2]["links"]["ref1"] = "ref_in"
+            with self.assertRaisesRegex(ValueError, "accepts 2 images including the original"):
+                service.pipelines.command(dict(action="publish", graph=too_many_refs))
+
+            bad_ref_type = make_graph()
+            bad_ref_type["nodes"][2]["refs"] = True
+            with self.assertRaisesRegex(ValueError, "Invalid node label or reference count"):
+                service.pipelines.command(dict(action="publish", graph=bad_ref_type))
+
+            # Run valid AI Edit pipeline and verify payload/settings, reuse, and invalidation.
+            calls = []
+            def submit(settings, callbacks):
+                calls.append(settings)
+                path = root / (settings["output_filename"] + ".png")
+                Image.new("RGB", (1024, 1024), (len(calls), 10, 20)).save(path)
+                return SimpleNamespace(result=lambda: SimpleNamespace(success=True, generated_files=[str(path)]))
+            self.session.submit_task.side_effect = submit
+
+            def run(action_graph, values):
+                job = service.pipelines.command(dict(action="test", graph=action_graph, values=values))
+                for _ in range(200):
+                    current = next(x for x in service.list_jobs() if x["id"] == job["id"])
+                    if current["status"] in ("done", "error", "cancelled"):
+                        return current
+                    time.sleep(.02)
+                self.fail("AI Edit pipeline did not finish")
+
+            graph = make_graph()
+            values = {"src": original.name, "ref_in": ref.name}
+            first = run(graph, values)
+            self.assertEqual(first["status"], "done", first)
+            self.assertEqual(len(calls), 1)
+            q = calls[0]
+            self.assertEqual(q["video_prompt_type"], "KI")
+            self.assertEqual([Path(p).name for p in q["image_refs"]], ["orig.png", "ref.png"])
+            self.assertEqual(q["prompt"], "Edit image 1 with style of image 2")
+            self.assertEqual(q["resolution"], "1024x1024")
+            self.assertNotIn("image_edit_mode", q)
+
+            # Unchanged repeat reuses the cached step.
+            second = run(graph, values)
+            self.assertEqual(second["status"], "done", second)
+            self.assertEqual(len(calls), 1)
+
+            # Changing edit_size invalidates the cache and submits with source size.
+            graph_source = make_graph()
+            graph_source["nodes"][2]["local"]["edit_size"] = "source"
+            third = run(graph_source, values)
+            self.assertEqual(third["status"], "done", third)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[1]["resolution"], "256x256")
+
+            # Changing reference bytes invalidates the cache even with the same edit_size.
+            Image.new("RGB", (128, 128), (200, 100, 50)).save(ref)
+            fourth = run(graph_source, values)
+            self.assertEqual(fourth["status"], "done", fourth)
+            self.assertEqual(len(calls), 3)
+
     def test_pipeline_run_reuse_restore_and_retry(self):
         import time
         with TemporaryDirectory() as folder:

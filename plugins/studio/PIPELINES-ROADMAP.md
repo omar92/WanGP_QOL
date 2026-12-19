@@ -6,7 +6,7 @@ Build a custom task by linking normal Studio operations. Let the creator choose 
 
 ## First release
 
-- **Five processing operations** — Text to Image, Image to Image, Text to Video, Image to Video (Animate an image) and Standard Upscale for stills and video. Use the existing spatial enlargement choices. Exclude AI Upscale, Enhance Quality, interpolation, audio and other tasks.
+- **Six processing operations** — Text to Image, Image to Image, AI Edit, Text to Video, Image to Video (Animate an image) and Standard Upscale for stills and video. Use the existing spatial enlargement choices. Exclude AI Upscale, Enhance Quality, interpolation, audio and other tasks.
 - **Four exposed types** — image, text, size and seed. The Inspector retains the other ordinary settings, including duration, model, presets, LoRAs and advanced controls. Use fixed values for shared constants and Combine Text for explicit prompt templates.
 - **One result** — connect Image Output or Video Output to determine task placement. Execute required steps sequentially. Reuse each node's last successful result when its resolved inputs and settings still match. Retry a failed step without repeating completed work.
 - **Simple publishing** — keep one editable draft, one published copy and an enabled flag. Freeze each run and save its configuration with the result for Load settings.
@@ -17,7 +17,7 @@ Build a custom task by linking normal Studio operations. Let the creator choose 
 |---|---|---|
 | 1A · Foundation | In review | Ordinary composer checks passed. Native Lanczos files confirmed the source-derived naming convention. [File handoff](PIPELINES-DESIGN.md#intermediate-files) now tested with those names in isolated image and video sessions. |
 | 1B · Editor | In review | Browser checks covered editing, connections, drafts, exposing fields, Combine Text, undo and form preview. Check model-specific settings against additional installed models. |
-| 1C · Execution | In review | Simulated all five operations, last-result reuse, failed-step retry and cancellation. Verify native previews, timing and encoded results. |
+| 1C · Execution | In review | Simulated all six operations, last-result reuse, failed-step retry and cancellation. Verify native previews, timing and encoded results. |
 | 1D · Studio integration | In review | Studio publication, disable, History restore, repeated Generate and narrow layouts exercised. Verify the full native round trip after restart. |
 
 ### 1A — Foundation

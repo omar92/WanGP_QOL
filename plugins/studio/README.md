@@ -49,7 +49,7 @@ Studio uses WanGP’s runtime dependencies. Individual models, LoRAs and process
 
 ## Studio Pipelines
 
-Choose **Pipelines** in the top bar and start with **Generate a larger image**, **Animate a generated image**, **Restore and animate a portrait** or a blank canvas. Each starter makes an independent editable draft. Select compatible models for unresolved steps. Ordinary **Image to Image** needs a model with image control support.
+Choose **Pipelines** in the top bar and start with **Generate a larger image**, **Animate a generated image**, **Restore and animate a portrait** or a blank canvas. Each starter makes an independent editable draft. Select compatible models for unresolved steps. Ordinary **Image to Image** needs a model with image control support. **AI Edit** accepts a source image, optional ordered references up to the selected model's image limit (supporting `@Image1`, `@Image2`, ... mentions in the prompt) and a **Canvas** sizing choice (*Source size if it fits* or *Model budget*).
 
 1. Add nodes from the library by clicking or dragging. Drag a card to move it, drag the background to pan, and use the wheel, **+**, **−** or **Fit** to zoom. Connect an output by clicking it and then a compatible input. The Inspector also has connection pickers. Use Undo/Redo or Ctrl+Z / Ctrl+Y outside fields.
 2. Select a card to edit its settings, including model, preset, LoRAs and model-specific fields. **Expose to Studio** creates a named image, text, size or seed input. **Create fixed value** shares a constant. Connecting overrides the local value and disconnecting restores it. Use **Combine Text** to join instructions and user text. A direct prompt link replaces the prompt.

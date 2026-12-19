@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const uid = () => 'n' + crypto.getRandomValues(new Uint32Array(3)).join('_');
 const clone = structuredClone;
-const names = {t2i:'Text to Image',i2i:'Image to Image',t2v:'Text to Video',i2v:'Image to Video',
+const names = {t2i:'Text to Image',i2i:'Image to Image',ai_edit:'AI Edit',t2v:'Text to Video',i2v:'Image to Video',
   upscale:'Standard Upscale',combine:'Combine Text','out.image':'Image Output','out.video':'Video Output'};
 const types = ['image','text','size','seed'];
 for (const k of types) {
@@ -87,7 +87,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
   const jobFor = id=>state.jobs.find(j=>j.pipeline_id===id);
   // A queue snapshot can be opened as a new draft with the same node IDs.
   // Only show results for the wiring and settings actually submitted.
-  const runConfig = g=>JSON.stringify(g.nodes.map(({id,type,links,local})=>({id,type,links,local})));
+  const runConfig = g=>JSON.stringify(g.nodes.map(({id,type,links,local,refs})=>({id,type,links,local,refs})));
   let submittedConfig;
   const err = e=>toast(e.message,'error');
   function options(mode) {
@@ -119,13 +119,13 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
   }
   refresh().catch(err);
   function compatible(t) {
-    const remembered=state.lastModelByMode[{t2i:'Text to image',i2i:'Image to image',t2v:'Text to video',i2v:'Animate an image'}[t]];
+    const remembered=state.lastModelByMode[{t2i:'Text to image',i2i:'Image to image',ai_edit:'AI Edit',t2v:'Text to video',i2v:'Animate an image'}[t]];
     const score=m=>16*(m.model_type===remembered)+8*(m.availability?.status==='available')+
       4*isFastModel(m)+2*favorites.has(m.model_type)+Number(m.availability?.status==='partial');
     return state.models.filter(m=>{
       const c=m.capabilities;
       return m.media_type===(t.endsWith('v')?'video':'image') && !c.matting && !c.layers &&
-        !c.character_swap && !c.required_file && c[t==='i2i'?'image_edit':t==='i2v'?'start_frame':'text'];
+        !c.character_swap && !c.required_file && c[t==='i2i'?'image_edit':t==='ai_edit'?'ai_edit':t==='i2v'?'start_frame':'text'];
     }).sort((a,b)=>score(b)-score(a));
   }
   function processors(kind) {
@@ -133,9 +133,11 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
   }
   function make(type,x,y,label) {
     const local={};
-    if (['t2i','i2i','t2v','i2v'].includes(type)) {
+    if (['t2i','i2i','ai_edit','t2v','i2v'].includes(type)) {
       const m=compatible(type).find(m=>m.availability?.status==='available');
-      Object.assign(local,{model_type:m?.model_type||'',seed:-1,quality:'balanced',prompt:'',size:{...defaultSize}});
+      Object.assign(local,{model_type:m?.model_type||'',seed:-1,quality:'balanced',prompt:''});
+      if(type==='ai_edit')local.edit_size='source';
+      else local.size={...defaultSize};
       if(type.endsWith('v'))local.duration_s=5;
       if (type==='i2i') local.image_edit_mode=m?.image_edit_modes?.[0]?.value||'';
     }
@@ -363,12 +365,13 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     if(t==='combine')return Object.fromEntries(n.local.parts.map((_,i)=>['part'+i,'text']));
     if(t.includes('.'))return {};
     const result={},caps=modelOf(n)?.capabilities||{};
-    if(t==='i2i')result.image_guide='image';
+    if(t==='i2i'||t==='ai_edit')result.image_guide='image';
     if(t==='i2v'){result.image_start='image';if(caps.end_frame)result.image_end='image';}
-    if(t.startsWith('i')&&caps.ref_images)for(let i=0;i<(n.refs||0);i++)result['ref'+i]='image';
+    if(t==='ai_edit')for(let i=0;i<(n.refs||0);i++)result['ref'+i]='image';
+    else if(t.startsWith('i')&&caps.ref_images)for(let i=0;i<(n.refs||0);i++)result['ref'+i]='image';
     result.prompt='text';
     if(caps.negative)result.negative_prompt='text';
-    return {...result,size:'size',seed:'seed'};
+    return t==='ai_edit'?{...result,seed:'seed'}:{...result,size:'size',seed:'seed'};
   }
   function portLabel(key) {
     return ({image_guide:'Source image',image_start:'Start frame',image_end:'End frame',negative_prompt:'Negative prompt',
@@ -405,7 +408,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       card.onkeydown=e=>{if(e.key==='Enter'&&e.target===card){selected=n.id;draw();inspect();}};
       el('strong',card,n.label);
       el('small',card,[names[n.type],modelOf(n)?.name||n.local.process_id].filter(Boolean).join(' · '));
-      if(['i2i','t2i','i2v','t2v'].includes(n.type)&&!modelOf(n))el('small',card,'Choose a model','pipe-error');
+      if(['i2i','t2i','ai_edit','i2v','t2v'].includes(n.type)&&!modelOf(n))el('small',card,'Choose a model','pipe-error');
       for(const [port,type] of Object.entries(ports(n))) {
         const b=button(card,(n.links[port]?'● ':'○ ')+portLabel(port),()=>{
           if(connected)connect(n,port,connected);
@@ -515,6 +518,13 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       const input=node(n.links[sourcePort]);
       const size=node(n.links.size);
       const path=activeValues[input?.id]??input?.local.value??l[sourcePort];
+      if(n.type==='ai_edit'){
+        if(!path){sizeReadout.textContent=input?'Size depends on the upstream image.':'Choose a source image first.';return;}
+        const payload={model_type:key,task_name:'AI Edit',edit_size:l.edit_size||'source',attachments:{image_refs:[path]}};
+        const result=await api('api/output-size',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+        sizeReadout.textContent=[result.resolution,result.video_length&&result.video_length+' frames',...(result.warnings||[])].filter(Boolean).join(' · ');
+        return;
+      }
       if(input&&!path){sizeReadout.textContent='Size depends on the upstream image.';return;}
       const payload={model_type:key,task_name:({t2i:'Text to image',i2i:'Image to image',i2v:'Animate an image',t2v:'Text to video'})[n.type],
         duration_s:l.duration_s,attachments:{[sourcePort]:path},...(activeValues[size?.id]??size?.local.value??l.size)};
@@ -528,7 +538,8 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     }),[['','Model defaults'],...schema.presets.map(p=>[p.id,p.name||p.id])]);
     bind(box,'Quality',l,'quality',['fast','balanced','high']);
     if(kind(n)==='video')bind(box,'Duration (seconds)',l,'duration_s','number');
-      if(n.type==='i2i'){
+    if(n.type==='ai_edit')bind(box,'Canvas',l,'edit_size',[['source','Source size if it fits'],['model','Model budget']]);
+    if(n.type==='i2i'){
       bind(box,'Edit mode',l,'image_edit_mode',schema.image_edit_modes.map(m=>[m.value,m.label]),true);
       if(l.image_edit_mode?.includes('G')){
         const f=field(box,'Strength',l.denoising_strength??.75,v=>change(()=>l.denoising_strength=v,false),'number');
@@ -555,7 +566,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
     const adv=el('details',box);el('summary',adv,'Advanced settings');
     button(adv,'Reset overrides',()=>change(()=>l.advanced_overrides={}));
     const defaults={...schema.defaults,...preset?.values};
-    for(const f of schema.fields)if(!(f.key==='denoising_strength'&&l.image_edit_mode?.includes('G')))
+    for(const f of schema.fields)if(!(f.key==='denoising_strength'&&(n.type==='ai_edit'||l.image_edit_mode?.includes('G'))))
       singleSetting(adv,f,l.advanced_overrides??={},defaults);
   }
   function inspect() {
@@ -633,7 +644,7 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
         for (const k of keys) delete n.local[k];
         n.local.model_type=v;
         const m=modelOf(n);
-        n.local.image_edit_mode=m?.image_edit_modes?.[0]?.value||'';
+        if(n.type==='i2i')n.local.image_edit_mode=m?.image_edit_modes?.[0]?.value||'';
         if(perModel[v])Object.assign(n.local,perModel[v]);
       }),[['','Select model…'],...models.map(m=>[m.model_type,m.name+' · '+m.availability?.status])]);
       const search=field(inspector,'Find a model','',()=>{});
@@ -648,8 +659,11 @@ export function setupPipelines({state,api,toast,setMode,renderProcessorFields,sh
       search.oninput=filter;
       const box=el('div',inspector);
       settings(n,box).catch(report);
-      if(n.type.startsWith('i')&&modelOf(n)?.capabilities.ref_images)
-        button(inspector,'Add reference',()=>change(()=>n.refs=(n.refs||0)+1)).disabled=n.refs>=(modelOf(n).capabilities.single_reference?1:modelOf(n).reference_limit||32);
+      const m=modelOf(n);
+      const maxRefs=n.type==='ai_edit'?Math.max(0,(m?.editor?.limit||1)-1):
+        (n.type.startsWith('i')&&m?.capabilities.ref_images?(m.capabilities.single_reference?1:m.reference_limit||32):0);
+      if(maxRefs>0)
+        button(inspector,'Add reference',()=>change(()=>n.refs=(n.refs||0)+1)).disabled=(n.refs||0)>=maxRefs;
       if(n.refs)button(inspector,'Remove last reference',()=>change(()=>delete n.links['ref'+(--n.refs)]));
     }
     for(const [port,type] of Object.entries(ports(n)))property(n,port,type);

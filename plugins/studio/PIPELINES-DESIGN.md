@@ -20,7 +20,7 @@ The creator chooses how much control to pass along. A fixed prompt might protect
 | Image, text, size and seed inputs, fixed values, Combine Text, one image or video output | Additional input types, batch expansion, conditional execution, loops and multiple final outputs |
 | Editable starter drafts, one published copy, enabled state, progress, History, manual retry and automatic reuse across runs | Sub-pipelines, import/export, arbitrary per-node execution, automatic retries |
 
-The five processing operations are the agreed scope. Supporting controls and example layouts below are design guidance. The JSON example is illustrative. No graph library, file format, API endpoint or storage location has been committed to yet.
+The six processing operations (including AI Edit) are the agreed scope. Supporting controls and example layouts below are design guidance. The JSON example is illustrative. No graph library, file format, API endpoint or storage location has been committed to yet.
 
 ## 2. Starting a pipeline
 

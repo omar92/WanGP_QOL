@@ -317,6 +317,80 @@ class StudioBrowserTests(TestCase):
         self.assertTrue(editor.evaluate("e=>e.scrollWidth<=e.clientWidth+1"))
         self.assertFalse(self.errors)
 
+    def test_pipeline_ai_edit_editor_and_run(self):
+        page = self.page
+        self.service.list_postprocesses = lambda: dict(video=[], image=[])
+        root = self.service.outputs_dir()
+        def fake(prefix):
+            path = root / (prefix + ".png")
+            Image.new("RGB", (80, 80), "blue").save(path)
+            return SimpleNamespace(result=lambda: SimpleNamespace(success=True, generated_files=[str(path)]))
+        self.session.submit_task.side_effect = lambda settings, callbacks: fake(settings["output_filename"])
+
+        editor = page.locator("#pipeline-editor")
+        def click(name):
+            editor.get_by_role("button", name=name, exact=True).click()
+
+        page.click("#pipelines")
+        page.locator(".pipe-starter").nth(0).click()
+        # Add Image Input x2, AI Edit, Image Output
+        lib = editor.locator(".pipe-library")
+        lib.get_by_role("button", name="Image Input", exact=True).click()
+        editor.locator(".pipe-inspect").get_by_label("Node name").fill("Original")
+        page.keyboard.press("Tab")
+        lib.get_by_role("button", name="Image Input", exact=True).click()
+        editor.locator(".pipe-inspect").get_by_label("Node name").fill("Style ref")
+        page.keyboard.press("Tab")
+        lib.get_by_role("button", name="Image Output", exact=True).click()
+        lib.get_by_role("button", name="AI Edit", exact=True).click()
+
+        # Verify no Size port, Canvas selector present, and reference limit enforced (limit=2 -> 1 extra ref).
+        insp = editor.locator(".pipe-inspect")
+        insp.get_by_label("Canvas").wait_for()
+        self.assertEqual(insp.locator('[data-port="size"]').count(), 0)
+        self.assertEqual(editor.locator(".pipe-card", has_text="AI Edit").locator('[data-port="size"]').count(), 0)
+        insp.get_by_role("button", name="Add reference").click()
+        insp.locator('[data-port="ref0"]').wait_for()
+        self.assertTrue(insp.get_by_role("button", name="Add reference").is_disabled())
+
+        # Wire Original -> Source image, Style ref -> Reference 1, set prompt and Canvas = model.
+        insp.locator('[data-port="image_guide"]').select_option(label="Original")
+        insp.locator('[data-port="ref0"]').select_option(label="Style ref")
+        insp.get_by_label("Canvas").select_option("model")
+        insp.locator(".pipe-prop", has_text="Local Prompt").locator("textarea").fill("Edit @Image1 like @Image2")
+        page.keyboard.press("Tab")
+        insp.get_by_role("button", name="Check output size").click()
+        page.wait_for_function("document.querySelector('#pipeline-editor .pipe-inspect')?.textContent.includes('Size depends on the upstream image')")
+
+        # Wire AI Edit -> Image Output.
+        editor.locator(".pipe-card strong", has_text="Image Output").click()
+        insp.locator('[data-port="media"]').select_option(label="AI Edit")
+
+        click("Save draft")
+        page.get_by_text("Saved draft", exact=True).wait_for()
+        click("Publish")
+        page.get_by_text("Published in image", exact=True).wait_for()
+        click("Close")
+
+        page.click('.mode-tab[data-mode="image"]')
+        page.select_option("#task", label="Untitled pipeline")
+        form = page.locator("#pipeline-form")
+        orig_box = form.locator(".pipe-image", has_text="Original *")
+        ref_box = form.locator(".pipe-image", has_text="Style ref *")
+        orig_box.locator("select").select_option("first.png")
+        ref_box.locator("select").select_option("second.png")
+        with page.expect_response("**/api/pipelines") as response:
+            form.get_by_role("button", name="Generate").click()
+        self.assertTrue(response.value.ok, response.value.text())
+        page.wait_for_function("state.jobs.some(j => j.pipeline_id && j.status === 'done')")
+
+        self.assertEqual(self.session.submit_task.call_count, 1)
+        queued = self.session.submit_task.call_args.args[0]
+        self.assertEqual(queued["video_prompt_type"], "KI")
+        self.assertEqual([Path(p).name for p in queued["image_refs"]], ["first.png", "second.png"])
+        self.assertEqual(queued["prompt"], "Edit image 1 like image 2")
+        self.assertFalse(self.errors)
+
     def test_download_sizes(self):
         page = self.page
         page.evaluate("""() => {

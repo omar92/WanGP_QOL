@@ -62,6 +62,7 @@ def discard_step(root, prefix):
 TASKS = {
     "t2i": "Text to image",
     "i2i": "Image to image",
+    "ai_edit": "AI Edit",
     "t2v": "Text to video",
     "i2v": "Animate an image",
     "upscale": "Standard Upscale",
@@ -158,13 +159,22 @@ def graph_order(graph, draft=False):
                 kind = "video" if t.endswith("v") else "image"
                 ports.update(PORTS)
                 check(local.get("model_type"), f"{label} — choose a compatible model.")
-                if t.startswith("i"):
+                if t == "ai_edit":
+                    ports.pop("size")
+                    check(local.get("edit_size", "source") in ("source", "model"), "Choose an AI Edit canvas.")
+                    check("prompt" in links or str(local.get("prompt") or "").strip(), "AI Edit — describe the change.")
+                    refs = n.get("refs", 0)
+                    check(isinstance(refs, int) and not isinstance(refs, bool) and 0 <= refs <= 32, "Invalid AI Edit reference count.")
+                    for i in range(refs):
+                        ports[f"ref{i}"] = "image"
+                        check(f"ref{i}" in links, f"AI Edit — connect or remove reference {i+1}.")
+                if t in ("ai_edit", "i2i", "i2v"):
                     slot = "image_start" if t == "i2v" else "image_guide"
                     ports[slot] = "image"
                     if t == "i2v":
                         ports["image_end"] = "image"
                     for port in links:
-                        if re.fullmatch(r"ref[0-9]{1,3}", port):
+                        if t != "ai_edit" and re.fullmatch(r"ref[0-9]{1,3}", port):
                             ports[port] = "image"
                     check(slot in links or local.get(slot), f"{label} — connect a source image.")
         elif t == "combine":
@@ -360,7 +370,7 @@ class Pipelines:
                     check(local.get("value"), "Select a fixed image.")
                 continue
             model = models.get(local["model_type"])
-            cap = {"i2v": "start_frame", "i2i": "image_edit"}.get(t, "text")
+            cap = {"i2v": "start_frame", "i2i": "image_edit", "ai_edit": "ai_edit"}.get(t, "text")
             kind = "video" if t.endswith("v") else "image"
             kinds[node["id"]] = kind
             check(
@@ -378,6 +388,11 @@ class Pipelines:
                 check(caps.get(key) or not (links.get(port) or local.get(port)), f"Unsupported {port}.")
             refs = sum(k.startswith("ref") for k in links)
             limit = 1 if caps.get("single_reference") else model.get("reference_limit") or 32
+            if t == "ai_edit":
+                editor = model.get("editor") or {}
+                editor_limit = editor.get("limit") or 1
+                check(refs + 1 <= editor_limit, f"AI Edit accepts {editor_limit} images including the original.")
+                continue
             check(not refs or caps.get("ref_images") and refs <= limit, "Unsupported reference count.")
         return order
 
@@ -526,10 +541,20 @@ class Run:
             )
             if k in local
         }
-        size = local.get("size") or {}
+        size = {} if t == "ai_edit" else local.get("size") or {}
         payload.update({k: size[k] for k in ("aspect", "resolution_tier", "image_framing") if k in size})
         attachments = {}
-        if t in ("i2i", "i2v"):
+        if t == "ai_edit":
+            ports = ["image_guide", *(f"ref{i}" for i in range(n.get("refs", 0)))]
+            check(all(local.get(p) for p in ports), "Supply the original and all AI Edit references.")
+            attachments["image_refs"] = [local[p] for p in ports]
+            payload["image_ref_meta"] = [
+                {"uid": f"{key}-{port}", "label": f"Image {i}"} for i, port in enumerate(ports, 1)
+            ]
+            payload["edit_size"] = local.get("edit_size", "source")
+            payload.pop("image_edit_mode", None)
+            payload.pop("denoising_strength", None)
+        elif t in ("i2i", "i2v"):
             slots = ("image_guide",) if t == "i2i" else ("image_start", "image_end")
             attachments = {slot: local[slot] for slot in slots if local.get(slot)}
             check(slots[0] in attachments, "Choose a source image.")
@@ -539,7 +564,7 @@ class Run:
                 attachments["image_refs"] = [local[p] for p in refs]
                 payload["image_ref_meta"] = [{"uid": n["links"][p], "label": p} for p in refs]
         payload.update(task_name=TASKS[t], seed=self.seed(key, local.get("seed", -1)), attachments=attachments)
-        if t.startswith("i") and "@Image" in payload.get("prompt", ""):
+        if t in ("ai_edit", "i2i", "i2v") and "@Image" in payload.get("prompt", ""):
             payload["prompt_raw"] = payload["prompt"]
             payload["prompt"] = re.sub(
                 r"(?<![\w@])@Image([1-9]\d*)(?!\w)", r"image \1", payload["prompt"], flags=re.ASCII
