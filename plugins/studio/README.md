@@ -12,17 +12,20 @@ Studio is a task-first workspace for [WanGP](https://github.com/deepbeepmeep/Wan
 
 Ever wished WanGP had *your* button? **Pipelines** let you chain whole Studio tasks together in a friendly node editor — no ComfyUI-style model plumbing, each node is a complete task you already know.
 
-![Pipeline editor: Text to Image, Animate and Upscale nodes wired together with an Inspector](docs/screenshots/pipeline-editor.png)
+![Redesigned pipeline editor: task nodes wired together with colour-coded ports, Inspector and floating canvas toolbar](docs/screenshots/pipeline-editor.png)
 
 - **Build once, use like a task.** Wire Text to Image → Animate → Upscale, publish, and your pipeline appears in Studio's task picker with only the inputs you chose to expose. Next time it's one form and one Generate button.
-- **Ask or fix every value.** *Ask for image / text / size / seed* inputs become the pipeline's Studio form (name them: *Portrait*, *Motion*, *Reference 1*…). *Fixed* values stay baked in and can feed several steps at once — change once, changed everywhere. **Combine Text** merges your fixed instructions ("keep the same face, colors and pose") with whatever the user types.
+- **Ask or fix every value.** *Ask for image / text / choice / number / toggle / size / seed* inputs become the pipeline's Studio form (name them: *Portrait*, *Motion*, *Reference 1*…). *Fixed* values stay baked in and can feed several steps at once — change once, changed everywhere. **Combine Text** merges your fixed instructions ("keep the same face, colors and pose") with whatever the user types.
 - **A real Inspector per step.** Click any node to set its model, preset, LoRAs and advanced settings. Connect a wire and it overrides the Inspector value; disconnect and your local value comes back.
 - **Unchanged steps are never re-run.** Same inputs, same settings, same seed → the stored result is reused instantly and labelled **Reused**. Change only the motion text and only the animation and upscale redo their work.
-- **Start from a recipe, not a blank canvas.** *Animate a generated image*, *Restore and animate a portrait*, *Edit and enlarge an image*, *Generate a larger image* — or start blank and add nodes from the grouped library.
+- **Start from a recipe, not a blank canvas.** Nine Studio Templates — *Animate a generated image*, *Restore and animate a portrait*, *Edit and enlarge an image*, *Portrait enhancement*, *Cinematic scene*, *AI editor*, *Background removal* and more. **Use Template** makes your own editable copy; the template itself never changes.
+- **An editor that feels like a workspace, not a diagram tool.** Graph / Studio Form / Run views, colour-coded typed wires you can drag onto empty canvas to get only the compatible next steps, insert-a-node-on-a-wire, groups, multi-select, auto-tidy, snap-to-grid and an optional minimap. Unused nodes dim and tell you why they won't run.
+- **Design the form your users see.** The **Studio Form** builder lets you drag inputs into sections, rename labels, add help text and placeholders, mark fields required, and show fields conditionally — with a live preview of the exact form Studio will render.
+- **Drafts you can't lose, publishing you can review.** Drafts autosave with conflict recovery, the library separates Templates, My Drafts and Published pipelines with search, filters and favorites, and **Publish** first shows a summary of what changed. Deleting a draft or pipeline is guarded — published work and pipelines other pipelines depend on can't vanish by accident.
 - **Watch it work.** Step previews appear on the canvas as each node finishes, and if a step fails, **Retry from failed step** keeps the finished work instead of starting over.
 - **More nodes as you grow:** AI Edit with ordered `@Image1` references, AI Upscale, Frame Interpolation, Remove Background, Character Swap, Style Transfer, Outpaint, Add Soundtrack, Prompt Enhancer, Grab Frame — plus choice/number/toggle inputs, node bypass, reusable sub-pipelines, and JSON export/import to share workflows.
 
-![Pipelines library with starter recipes and your saved pipelines](docs/screenshots/pipelines-library.png)
+![Pipelines library: Studio Templates, your drafts and published pipelines with search and filters](docs/screenshots/pipelines-library.png)
 
 ## Why Studio over the main WanGP UI?
 
