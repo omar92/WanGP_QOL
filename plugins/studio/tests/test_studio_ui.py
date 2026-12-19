@@ -604,6 +604,43 @@ class StudioBrowserTests(TestCase):
         self.assertTrue(editor.evaluate("e => e.scrollWidth <= e.clientWidth + 1"))
         self.assertFalse(self.errors)
 
+    def test_pipeline_phase2c_inputs_and_import_export(self):
+        page = self.page
+        self.service.list_postprocesses = lambda: dict(video=[], image=[])
+        editor = page.locator("#pipeline-editor")
+        page.click("#pipelines")
+        editor.locator(".pipe-starter").first.wait_for()
+        # Import JSON control present in Library header.
+        editor.locator("label", has_text="Import JSON").wait_for()
+        editor.locator(".pipe-starter").nth(0).click()
+        editor.locator(".pipe-lib-group").first.wait_for()
+        lib = editor.locator(".pipe-library")
+        for label in ("Choice Input", "Number Input", "Toggle Input", "Fixed Choice", "Fixed Number", "Fixed Toggle"):
+            lib.get_by_role("button", name=label, exact=True).wait_for()
+
+        # Choice Input edits choices & updates dropdown.
+        lib.get_by_role("button", name="Choice Input", exact=True).click()
+        editor.locator('.pipe-inspect label.pipe-field:has(span:text-is("Choices (one per line)")) textarea').fill("Alpha\nBeta")
+        page.keyboard.press("Tab")
+        editor.locator('.pipe-inspect label.pipe-field:has(span:text-is("Default")) select').select_option("Beta")
+
+        # Number Input shows synced range + number controls.
+        lib.get_by_role("button", name="Number Input", exact=True).click()
+        editor.locator(".pipe-inspect .pipe-number-row input[type='range']").wait_for()
+        editor.locator(".pipe-inspect .pipe-number-row input[type='number']").wait_for()
+
+        # Toggle Input renders checkbox.
+        lib.get_by_role("button", name="Toggle Input", exact=True).click()
+        editor.locator('.pipe-inspect label.pipe-field:has(span:text-is("Default")) input[type="checkbox"]').wait_for()
+
+        # Export JSON button exists in editor toolbar.
+        editor.get_by_role("button", name="Export JSON", exact=True).wait_for()
+
+        # Bypassable node shows Enabled toggle port.
+        lib.get_by_role("button", name="Standard Upscale", exact=True).click()
+        editor.locator(".pipe-card", has_text="Standard Upscale").locator('[data-port="enabled"]').wait_for()
+        self.assertFalse(self.errors)
+
     def test_pipeline_phase2b_nodes(self):
         page = self.page
         self.service.list_postprocesses = lambda: dict(video=[], image=[])

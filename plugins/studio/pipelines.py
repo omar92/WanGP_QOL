@@ -152,7 +152,9 @@ TASKS = {
     "grab_frame": "Grab Frame",
     "enhance_prompt": "Enhance prompt",
 }
-VALUES = ("text", "image", "size", "seed")
+VALUES = ("text", "image", "size", "seed", "choice", "number", "toggle")
+BYPASSABLE_NODES = ("upscale", "interpolate", "ai_upscale", "soundtrack", "outpaint", "remove_bg", "enhance_prompt")
+PORT_TYPE_FOR_NODE = {"choice": "text"}
 IDENT = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 PORTS = {"prompt": "text", "negative_prompt": "text", "size": "size", "seed": "seed"}
 
@@ -206,6 +208,21 @@ def graph_order(graph, draft=False):
             )
         if t in ("upscale", "interpolate"):
             check(not n.get("local", {}).get("secondary"), "Combined processing is not supported.")
+        if t in ("input.choice", "fixed.choice"):
+            choices = n.get("local", {}).get("choices", [])
+            check(
+                isinstance(choices, list) and 1 <= len(choices) <= 50 and all(isinstance(c, str) and c for c in choices),
+                f"{n.get('label') or t} — add 1 to 50 non-empty choices.",
+            )
+            val = n.get("local", {}).get("value")
+            check(val in (None, "") or val in choices, f"{n.get('label') or t} — default must be one of the choices.")
+        if t in ("input.number", "fixed.number"):
+            lo = float(n.get("local", {}).get("min", 0))
+            hi = float(n.get("local", {}).get("max", 100))
+            check(lo < hi, f"{n.get('label') or t} — max must be greater than min.")
+            val = n.get("local", {}).get("value")
+            if val is not None:
+                check(lo <= float(val) <= hi, f"{n.get('label') or t} — value must be between {lo} and {hi}.")
     # Incomplete drafts are fine, cyclic drafts would also break canvas traversal.
     visiting, seen = set(), set()
 
@@ -234,7 +251,8 @@ def graph_order(graph, draft=False):
         t, links, local = n["type"], n.get("links", {}), n.get("local", {})
         label = n.get("label") or t
         ports = {}
-        kind = t.split(".")[-1]
+        raw_kind = t.split(".")[-1]
+        kind = PORT_TYPE_FOR_NODE.get(raw_kind, raw_kind)
         if t in TASKS:
             if t == "upscale":
                 ports["media"] = "media"
@@ -297,6 +315,10 @@ def graph_order(graph, draft=False):
             else:
                 kind = "video" if t.endswith("v") else "image"
                 ports.update(PORTS)
+                if t in ("t2v", "i2v"):
+                    ports["duration_s"] = "number"
+                if t == "i2i":
+                    ports["denoising_strength"] = "number"
                 check(local.get("model_type"), f"{label} — choose a compatible model.")
                 if t == "ai_edit":
                     ports.pop("size")
@@ -316,6 +338,8 @@ def graph_order(graph, draft=False):
                         if t != "ai_edit" and re.fullmatch(r"ref[0-9]{1,3}", port):
                             ports[port] = "image"
                     check(slot in links or local.get(slot), f"{label} — connect a source image.")
+            if t in BYPASSABLE_NODES:
+                ports["enabled"] = "toggle"
         elif t == "combine":
             kind = "text"
             ports = {f"part{i}": "text" for i in range(len(local["parts"]))}
@@ -395,6 +419,20 @@ def write_json(path, data):
         tmp.unlink(missing_ok=True)
 
 
+def strip_graph_paths(graph):
+    """Strip host/outputs file references so exported pipeline JSON is portable."""
+    cleaned = copy.deepcopy(graph)
+    stripped = 0
+    for node in cleaned.get("nodes", []):
+        local = node.get("local") or {}
+        fields = ["value"] if node.get("type") in ("fixed.image", "input.image") else ["image_start", "image_guide", "image_end"]
+        for field in fields:
+            if local.get(field):
+                local[field] = ""
+                stripped += 1
+    return cleaned, stripped
+
+
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
 
@@ -421,6 +459,51 @@ class Pipelines:
                 run = self.failed.get(data["job"])
                 check(run, "Retry unavailable. Start a new run.")
                 return self.start(run, retry=True)
+            if action == "import":
+                envelope = data.get("envelope") or data
+                check(
+                    envelope.get("format") == "wangp-studio-pipeline" and isinstance(envelope.get("graph"), dict),
+                    "Not a valid Studio pipeline JSON file.",
+                )
+                imported, stripped = strip_graph_paths(envelope["graph"])
+                imported["id"] = "p_" + uuid.uuid4().hex[:12]
+                graph_order(imported, draft=True)
+                catalog = self.service.list_catalog()["models"]
+                by_id = {m["model_type"]: m for m in catalog}
+                missing, suggestions = [], {}
+                for node in imported.get("nodes", []):
+                    t = node.get("type", "")
+                    mt = (node.get("local") or {}).get("model_type")
+                    if not mt:
+                        continue
+                    m = by_id.get(mt)
+                    if not m or m.get("availability", {}).get("status") not in ("available",):
+                        if mt not in missing:
+                            missing.append(mt)
+                        cap = {
+                            "i2v": "start_frame", "i2i": "image_edit", "ai_edit": "ai_edit",
+                            "remove_bg": "matting", "char_swap": "character_swap",
+                            "style_transfer": "style_transfer", "ai_upscale": "ai_upscale",
+                            "soundtrack": "soundtrack",
+                        }.get(t, "text")
+                        want = "video" if t.endswith("v") else "audio" if t == "soundtrack" else "image"
+                        alt = next(
+                            (
+                                c["model_type"] for c in catalog
+                                if c.get("availability", {}).get("status") == "available"
+                                and c.get("media_type") == want
+                                and c.get("capabilities", {}).get(cap)
+                            ),
+                            None,
+                        )
+                        if alt:
+                            suggestions[mt] = alt
+                return {
+                    "graph": imported,
+                    "missing_models": missing,
+                    "remapped_suggestions": suggestions,
+                    "stripped_paths": stripped,
+                }
             graph = data.get("graph") or {}
             pid = identifier(graph.get("id") or data.get("id"))
             path = self.folder / (pid + ".json")
@@ -441,6 +524,16 @@ class Pipelines:
                 record["enabled"] = not record.get("enabled")
                 write_json(path, record)
                 return record
+            if action == "export":
+                source = data.get("graph") or record.get("published") or record.get("draft")
+                check(isinstance(source, dict) and isinstance(source.get("nodes"), list), "Pipeline not found.")
+                cleaned, stripped = strip_graph_paths(source)
+                return {
+                    "format": "wangp-studio-pipeline",
+                    "version": 1,
+                    "graph": cleaned,
+                    "stripped_paths": stripped,
+                }
             if action == "delete":
                 check(pid not in self.running, "Wait for the current run to finish.")
                 self.forget_failed(pid)
@@ -679,6 +772,16 @@ class Run:
                 check(isinstance(value, dict), "Choose a size.")
             if t.endswith(".text") and value is not None:
                 check(isinstance(value, str) and len(value) <= 20000, "Invalid text input.")
+            if t.endswith(".choice") and value is not None:
+                choices = local.get("choices", [])
+                check(value == "" or value in choices, f"Choose a valid option for {n.get('label') or t}.")
+            if t.endswith(".number") and value is not None:
+                value = float(value)
+                lo = float(local.get("min", 0))
+                hi = float(local.get("max", 100))
+                check(lo <= value <= hi, f"{n.get('label') or t} must be between {lo} and {hi}.")
+            if t.endswith(".toggle") and value is not None:
+                value = bool(value)
             if t.endswith(".image") and value:
                 check(_kind_from_suffix(self.service.resolve_safe_file(value)) == "image", "Choose an image.")
             check(not n.get("required") or value not in ("", None), f"Fill in {n.get('label') or t}.")
@@ -1015,9 +1118,22 @@ class Run:
 
     def finish(self):
         root = self.service.outputs_dir()
-        record = self.results[self.steps[-1]["id"]]
-        source = self.service.resolve_safe_file(record["file"])
+        last = self.steps[-1]
+        record = self.results.get(last["id"])
         recipe = {"graph": self.graph, "values": self.values, "seeds": self.seeds}
+        if record is None:
+            # Final step was bypassed; publish the passed-through media cleanly.
+            source = self.service.resolve_safe_file(self.resolved[last["id"]])
+            path = root / ("Pipeline_" + uuid.uuid4().hex + source.suffix)
+            temp = root / ("." + path.name)
+            try:
+                shutil.copyfile(source, temp)
+                temp.replace(path)
+                self.service._save_sources(path, {"pipeline": recipe, "task": self.graph["name"]})
+            finally:
+                temp.unlink(missing_ok=True)
+            return path
+        source = self.service.resolve_safe_file(record["file"])
         saved = record.get("published")
         if saved:
             path = root / saved
@@ -1053,10 +1169,18 @@ class Run:
         try:
             session = svc._session()
             models = {m["model_type"]: m for m in svc.list_catalog()["models"]}
-            if not self.download and any(n["type"] in ("upscale", "interpolate") for n in self.steps):
+            def node_enabled(node):
+                if node["type"] not in BYPASSABLE_NODES:
+                    return True
+                link = node.get("links", {}).get("enabled")
+                if link and link in self.resolved:
+                    return bool(self.resolved[link])
+                return node.get("local", {}).get("enabled", True) is not False
+
+            if not self.download and any(n["type"] in ("upscale", "interpolate") and node_enabled(n) for n in self.steps):
                 catalog = svc.list_postprocesses()
                 for n in self.steps:
-                    if n["type"] in ("upscale", "interpolate") and n["id"] not in self.results:
+                    if n["type"] in ("upscale", "interpolate") and node_enabled(n) and n["id"] not in self.results:
                         check(
                             not any(
                                 p.get("download_needed") and p["id"] == n["local"]["process_id"]
@@ -1066,7 +1190,7 @@ class Run:
                             "Confirm the processor download before running.",
                         )
             for node in self.steps:
-                if node["id"] in self.results or node["type"] in ("upscale", "interpolate", "grab_frame", "enhance_prompt", "soundtrack"):
+                if node["id"] in self.results or not node_enabled(node) or node["type"] in ("upscale", "interpolate", "grab_frame", "enhance_prompt", "soundtrack"):
                     continue
                 local = node["local"]
                 model = models[local["model_type"]]
@@ -1098,6 +1222,15 @@ class Run:
             for i, node in enumerate(self.steps, 1):
                 key = node["id"]
                 if key in self.results:
+                    continue
+                if not node_enabled(node):
+                    links = node.get("links", {})
+                    primary = next((p for p in ("media", "image_guide", "prompt") if p in links), None)
+                    src_val = self.resolved.get(links[primary]) if primary else node.get("local", {}).get("prompt", "")
+                    check(src_val not in (None, ""), f"{node.get('label') or node['type']} — nothing to pass through when bypassed.")
+                    self.resolved[key] = src_val
+                    states[key] = {"state": "Skipped"}
+                    self.update(pipeline_steps=copy.deepcopy(states), status_text="Skipped")
                     continue
                 active = key
                 label = f"{i}/{len(self.steps)} · {node.get('label') or TASKS[node['type']]}"

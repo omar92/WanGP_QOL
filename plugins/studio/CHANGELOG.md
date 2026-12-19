@@ -4,6 +4,15 @@ Version history for the **WanGP_QOL** Studio & Showrunner enhancements, tracked 
 
 ---
 
+## v0.71.0 (2026-12-19)
+
+### Pipelines Phase 2C — Rich Inputs, Node Bypass & JSON Import/Export
+
+- Added **Choice** (`input.choice` / `fixed.choice`, outputs `text`), **Number / Slider** (`input.number` / `fixed.number`, synced range slider + numeric field with min/max/step validation), and **Toggle** (`input.toggle` / `fixed.toggle`, checkbox).
+- Added optional `enabled` (`toggle`) bypass ports on optional transform nodes (`upscale`, `interpolate`, `ai_upscale`, `soundtrack`, `outpaint`, `remove_bg`, `enhance_prompt`) — when disabled, primary input passes straight through with 0 native calls and state `Skipped`. Also added optional `duration_s` (`t2v`/`i2v`) and `denoising_strength` (`i2i`) numeric ports.
+- Added portable **Export JSON** (`action: "export"`, stripping local file paths) and **Import JSON** (`action: "import"`, fresh ID, missing-model detection with one-click installed fallback recommendations).
+- Added backend regression `test_pipeline_phase2c_rich_inputs_bypass_and_io` and Playwright UI test `test_pipeline_phase2c_inputs_and_import_export`.
+
 ## v0.70.0 (2026-12-19)
 
 ### Pipelines Phase 2B — Soundtrack, Outpaint & Prompt Enhancer Nodes

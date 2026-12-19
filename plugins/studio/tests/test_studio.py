@@ -1716,6 +1716,106 @@ class StudioTests(TestCase):
             self.assertNotIn("image_start",self.session.submit_task.call_args.args[0])
             self.assertEqual(calls.count("still"),1)
 
+    def test_pipeline_phase2c_rich_inputs_bypass_and_io(self):
+        import time
+        from postprocessing import catalog
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            service = StudioService(session_override=self.session, outputs_dir_override=folder)
+            img_def = dict(
+                metadata=dict(model_type="img_m", main_output=["image"], media_inputs={}),
+                image_outputs=True, no_lora=True, resolution_budget="1024x1024",
+            )
+            self.session.get_model_def.side_effect = lambda m: img_def
+            service.list_catalog = lambda: {"models": [
+                dict(model_type="img_m", media_type="image", availability=dict(status="available"),
+                     capabilities=dict(text=True)),
+            ]}
+            proc = dict(type="spatial_upsampling", id="lanczos", parameters=[])
+            service.list_postprocesses = lambda: dict(image=[proc], video=[])
+            self.enterContext(patch.object(catalog, "find_processes", return_value=[proc]))
+            self.enterContext(patch.object(catalog, "build_process_value", return_value="lanczos*2"))
+
+            src_fixed = root / "fixed.png"
+            Image.new("RGB", (64, 64), (10, 20, 30)).save(src_fixed)
+
+            task_calls, post_calls = [], []
+            def submit_task(settings, callbacks):
+                task_calls.append(settings)
+                out = root / (settings["output_filename"] + ".png")
+                Image.new("RGB", (64, 64), (40, 50, 60)).save(out)
+                return SimpleNamespace(result=lambda: SimpleNamespace(success=True, generated_files=[str(out)]))
+            def submit_post(path, callbacks, **kw):
+                post_calls.append(kw)
+                out = root / (Path(path).stem + "_post.png")
+                Image.new("RGB", (128, 128), (90, 90, 90)).save(out)
+                return SimpleNamespace(result=lambda: SimpleNamespace(success=True, generated_files=[str(out)]))
+            self.session.submit_task.side_effect = submit_task
+            self.session.submit_media_postprocessing.side_effect = submit_post
+
+            def run(graph, values):
+                job = service.pipelines.command(dict(action="test", graph=graph, values=values))
+                for _ in range(200):
+                    cur = next(x for x in service.list_jobs() if x["id"] == job["id"])
+                    if cur["status"] in ("done", "error", "cancelled"):
+                        return cur
+                    time.sleep(.02)
+                self.fail("Pipeline timed out")
+
+            graph = dict(id="p2c", name="Rich Inputs", nodes=[
+                dict(id="style", type="input.choice", local=dict(choices=["watercolor", "oil painting"], value="watercolor")),
+                dict(id="do_up", type="input.toggle", local=dict(value=True)),
+                dict(id="num", type="input.number", local=dict(min=1, max=10, step=1, value=4)),
+                dict(id="fx", type="fixed.image", local=dict(value=src_fixed.name)),
+                dict(id="gen", type="t2i", local=dict(model_type="img_m", seed=5), links=dict(prompt="style")),
+                dict(id="up", type="upscale", local=dict(process_id="lanczos"), links=dict(media="gen", enabled="do_up")),
+                dict(id="out", type="out.image", links=dict(media="up")),
+            ])
+
+            # 1. Choice validation rejects unlisted option; Number rejects out-of-range.
+            with self.assertRaisesRegex(ValueError, "valid option"):
+                service.pipelines.command(dict(action="test", graph=graph, values={"style": "neon"}))
+            # Connect num to a reachable i2i node to verify runtime number validation and wiring.
+            g_num = dict(id="p2c_num", name="Number Flow", nodes=[
+                dict(id="fx", type="fixed.image", local=dict(value=src_fixed.name)),
+                dict(id="num", type="input.number", local=dict(min=0.1, max=1.0, step=0.05, value=0.5)),
+                dict(id="ed", type="i2i", local=dict(model_type="img_m", seed=1, prompt="Refine"),
+                     links=dict(image_guide="fx", denoising_strength="num")),
+                dict(id="out", type="out.image", links=dict(media="ed")),
+            ])
+            img_def["guide_custom_choices_image"] = {"choices": [["Denoise", "VG"]]}
+            service.list_catalog = lambda: {"models": [
+                dict(model_type="img_m", media_type="image", availability=dict(status="available"),
+                     capabilities=dict(text=True, image_edit=True)),
+            ]}
+            with self.assertRaisesRegex(ValueError, "between 0.1 and 1.0"):
+                service.pipelines.command(dict(action="test", graph=g_num, values={"num": 99}))
+
+            # 2. Bypass upscale when do_up=False -> 0 postprocessor calls, step marked Skipped!
+            res_skip = run(graph, {"style": "oil painting", "do_up": False})
+            self.assertEqual(res_skip["status"], "done", res_skip)
+            self.assertEqual(task_calls[0]["prompt"], "oil painting")
+            self.assertEqual(len(post_calls), 0)
+            self.assertEqual(res_skip["pipeline_steps"]["up"]["state"], "Skipped")
+
+            # 3. Enable upscale when do_up=True -> postprocessor runs!
+            res_on = run(graph, {"style": "oil painting", "do_up": True})
+            self.assertEqual(res_on["status"], "done", res_on)
+            self.assertEqual(len(post_calls), 1)
+
+            # 4. Export strips local file paths; Import mints fresh ID and suggests replacement for missing model.
+            exported = service.pipelines.command(dict(action="export", graph=graph))
+            self.assertEqual(exported["format"], "wangp-studio-pipeline")
+            self.assertEqual(exported["stripped_paths"], 1)
+            fx_node = next(n for n in exported["graph"]["nodes"] if n["id"] == "fx")
+            self.assertEqual(fx_node["local"]["value"], "")
+
+            exported["graph"]["nodes"][4]["local"]["model_type"] = "missing_model_xyz"
+            imported = service.pipelines.command(dict(action="import", envelope=exported))
+            self.assertNotEqual(imported["graph"]["id"], graph["id"])
+            self.assertEqual(imported["missing_models"], ["missing_model_xyz"])
+            self.assertEqual(imported["remapped_suggestions"]["missing_model_xyz"], "img_m")
+
     def test_pipeline_phase2b_soundtrack_outpaint_prompt(self):
         import time
         from shared.tinyvae.media import encode_video
